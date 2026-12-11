@@ -129,6 +129,17 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		c.sigCh = signalbroker.New(ctx)
 	}
 
+	// An interrupt that arrived after the check in acquireProcess but before this subscription
+	// would never reach the command, so check again now that later signals are forwarded.
+	if reason := notStartedReason(ctx); reason != nil {
+		res := stoppedResultFor(c, statusForStopCause(reason), reason)
+		logger.Debug("command not started after a stop", "error", res.Error)
+		ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
+			"", "Command stopped before it started")
+
+		return Results{res}
+	}
+
 	res := &Result{
 		Label:    c.Label,
 		ExitCode: 0,

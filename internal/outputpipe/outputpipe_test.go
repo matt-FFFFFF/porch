@@ -114,6 +114,61 @@ func TestMasker_HoldsBackOnlyPossibleStartOfValue(t *testing.T) {
 	require.NoError(t, m.Close())
 }
 
+func TestMasker_SplitWritesMatchSingleWrite(t *testing.T) {
+	valueSets := [][]string{
+		{"abc", "abcdef"},  // a value that is the start of a longer one
+		{"xab", "abcdef"},  // overlapping values
+		{"aaa"},            // self-overlapping value
+		{"secret", "cret"}, // a value inside another
+	}
+	inputs := []string{
+		"abc then abcdef then abcde\n",
+		"xabcdef xab abcdef\n",
+		"aaaaaaa a aa aaa\n",
+		"my secret is cret, secretsecret\n",
+	}
+
+	for _, values := range valueSets {
+		for _, input := range inputs {
+			reg := NewMaskRegistry()
+			for _, v := range values {
+				reg.Add(v)
+			}
+
+			want := reg.Mask(input)
+
+			for i := 0; i <= len(input); i++ {
+				for j := i; j <= len(input); j++ {
+					var out bytes.Buffer
+
+					m := NewMasker(reg, &out)
+					_, _ = m.Write([]byte(input[:i]))
+					_, _ = m.Write([]byte(input[i:j]))
+					_, _ = m.Write([]byte(input[j:]))
+					require.NoError(t, m.Close())
+
+					require.Equal(t, want, out.String(), "values %q, split at %d,%d", values, i, j)
+				}
+			}
+		}
+	}
+}
+
+func TestMasker_LongerValueNotExposedByShorterPrefix(t *testing.T) {
+	reg := NewMaskRegistry()
+	reg.Add("abc")
+	reg.Add("abcdef")
+
+	var out bytes.Buffer
+
+	m := NewMasker(reg, &out)
+	_, _ = m.Write([]byte("abc"))
+	_, _ = m.Write([]byte("def\n"))
+	require.NoError(t, m.Close())
+
+	assert.Equal(t, "***\n", out.String())
+}
+
 func TestPartialSuffix(t *testing.T) {
 	values := []string{"abcdef", "xyz"}
 	assert.Equal(t, 0, partialSuffix("hello", values))
@@ -169,6 +224,16 @@ func TestAddMaskScanner(t *testing.T) {
 			name:   "partial line at end is flushed",
 			writes: []string{"::"},
 			want:   "::",
+		},
+		{
+			name:   "blank lines kept",
+			writes: []string{"a\n\nb\n", "\n"},
+			want:   "a\n\nb\n\n",
+		},
+		{
+			name:   "complete line that is only the start of the prefix",
+			writes: []string{"::ad\n::\nx\n"},
+			want:   "::ad\n::\nx\n",
 		},
 		{
 			name:   "empty value ignored",
@@ -276,6 +341,12 @@ func TestHeadTailBuffer(t *testing.T) {
 		b := NewHeadTailBuffer(4, 4)
 		_, _ = b.Write([]byte("aé€xyz€é")) // é=2 bytes, €=3 bytes
 		assert.Equal(t, "aé\n... [9 bytes truncated] ...\né", string(b.Bytes()))
+	})
+
+	t.Run("tail holding only part of a rune", func(t *testing.T) {
+		b := NewHeadTailBuffer(0, 1)
+		_, _ = b.Write([]byte("é"))
+		assert.Equal(t, "[2 bytes truncated] ...\n", string(b.Bytes()))
 	})
 
 	t.Run("concurrent writes", func(t *testing.T) {

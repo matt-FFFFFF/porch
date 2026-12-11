@@ -10,8 +10,10 @@ import (
 
 // Masker is an io.WriteCloser that replaces every value in its registry with MaskReplacement
 // before writing to the writer underneath. A value can be split across writes, so output that
-// ends with the start of a value is held back until the next write or Close. Other output is
-// passed on straight away, so live progress is not delayed.
+// ends with the start of a value is held back, unmasked, until the next write or Close; so is
+// a complete value that is also the start of a longer one. Output is only masked once no value
+// can span the point it is cut at, so the result is the same however the output is split into
+// writes. Other output is passed on straight away, so live progress is not delayed.
 // The registry is read on every write, so values added while output is streaming apply to
 // the bytes still held back. It is safe for concurrent use.
 type Masker struct {
@@ -41,20 +43,23 @@ func (m *Masker) Write(p []byte) (int, error) {
 	}
 
 	m.pending = append(m.pending, p...)
+	raw := string(m.pending)
 
-	out := string(m.pending)
+	cut := len(raw)
 	if replacer != nil {
-		out = replacer.Replace(out)
+		cut = safeCut(raw, values)
 	}
 
-	// Bytes after the last replacement are unchanged, so a value not yet complete is a suffix
-	// of the masked output that is the start of a value.
-	emit := len(out) - partialSuffix(out, values)
-	if emit > 0 {
-		_, _ = io.WriteString(m.dst, out[:emit])
+	if cut > 0 {
+		out := raw[:cut]
+		if replacer != nil {
+			out = replacer.Replace(out)
+		}
+
+		_, _ = io.WriteString(m.dst, out)
 	}
 
-	m.pending = append(m.pending[:0], out[emit:]...)
+	m.pending = append(m.pending[:0], raw[cut:]...)
 
 	return len(p), nil
 }

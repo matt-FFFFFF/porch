@@ -116,6 +116,49 @@ func (r *MaskRegistry) snapshot() (*strings.Replacer, []string) {
 	return r.replacer, r.sorted
 }
 
+// safeCut returns how much of raw can be masked and written now: everything before the
+// start of a value that may still grow with more output (see partialSuffix), moved further
+// back while an occurrence of a value spans the cut, so masking the two parts separately
+// gives the same result as masking them together.
+func safeCut(raw string, values []string) int {
+	cut := len(raw) - partialSuffix(raw, values)
+
+	for moved := true; moved; {
+		moved = false
+
+		for _, v := range values {
+			if start, ok := spanningMatch(raw, v, cut); ok {
+				cut = start
+				moved = true
+			}
+		}
+	}
+
+	return cut
+}
+
+// spanningMatch returns the start of an occurrence of v in raw that begins before cut and ends after it.
+func spanningMatch(raw, v string, cut int) (int, bool) {
+	lo := max(cut-len(v)+1, 0)
+	hi := min(cut+len(v)-1, len(raw))
+
+	for off := lo; off < hi; {
+		j := strings.Index(raw[off:hi], v)
+		if j < 0 {
+			return 0, false
+		}
+
+		start := off + j
+		if start < cut && start+len(v) > cut {
+			return start, true
+		}
+
+		off = start + 1
+	}
+
+	return 0, false
+}
+
 // partialSuffix returns the length of the longest suffix of s that is the start, but not
 // the whole, of one of values: the bytes that may become a value once more output arrives.
 func partialSuffix(s string, values []string) int {

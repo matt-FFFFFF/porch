@@ -138,5 +138,11 @@ func trimIncompleteRuneStart(b []byte) []byte {
 		}
 	}
 
+	// A cut sequence leaves at most UTFMax-1 continuation bytes. If that is all there is,
+	// drop it; more than that is not valid UTF-8 and is kept as it is.
+	if len(b) < utf8.UTFMax {
+		return b[len(b):]
+	}
+
 	return b
 }

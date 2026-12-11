@@ -102,6 +102,15 @@ func (s *AddMaskScanner) scanLineStart(p []byte) []byte {
 
 	s.line = append(s.line, chunk...)
 
+	if i >= 0 && !bytes.HasPrefix(s.line, []byte(AddMaskPrefix)) {
+		// A complete line that is not a directive, including an empty line or one that is only
+		// the start of the prefix.
+		_, _ = s.dst.Write(append(s.line, '\n'))
+		s.line = s.line[:0]
+
+		return p[i+1:]
+	}
+
 	if !mayBeDirective(s.line) {
 		// Not a directive: release what was held and pass the rest of the line through.
 		_, _ = s.dst.Write(s.line)
@@ -128,7 +137,7 @@ func (s *AddMaskScanner) scanLineStart(p []byte) []byte {
 		return nil
 	}
 
-	// A complete line that is a directive (or exactly its prefix).
+	// A complete directive line.
 	s.register()
 
 	return p[i+1:]

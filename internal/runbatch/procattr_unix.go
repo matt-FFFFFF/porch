@@ -6,7 +6,6 @@
 package runbatch
 
 import (
-	"errors"
 	"os"
 	"syscall"
 
@@ -28,10 +27,9 @@ func signalGroup(ps *os.Process, sig os.Signal) error {
 	}
 
 	if err := syscall.Kill(-ps.Pid, s); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-
+		// ESRCH only means the group is gone; the command may have moved to another group
+		// (setpgid) and still be running, so signal the process itself. ps.Signal reports
+		// os.ErrProcessDone if it has really exited.
 		return ps.Signal(sig) //nolint:wrapcheck
 	}
 

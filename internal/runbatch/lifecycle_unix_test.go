@@ -8,6 +8,7 @@ package runbatch
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -226,6 +227,29 @@ func TestOSCommand_ProgressDuringGracePeriod(t *testing.T) {
 	res := cmd.Run(testCtx(t, RunOptions{KillGracePeriod: 2 * time.Second}))[0]
 
 	assert.Equal(t, ResultStatusTimedOut, res.Status)
+}
+
+func TestSignalGroup_FallsBackToProcessWhenGroupIsGone(t *testing.T) {
+	// Not started with Setpgid, so its pid is not a process group id and kill(-pid) gives ESRCH,
+	// as for a command that has moved itself to another group.
+	cmd := exec.Command("/bin/sleep", "30")
+	require.NoError(t, cmd.Start())
+
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+
+	require.NoError(t, killGroup(cmd.Process))
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	select {
+	case err := <-done:
+		require.Error(t, err, "sleep should have been killed")
+	case <-time.After(5 * time.Second):
+		t.Fatal("process was not signalled when its group did not exist")
+	}
+
+	require.ErrorIs(t, killGroup(cmd.Process), os.ErrProcessDone)
 }
 
 func TestOSCommand_MaxProcesses(t *testing.T) {

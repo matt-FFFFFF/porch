@@ -94,6 +94,14 @@ func labelSegments(r Runnable) []string {
 
 	slices.Reverse(segs)
 
+	// Log files end in .log, so a directory never does; otherwise a batch labelled "x.log"
+	// would need a directory where a sibling command labelled "x" has its log file.
+	for i := range len(segs) - 1 {
+		if strings.HasSuffix(strings.ToLower(segs[i]), logFileExt) {
+			segs[i] += "_"
+		}
+	}
+
 	return segs
 }
 
@@ -119,18 +127,37 @@ func sanitiseLogSegment(s string) string {
 		return emptyLogSegment
 	}
 
+	if isReservedWindowsName(out) {
+		return "_" + out
+	}
+
 	return out
 }
 
+// isReservedWindowsName reports whether Windows treats a file named s as a device,
+// whatever its extension: CON, PRN, AUX, NUL, COM0-9 and LPT0-9, in any case.
+func isReservedWindowsName(s string) bool {
+	base, _, _ := strings.Cut(strings.ToUpper(s), ".")
+
+	switch base {
+	case "CON", "PRN", "AUX", "NUL":
+		return true
+	}
+
+	return len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) &&
+		base[3] >= '0' && base[3] <= '9'
+}
+
 // createLogFile creates (or truncates) the log file at path, creating its directory.
-func createLogFile(path string) (*os.File, error) {
+// Errors name the file as mask returns it, since the path may contain a masked value.
+func createLogFile(path string, mask func(string) string) (*os.File, error) {
 	if err := os.MkdirAll(filepath.Dir(path), logDirPerm); err != nil {
-		return nil, fmt.Errorf("%w %s: %w", ErrLogFile, path, err)
+		return nil, fmt.Errorf("%w %s: %s", ErrLogFile, mask(path), mask(err.Error()))
 	}
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, logFilePerm)
 	if err != nil {
-		return nil, fmt.Errorf("%w %s: %w", ErrLogFile, path, err)
+		return nil, fmt.Errorf("%w %s: %s", ErrLogFile, mask(path), mask(err.Error()))
 	}
 
 	return f, nil

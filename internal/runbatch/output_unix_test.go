@@ -177,12 +177,43 @@ func TestOSCommand_MaskedInDebugLogs(t *testing.T) {
 	assert.NotContains(t, logs.String(), "batch-secret-88")
 }
 
+func TestLabelSegments_DirectoryNeverEndsInLog(t *testing.T) {
+	parent := &SerialBatch{BaseCommand: NewBaseCommand("build.log", "", RunOnAlways, nil, nil)}
+	child := shCmd("child", "true")
+	child.SetParent(parent)
+
+	assert.Equal(t, []string{"build.log_", "child"}, labelSegments(child))
+	assert.Equal(t, []string{"build.log"}, labelSegments(shCmd("build.log", "true")))
+}
+
+func TestOSCommand_LogFilePathMasked(t *testing.T) {
+	t.Setenv("PORCH_PATH_SECRET", "path-secret-321")
+
+	dir := t.TempDir()
+	cmd := shCmd("x", "echo hi")
+	cmd.OutputFile = "path-secret-321.log"
+
+	res := cmd.Run(testCtx(t, RunOptions{LogDir: dir, MaskEnv: []string{"PORCH_PATH_SECRET"}}))[0]
+
+	require.NoError(t, res.Error)
+	assert.Equal(t, filepath.Join(dir, "***.log"), res.LogFile)
+	assert.FileExists(t, filepath.Join(dir, "path-secret-321.log"), "the real path is used on disk")
+}
+
 func TestSanitiseLogSegment(t *testing.T) {
 	assert.Equal(t, "Command", sanitiseLogSegment(""))
 	assert.Equal(t, "Command", sanitiseLogSegment(".."))
 	assert.Equal(t, "a_b_c", sanitiseLogSegment("a/b\\c"))
 	assert.Equal(t, "v1.2-x_y", sanitiseLogSegment("v1.2-x_y"))
 	assert.Len(t, sanitiseLogSegment(strings.Repeat("x", 500)), maxLogSegment)
+
+	for _, reserved := range []string{"NUL", "con", "Com1", "lpt9", "aux.tar"} {
+		assert.Equal(t, "_"+reserved, sanitiseLogSegment(reserved))
+	}
+
+	for _, ok := range []string{"CONSOLE", "COM", "COM10", "nullable"} {
+		assert.Equal(t, ok, sanitiseLogSegment(ok))
+	}
 }
 
 func TestOSCommand_MaskEnv(t *testing.T) {

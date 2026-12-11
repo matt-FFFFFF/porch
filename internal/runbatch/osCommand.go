@@ -180,7 +180,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	)
 
 	if path := logFilePath(c, opts); path != "" {
-		f, err := createLogFile(path)
+		f, err := createLogFile(path, masks.Mask)
 		if err != nil {
 			return c.failBeforeStart(ctx, res, err, logCh)
 		}
@@ -189,7 +189,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 		logFile = f
 		logSink = outputpipe.NewSyncWriter(f)
-		res.LogFile = path
+		res.LogFile = masks.Mask(path) // the path may contain a masked value
 	}
 
 	// With a log file holding the full output, the result keeps only the end of each stream.
@@ -573,6 +573,18 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	res.StdOut = stdoutBuf.Bytes()
 	res.StdErr = stderrBuf.Bytes()
+
+	// A value the command asked to mask but that could not be registered may be in its output,
+	// so the command fails, keeping a timed-out or cancelled status.
+	if maskErr := errors.Join(stdoutPipe.Err(), stderrPipe.Err()); maskErr != nil {
+		res.Error = errors.Join(res.Error, maskErr)
+
+		if res.Status == ResultStatusSuccess {
+			res.Status = ResultStatusError
+			res.ExitCode = -1
+		}
+	}
+
 	res.Truncated = stdoutBuf.Truncated() || stderrBuf.Truncated()
 
 	logger.Debug("output captured",
@@ -587,7 +599,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		}
 
 		if logErr != nil {
-			res.Error = errors.Join(res.Error, fmt.Errorf("%w %s: %w", ErrLogWrite, res.LogFile, logErr))
+			res.Error = errors.Join(res.Error, fmt.Errorf("%w %s: %s", ErrLogWrite, res.LogFile, masks.Mask(logErr.Error())))
 
 			if res.Status == ResultStatusSuccess {
 				res.Status = ResultStatusError

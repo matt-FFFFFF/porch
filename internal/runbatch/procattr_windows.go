@@ -25,6 +25,12 @@ func childStdin() (*os.File, func()) {
 	return os.Stdin, func() {}
 }
 
+// groupAlive reports whether the process is still running. Windows has no process groups here,
+// and the process has been waited for when this is called, so it reports false.
+func groupAlive(_ *os.Process) bool {
+	return false
+}
+
 // terminateGroup stops the process. Windows has no SIGTERM, so this kills it.
 func terminateGroup(ps *os.Process) error {
 	return ps.Kill() //nolint:wrapcheck

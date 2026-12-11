@@ -62,6 +62,11 @@ func childStdin() (*os.File, func()) {
 	return devNull, func() { _ = devNull.Close() }
 }
 
+// groupAlive reports whether any process is left in the process group led by ps.
+func groupAlive(ps *os.Process) bool {
+	return syscall.Kill(-ps.Pid, 0) == nil
+}
+
 // terminateGroup asks the process group to stop (SIGTERM).
 func terminateGroup(ps *os.Process) error {
 	return signalGroup(ps, syscall.SIGTERM)

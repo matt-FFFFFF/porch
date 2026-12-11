@@ -10,6 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -396,6 +399,30 @@ func TestOSCommand_DrainTimeoutIsGraceful(t *testing.T) {
 	got, err := os.ReadFile(marker)
 	require.NoError(t, err, "background child was killed without SIGTERM")
 	assert.Equal(t, "TERM\n", string(got))
+}
+
+func TestOSCommand_DrainKillsChildThatClosesOutputOnTerm(t *testing.T) {
+	// The background child closes its output when it gets SIGTERM and keeps running. The output
+	// drains, but the child is still alive, so it must be killed after the grace period.
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	cmd := shCmd("sneaky child",
+		"( trap 'exec >/dev/null 2>&1' TERM; while :; do sleep 0.05; done ) & echo $! > "+pidFile+"; exit 0")
+	cmd.Timeout = 300 * time.Millisecond
+
+	res := cmd.Run(testCtx(t, RunOptions{KillGracePeriod: 500 * time.Millisecond}))[0]
+
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+
+	b, err := os.ReadFile(pidFile)
+	require.NoError(t, err)
+
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+	assert.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 2*time.Second, 20*time.Millisecond,
+		"background child still running after the grace period")
 }
 
 func TestOSCommand_ForceStopDuringDrain(t *testing.T) {

@@ -613,7 +613,9 @@ func waitForDrain(
 	if graceful {
 		_ = terminateGroup(ps)
 
-		if wait(grace) {
+		// Output reaching EOF doesn't mean the group has exited: a process can close its output
+		// in a SIGTERM handler and keep running. Wait for both, and escalate if either is left.
+		if waitStopped(drained, force, ps, grace) {
 			return
 		}
 
@@ -644,6 +646,38 @@ func waitForDrain(
 	case <-time.After(time.Second):
 	}
 }
+
+// waitStopped waits until the output has drained and the process group has exited, for at most d.
+// It returns false on timeout or force stop.
+func waitStopped(drained <-chan struct{}, force <-chan struct{}, ps *os.Process, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	poll := time.NewTicker(groupPollInterval)
+	defer poll.Stop()
+
+	isDrained := false
+
+	for {
+		if isDrained && !groupAlive(ps) {
+			return true
+		}
+
+		select {
+		case <-drained:
+			isDrained = true
+			drained = nil
+		case <-poll.C:
+		case <-force:
+			return false
+		case <-timer.C:
+			return false
+		}
+	}
+}
+
+// groupPollInterval is how often waitStopped checks whether the process group has exited.
+const groupPollInterval = 25 * time.Millisecond
 
 // stopPs stops the process and its process group: it sends SIGTERM, waits for up to the
 // grace period for the process to exit (signalled by exited being closed), then sends SIGKILL.

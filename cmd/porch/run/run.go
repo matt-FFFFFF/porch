@@ -14,9 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Azure/golden"
 	"github.com/hashicorp/go-getter/v2"
 	"github.com/matt-FFFFFF/porch/internal/commands"
 	"github.com/matt-FFFFFF/porch/internal/config"
+	"github.com/matt-FFFFFF/porch/internal/config/hcl"
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/matt-FFFFFF/porch/internal/tui"
@@ -35,106 +37,130 @@ const (
 	configTimeoutSecondsDefault = 30
 	cliExitStr                  = ""
 	showDetailsFlag             = "show-details"
+	varFlag                     = "var"
+	varFileFlag                 = "var-file"
+	hclConfigFileSuffix         = ".porch.hcl"
 )
 
 var (
 	// ErrGetConfigFile is returned when the file cannot be read.
 	ErrGetConfigFile = fmt.Errorf("failed to get config file")
-	// ErrBuildConfig is returned when the configuration cannot be built from the YAML file.
+	// ErrBuildConfig is returned when the configuration cannot be built from the YAML or HCL source.
 	ErrBuildConfig = fmt.Errorf("failed to build config")
 )
 
-// RunCmd is the command that runs a batch of commands defined in a YAML file.
-var RunCmd = &cli.Command{
-	Name: "run",
-	Description: `Run a command or batch of commands defined in a YAML file.
-This command executes the commands defined in the specified YAML file and outputs the results.
-The YAML file should be structured according to the Porch configuration format,
-which allows for defining commands, their parameters, and execution flow.
+// RunCmd is the command that runs a batch of commands defined in a YAML or HCL configuration.
+var RunCmd = NewRunCmd()
+
+// NewRunCmd returns a new instance of the run command. Each instance has its own flags,
+// so it can be run more than once (e.g. in tests).
+func NewRunCmd() *cli.Command {
+	return &cli.Command{
+		Name:  "run",
+		Usage: "Run commands defined in a YAML file or HCL (*.porch.hcl) configuration",
+		Description: `Run a command or batch of commands defined in a YAML file or an HCL configuration.
+
+YAML: pass the path or URL of a YAML file.
+
+HCL: pass a local directory, or the path or URL of a *.porch.hcl file. Every *.porch.hcl
+file in that directory is loaded as one configuration. Each workflow block becomes a
+serial batch; multiple workflows run in order of their labels. Use --var and --var-file
+to set HCL variables.
 
 Config file URLs use Hashicorp's go-getter syntax, which allows for fetching files from various sources.
 See https://github.com/hashicorp/go-getter.
 
 To save the results to a file, specify the output file name as an argument.
 `,
-	Arguments: []cli.Argument{},
-	Flags: []cli.Flag{
-		&cli.StringSliceFlag{
-			Name:    fileFlag,
-			Aliases: []string{"f"},
-			Usage: "Specify the URL of the YAML configuration file to run. " +
-				"Supports Hashicorp's go-getter syntax for fetching files from various sources. " +
-				"Specify multiple times to run multiple files.",
-			OnlyOnce: false,
+		Arguments: []cli.Argument{},
+		Flags: []cli.Flag{
+			&cli.StringSliceFlag{
+				Name:    fileFlag,
+				Aliases: []string{"f"},
+				Usage: "Specify the URL of the YAML configuration file, or the directory or *.porch.hcl file of an " +
+					"HCL configuration, to run. " +
+					"Supports Hashicorp's go-getter syntax for fetching files from various sources. " +
+					"Specify multiple times to run multiple files.",
+				OnlyOnce: false,
+			},
+			&cli.StringFlag{
+				Name:      outFlag,
+				Usage:     "Specify the output file name",
+				TakesFile: true,
+				Value:     "",
+				OnlyOnce:  true,
+			},
+			&cli.BoolFlag{
+				Name:        outputSuccessDetailsFlag,
+				Aliases:     []string{"success"},
+				Usage:       "Include successful results in the output",
+				TakesFile:   false,
+				DefaultText: "false",
+				Value:       false,
+				OnlyOnce:    true,
+			},
+			&cli.BoolFlag{
+				Name:        noOutputStdErrFlag,
+				Aliases:     []string{"no-stderr"},
+				Usage:       "Exclude stderr output in the results",
+				Value:       false,
+				DefaultText: "false",
+				TakesFile:   false,
+				OnlyOnce:    true,
+			},
+			&cli.BoolFlag{
+				Name:        outputStdOutFlag,
+				Aliases:     []string{"stdout"},
+				Usage:       "Include stdout output in the results",
+				TakesFile:   false,
+				DefaultText: "false",
+				Value:       false,
+				OnlyOnce:    true,
+			},
+			&cli.IntFlag{
+				Name:    parallelismFlag,
+				Aliases: []string{"p"},
+				Usage: "Set the maximum number of concurrent commands to run. " +
+					"Defaults to the number of CPU cores available.",
+				Value: 0,
+			},
+			&cli.BoolFlag{
+				Name:        tuiFlag,
+				Aliases:     []string{"t", "interactive"},
+				Usage:       "Run with interactive Terminal User Interface (TUI) showing real-time progress",
+				Value:       false,
+				DefaultText: "false",
+				TakesFile:   false,
+				OnlyOnce:    true,
+			},
+			&cli.IntFlag{
+				Name:    configTimeoutFlag,
+				Aliases: []string{"timeout"},
+				Usage: "Set the maximum time in seconds to wait for configuration building. " +
+					"Defaults to 30 seconds.",
+				Value: configTimeoutSecondsDefault,
+			},
+			&cli.StringSliceFlag{
+				Name:  varFlag,
+				Usage: "Set an HCL variable, in the form name=value. Specify multiple times to set multiple variables.",
+			},
+			&cli.StringSliceFlag{
+				Name:      varFileFlag,
+				Usage:     "Load HCL variable values from a .tfvars or .tfvars.json file. Specify multiple times as needed.",
+				TakesFile: true,
+			},
+			&cli.BoolFlag{
+				Name:        showDetailsFlag,
+				Aliases:     []string{"details"},
+				Usage:       "Include the types and working directory in the output",
+				Value:       false,
+				DefaultText: "false",
+				TakesFile:   false,
+				OnlyOnce:    true,
+			},
 		},
-		&cli.StringFlag{
-			Name:      outFlag,
-			Usage:     "Specify the output file name",
-			TakesFile: true,
-			Value:     "",
-			OnlyOnce:  true,
-		},
-		&cli.BoolFlag{
-			Name:        outputSuccessDetailsFlag,
-			Aliases:     []string{"success"},
-			Usage:       "Include successful results in the output",
-			TakesFile:   false,
-			DefaultText: "false",
-			Value:       false,
-			OnlyOnce:    true,
-		},
-		&cli.BoolFlag{
-			Name:        noOutputStdErrFlag,
-			Aliases:     []string{"no-stderr"},
-			Usage:       "Exclude stderr output in the results",
-			Value:       false,
-			DefaultText: "false",
-			TakesFile:   false,
-			OnlyOnce:    true,
-		},
-		&cli.BoolFlag{
-			Name:        outputStdOutFlag,
-			Aliases:     []string{"stdout"},
-			Usage:       "Include stdout output in the results",
-			TakesFile:   false,
-			DefaultText: "false",
-			Value:       false,
-			OnlyOnce:    true,
-		},
-		&cli.IntFlag{
-			Name:    parallelismFlag,
-			Aliases: []string{"p"},
-			Usage: "Set the maximum number of concurrent commands to run. " +
-				"Defaults to the number of CPU cores available.",
-			Value: 0,
-		},
-		&cli.BoolFlag{
-			Name:        tuiFlag,
-			Aliases:     []string{"t", "interactive"},
-			Usage:       "Run with interactive Terminal User Interface (TUI) showing real-time progress",
-			Value:       false,
-			DefaultText: "false",
-			TakesFile:   false,
-			OnlyOnce:    true,
-		},
-		&cli.IntFlag{
-			Name:    configTimeoutFlag,
-			Aliases: []string{"timeout"},
-			Usage: "Set the maximum time in seconds to wait for configuration building. " +
-				"Defaults to 30 seconds.",
-			Value: configTimeoutSecondsDefault,
-		},
-		&cli.BoolFlag{
-			Name:        showDetailsFlag,
-			Aliases:     []string{"details"},
-			Usage:       "Include the types and working directory in the output",
-			Value:       false,
-			DefaultText: "false",
-			TakesFile:   false,
-			OnlyOnce:    true,
-		},
-	},
-	Action: actionFunc,
+		Action: actionFunc,
+	}
 }
 
 func actionFunc(ctx context.Context, cmd *cli.Command) error {
@@ -158,7 +184,22 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	configCtx, configCancel := context.WithTimeout(ctx, time.Duration(cmd.Int(configTimeoutFlag))*time.Second)
 	defer configCancel()
 
-	runnables := make([]runbatch.Runnable, len(url))
+	hclVars, err := hclVarsFromFlags(cmd)
+	if err != nil {
+		logger.Error(err.Error())
+		return cli.Exit(cliExitStr, 1)
+	}
+
+	runnables := make([]runbatch.Runnable, 0, len(url))
+	usedHCL := false
+
+	var cleanups []func()
+
+	defer func() {
+		for _, c := range cleanups {
+			c()
+		}
+	}()
 
 	for i, u := range url {
 		if u == "" {
@@ -166,22 +207,27 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 			return cli.Exit(cliExitStr, 1)
 		}
 
-		bytes, err := getURL(ctx, u)
-		if err != nil {
-			return cli.Exit(err.Error(), 1)
+		rb, cleanup, err := buildRunnable(ctx, configCtx, factory, u, hclVars)
+		if cleanup != nil {
+			cleanups = append(cleanups, cleanup)
 		}
 
-		rb, err := config.BuildFromYAML(configCtx, factory, bytes)
 		if err != nil {
-			logger.Error(fmt.Sprintf("Failed to build config from file %s: %s", u, err.Error()))
+			logger.Error(err.Error())
 			return cli.Exit(cliExitStr, 1)
 		}
+
+		usedHCL = usedHCL || isHCL(u)
 
 		if rb == nil {
 			continue
 		}
 
-		runnables[i] = rb
+		runnables = append(runnables, rb)
+	}
+
+	if !usedHCL && len(hclVars) > 0 {
+		logger.Warn("--var and --var-file only apply to HCL configurations and were ignored.")
 	}
 
 	var topRunnable runbatch.Runnable
@@ -266,23 +312,136 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	return nil
 }
 
+// buildRunnable builds the runnable for a single config source, which may be YAML or HCL.
+// The returned cleanup function, if not nil, must be called once the runnable is no longer needed.
+func buildRunnable(
+	ctx, configCtx context.Context,
+	factory commands.CommanderFactory,
+	u string,
+	hclVars []golden.CliFlagAssignedVariables,
+) (runbatch.Runnable, func(), error) {
+	if !isHCL(u) {
+		bytes, err := getURL(ctx, u)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		rb, err := config.BuildFromYAML(configCtx, factory, bytes)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w from file %s: %w", ErrBuildConfig, u, err)
+		}
+
+		return rb, nil, nil
+	}
+
+	dir, cleanup, err := resolveHCLDir(ctx, u)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	rb, err := config.BuildFromHCL(configCtx, factory, dir, hclVars)
+	if err != nil {
+		return nil, cleanup, fmt.Errorf("%w from HCL config %s: %w", ErrBuildConfig, u, err)
+	}
+
+	return rb, cleanup, nil
+}
+
 // getURL retrieves the content from the specified URL using Hashicorp's go-getter.
 // It removes the temporary file after reading its content.
 func getURL(ctx context.Context, url string) ([]byte, error) {
+	dir, fileName, cleanup, err := fetch(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+
+	defer cleanup()
+
+	bytes, err := os.ReadFile(filepath.Join(dir, fileName))
+	if err != nil {
+		return nil, errors.Join(ErrGetConfigFile, err)
+	}
+
+	return bytes, nil
+}
+
+// isHCL reports whether the config source should be treated as an HCL configuration:
+// either a local directory, or a path or URL to a *.porch.hcl file.
+func isHCL(u string) bool {
+	p := u
+	if i := strings.Index(p, goGetterRefSeparator); i >= 0 {
+		p = p[:i]
+	}
+
+	if strings.HasSuffix(p, hclConfigFileSuffix) {
+		return true
+	}
+
+	fi, err := os.Stat(u)
+
+	return err == nil && fi.IsDir()
+}
+
+// resolveHCLDir returns the directory containing the HCL configuration identified by u.
+// Local directories and files are used in place. Remote sources are fetched with go-getter;
+// the returned cleanup function removes the downloaded copy.
+func resolveHCLDir(ctx context.Context, u string) (string, func(), error) {
+	if fi, err := os.Stat(u); err == nil {
+		if fi.IsDir() {
+			return u, func() {}, nil
+		}
+
+		return filepath.Dir(u), func() {}, nil
+	}
+
+	dir, _, cleanup, err := fetch(ctx, u)
+	if err != nil {
+		return "", nil, err
+	}
+
+	return dir, cleanup, nil
+}
+
+// hclVarsFromFlags converts the --var and --var-file flags into golden variable assignments.
+func hclVarsFromFlags(cmd *cli.Command) ([]golden.CliFlagAssignedVariables, error) {
+	vars, err := hcl.ParseVarFlags(cmd.StringSlice(varFlag), cmd.StringSlice(varFileFlag))
+	if err != nil {
+		return nil, fmt.Errorf("invalid HCL variable flags: %w", err)
+	}
+
+	return vars, nil
+}
+
+// fetch downloads the directory containing the file identified by url into a temporary
+// directory using Hashicorp's go-getter. It returns that directory, the file name within it,
+// and a cleanup function that removes the temporary directory. The caller must call cleanup.
+func fetch(ctx context.Context, url string) (string, string, func(), error) {
 	if url == "" {
-		return nil, ErrGetConfigFile
+		return "", "", nil, ErrGetConfigFile
 	}
 
 	tmpDir, err := os.MkdirTemp("", "porch-getter-*")
 	if err != nil {
-		return nil, errors.Join(ErrGetConfigFile, err)
+		return "", "", nil, errors.Join(ErrGetConfigFile, err)
 	}
 
-	defer os.RemoveAll(tmpDir) //nolint:errcheck
+	cleanup := func() {
+		os.RemoveAll(tmpDir) //nolint:errcheck
+	}
 
+	dir, fileName, err := fetchInto(ctx, url, tmpDir)
+	if err != nil {
+		cleanup()
+		return "", "", nil, err
+	}
+
+	return dir, fileName, cleanup, nil
+}
+
+func fetchInto(ctx context.Context, url, tmpDir string) (string, string, error) {
 	wd, err := os.Getwd()
 	if err != nil {
-		return nil, errors.Join(ErrGetConfigFile, err)
+		return "", "", errors.Join(ErrGetConfigFile, err)
 	}
 
 	cli := getter.Client{
@@ -301,14 +460,14 @@ func getURL(ctx context.Context, url string) ([]byte, error) {
 	// https://github.com/hashicorp/go-getter/issues/98
 	if ok, err := getter.Detect(req, &getter.FileGetter{}); !ok || err != nil {
 		if err != nil {
-			return nil, errors.Join(ErrGetConfigFile, err)
+			return "", "", errors.Join(ErrGetConfigFile, err)
 		}
 
 		var newURL string
 
 		newURL, fileName = splitFileNameFromGetterURL(url)
 		if newURL == "" || fileName == "" {
-			return nil, fmt.Errorf("%w: invalid URL format: %s", ErrGetConfigFile, url)
+			return "", "", fmt.Errorf("%w: invalid URL format: %s", ErrGetConfigFile, url)
 		}
 
 		req.Src = newURL
@@ -321,15 +480,10 @@ func getURL(ctx context.Context, url string) ([]byte, error) {
 
 	res, err := cli.Get(ctx, req)
 	if err != nil {
-		return nil, errors.Join(ErrGetConfigFile, err)
+		return "", "", errors.Join(ErrGetConfigFile, err)
 	}
 
-	bytes, err := os.ReadFile(filepath.Join(res.Dst, fileName))
-	if err != nil {
-		return nil, errors.Join(ErrGetConfigFile, err)
-	}
-
-	return bytes, nil
+	return res.Dst, fileName, nil
 }
 
 const (

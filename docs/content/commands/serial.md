@@ -188,3 +188,26 @@ commands:
 - [Parallel Command](parallel/) - Execute commands concurrently
 - [Flow Control](../basics/flow-control/) - Conditional execution and error handling
 - [Path Inheritance](../basics/path-inheritance/) - Working directory resolution
+
+## HCL
+
+In an HCL configuration, use a `command` block inside a `workflow` block. Nested commands are nested `command` blocks. See [HCL Configuration](../../basics/hcl/).
+
+```hcl
+command {
+  type = "serial"
+  name = "example-serial-command"
+
+  command {
+    type         = "shell"
+    name         = "first-command"
+    command_line = "echo 'First command'"
+  }
+
+  command {
+    type         = "shell"
+    name         = "second-command"
+    command_line = "echo 'Second command'"
+  }
+}
+```

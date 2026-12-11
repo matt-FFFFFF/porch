@@ -226,3 +226,17 @@ commands:
 - [Path Inheritance](../basics/path-inheritance/) - Understand how working directories are resolved
 - [Serial Command](serial/) - Execute shell commands sequentially
 - [Parallel Command](parallel/) - Execute shell commands concurrently
+
+## HCL
+
+In an HCL configuration, use a `command` block inside a `workflow` block. Nested commands are nested `command` blocks. See [HCL Configuration](../../basics/hcl/).
+
+```hcl
+command {
+  type               = "shell"
+  name               = "example-shell-command"
+  command_line       = "echo 'Hello, World!'"
+  skip_exit_codes    = [2]
+  success_exit_codes = [0]
+}
+```

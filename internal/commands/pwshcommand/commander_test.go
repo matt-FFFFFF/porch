@@ -48,7 +48,7 @@ func TestCommander_GetExampleDefinition(t *testing.T) {
 
 	assert.Equal(t, "pwsh", def.Type)
 	assert.Equal(t, "example-pwsh-command", def.Name)
-	assert.NotEmpty(t, def.ScriptFile)
+	assert.Empty(t, def.ScriptFile, "only one of script and script_file may be set")
 	assert.NotEmpty(t, def.Script)
 	assert.Contains(t, def.SuccessExitCodes, 0)
 	assert.Contains(t, def.SkipExitCodes, 2)

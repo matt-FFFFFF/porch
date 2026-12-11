@@ -99,3 +99,4 @@ Learn about the key features that make Porch powerful:
 
 - [Path Inheritance](path-inheritance/) - How working directories are resolved
 - [Flow Control](flow-control/) - Skipping commands and handling errors
+- [HCL Configuration](hcl/) - Writing workflows in HCL with variables, locals and dynamic blocks

@@ -126,3 +126,17 @@ PowerShell exit codes work the same as shell commands:
 
 - [Shell Command](shell/) - Execute shell commands
 - [Flow Control](../basics/flow-control/) - Conditional execution and error handling
+
+## HCL
+
+In an HCL configuration, use a `command` block inside a `workflow` block. Nested commands are nested `command` blocks. See [HCL Configuration](../../basics/hcl/).
+
+```hcl
+command {
+  type               = "pwsh"
+  name               = "example-pwsh-command"
+  script             = "Write-Host 'Hello, World!'"
+  skip_exit_codes    = [2]
+  success_exit_codes = [0]
+}
+```

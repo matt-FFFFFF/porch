@@ -206,6 +206,45 @@ workflow "enhanced_build" {
 	assert.Empty(t, expected)
 }
 
+func Test_workflowForEachDirectoryAttributes(t *testing.T) {
+	content := `
+workflow "fe" {
+  name = "fe"
+  command {
+    type              = "foreachdirectory"
+    mode              = "serial"
+    include_hidden    = true
+    skip_on_not_exist = true
+    command {
+      type         = "shell"
+      command_line = "true"
+      enabled      = false
+    }
+  }
+}
+`
+	fs := afero.NewMemMapFs()
+	dummyFsWithFiles(fs, []string{"test.porch.hcl"}, []string{content})
+	gostub.Stub(&FsFactory, func() afero.Fs {
+		return fs
+	})
+
+	config, err := BuildPorchConfig(context.Background(), "/", "", nil)
+	require.NoError(t, err)
+
+	plan, err := RunPorchPlan(config)
+	require.NoError(t, err)
+	require.Len(t, plan.Workflows, 1)
+	require.Len(t, plan.Workflows[0].Commands, 1)
+
+	cmd := plan.Workflows[0].Commands[0]
+	assert.True(t, cmd.IncludeHidden)
+	assert.True(t, cmd.SkipOnNotExist)
+	assert.True(t, cmd.IsEnabled())
+	require.Len(t, cmd.Commands, 1)
+	assert.False(t, cmd.Commands[0].IsEnabled())
+}
+
 func dummyFsWithFiles(fs afero.Fs, fileNames []string, contents []string) {
 	for i := range fileNames {
 		_ = afero.WriteFile(fs, fileNames[i], []byte(contents[i]), 0644)

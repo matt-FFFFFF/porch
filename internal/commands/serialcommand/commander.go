@@ -124,6 +124,10 @@ func (c *Commander) CreateFromHcl(
 	}
 
 	for _, cmd := range hclCommand.Commands {
+		if !cmd.IsEnabled() {
+			continue
+		}
+
 		// Check for context cancellation during command processing
 		select {
 		case <-ctx.Done():
@@ -178,12 +182,12 @@ func (c *Commander) GetExampleDefinition() interface{} {
 		},
 		Commands: []any{
 			map[string]any{
-				"type":         "shellcommand",
+				"type":         "shell",
 				"name":         "first-command",
 				"command_line": "echo 'First command'",
 			},
 			map[string]any{
-				"type":         "shellcommand",
+				"type":         "shell",
 				"name":         "second-command",
 				"command_line": "echo 'Second command'",
 			},
@@ -194,6 +198,11 @@ func (c *Commander) GetExampleDefinition() interface{} {
 // WriteYAMLExample writes the YAML schema documentation to the provided writer.
 func (c *Commander) WriteYAMLExample(w io.Writer) error {
 	return c.schemaGenerator.WriteYAMLExample(w, c.GetExampleDefinition()) //nolint:wrapcheck
+}
+
+// WriteHCLExample writes an HCL command block example to the provided writer.
+func (c *Commander) WriteHCLExample(w io.Writer) error {
+	return c.schemaGenerator.WriteHCLExample(w, c.GetExampleDefinition()) //nolint:wrapcheck
 }
 
 // WriteMarkdownDoc writes the Markdown schema documentation to the provided writer.

@@ -28,8 +28,6 @@ func testCtx(t *testing.T, o RunOptions) context.Context {
 	return WithRunOptions(ctxlog.New(ctx, ctxlog.DefaultLogger), o)
 }
 
-const testShell = "/bin/sh"
-
 func shCmd(label, script string) *OSCommand {
 	return &OSCommand{
 		BaseCommand: NewBaseCommand(label, "", RunOnSuccess, nil, nil),
@@ -240,6 +238,7 @@ func TestSignalGroup_FallsBackToProcessWhenGroupIsGone(t *testing.T) {
 	require.NoError(t, killGroup(cmd.Process))
 
 	done := make(chan error, 1)
+
 	go func() { done <- cmd.Wait() }()
 
 	select {

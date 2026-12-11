@@ -38,7 +38,7 @@ func TestCommandRun_Success(t *testing.T) {
 func TestCommandRun_Failure(t *testing.T) {
 	cmd := &OSCommand{
 		BaseCommand: NewBaseCommand("fail test", "", RunOnSuccess, nil, nil),
-		Path:        "/bin/sh",
+		Path:        testShell,
 		Args:        []string{"-c", "exit 1"},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -81,7 +81,7 @@ func TestCommandRun_EnvAndCwd(t *testing.T) {
 	tempDir := t.TempDir()
 	cmd := &OSCommand{
 		BaseCommand: NewBaseCommand("env and cwd test", tempDir, RunOnSuccess, nil, map[string]string{"FOO": "BAR"}),
-		Path:        "/bin/sh",
+		Path:        testShell,
 		Args:        []string{"-c", "echo $FOO; pwd"},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

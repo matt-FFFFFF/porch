@@ -18,6 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+const testShell = "/bin/sh"
+
 // sleepFunc returns a function command that waits for d or until the context is done.
 func sleepFunc(label string, d time.Duration, err error) *FunctionCommand {
 	return &FunctionCommand{

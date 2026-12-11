@@ -74,7 +74,7 @@ func TestSerialBatchRun_Integration_NestedBatch(t *testing.T) {
 				BaseCommand: NewBaseCommand("child-echo", "", RunOnAlways, nil, nil),
 			},
 			&OSCommand{
-				Path: "/bin/sh", Args: []string{"-c", "exit 123"},
+				Path: testShell, Args: []string{"-c", "exit 123"},
 				BaseCommand: NewBaseCommand("child-fail", "", RunOnAlways, nil, nil),
 			},
 		},

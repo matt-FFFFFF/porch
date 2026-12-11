@@ -6,8 +6,11 @@ package runbatch
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/matt-FFFFFF/porch/internal/progress"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,6 +52,9 @@ func TestFunctionCommandRun_Failure(t *testing.T) {
 		Func:        failFunc,
 	}
 
+	rep := &recordingReporter{}
+	cmd.SetProgressReporter(rep)
+
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
@@ -61,6 +67,14 @@ func TestFunctionCommandRun_Failure(t *testing.T) {
 	assert.Equal(t, ResultStatusError, res.Status)
 	assert.Equal(t, cmd.GetCwd(), res.Cwd, "failed result should carry the cwd")
 	assert.Equal(t, FunctionCommandType, res.Type, "failed result should carry the type")
+
+	// The failure must reach the progress reporter, otherwise the TUI shows the command running forever.
+	events := rep.Events()
+	require.Len(t, events, 2)
+	assert.Equal(t, progress.EventStarted, events[0].Type)
+	assert.Equal(t, progress.EventFailed, events[1].Type)
+	assert.Equal(t, -1, events[1].Data.ExitCode)
+	require.ErrorIs(t, events[1].Data.Error, testErr)
 	require.ErrorIs(t, res.Error, testErr, "expected specific error")
 }
 
@@ -191,4 +205,26 @@ func TestFunctionCommandRun_NoGoroutineLeak(t *testing.T) {
 
 	// Wait a bit for any goroutines to clean up
 	time.Sleep(50 * time.Millisecond)
+}
+
+// recordingReporter is a progress.Reporter that records every event it receives.
+type recordingReporter struct {
+	mu     sync.Mutex
+	events []progress.Event
+}
+
+func (r *recordingReporter) Report(e progress.Event) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	r.events = append(r.events, e)
+}
+
+func (r *recordingReporter) Close() {}
+
+func (r *recordingReporter) Events() []progress.Event {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return append([]progress.Event(nil), r.events...)
 }

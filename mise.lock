@@ -23,6 +23,11 @@ url = "https://dl.google.com/go/go1.26.12.darwin-arm64.tar.gz"
 checksum = "sha256:2fe7122cfcb50fd1e41e804402900c9ff142bd00aa9e4ffaa0de4f0340b0b5e6"
 url = "https://dl.google.com/go/go1.26.12.darwin-amd64.tar.gz"
 
+[[tools."go:golang.org/x/tools/cmd/deadcode"]]
+version = "0.54.0"
+backend = "go:golang.org/x/tools/cmd/deadcode"
+specifiers = ["0.54.0"]
+
 [[tools."go:golang.org/x/vuln/cmd/govulncheck"]]
 version = "1.10.0"
 backend = "go:golang.org/x/vuln/cmd/govulncheck"

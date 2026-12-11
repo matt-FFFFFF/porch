@@ -96,7 +96,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		maskedArgs[i] = masks.Mask(a)
 	}
 
-	logger.Debug("command info", "path", c.Path, "cwd", c.GetCwd(), "args", maskedArgs)
+	logger.Debug("command info", "path", masks.Mask(c.Path), "cwd", masks.Mask(c.GetCwd()), "args", maskedArgs)
 
 	tickerInterval := defaultTickerSeconds * time.Second // Interval for the process watchdog ticker
 
@@ -177,6 +177,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	var (
 		logFile *os.File
 		logSink *outputpipe.SyncWriter
+		logPath string
 	)
 
 	if path := logFilePath(c, opts); path != "" {
@@ -189,6 +190,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 		logFile = f
 		logSink = outputpipe.NewSyncWriter(f)
+		logPath = path
 		res.LogFile = masks.Mask(path) // the path may contain a masked value
 	}
 
@@ -573,6 +575,11 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	res.StdOut = stdoutBuf.Bytes()
 	res.StdErr = stderrBuf.Bytes()
+
+	// Mask the log path again: the command may have registered values while it ran.
+	if logPath != "" {
+		res.LogFile = masks.Mask(logPath)
+	}
 
 	// A value the command asked to mask but that could not be registered may be in its output,
 	// so the command fails, keeping a timed-out or cancelled status.

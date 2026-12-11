@@ -36,7 +36,8 @@ func newLogPathClaims() *logPathClaims {
 }
 
 // claim returns path, or path with -2, -3... before the extension if it is already taken.
-// Paths are compared as absolute paths, so a relative and an absolute path to the same file clash.
+// Paths are compared as absolute paths, so a relative and an absolute path to the same file clash,
+// and without regard to case, since the file system may not distinguish case (macOS, Windows).
 func (l *logPathClaims) claim(path string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -50,6 +51,8 @@ func (l *logPathClaims) claim(path string) string {
 		if err != nil {
 			key = candidate
 		}
+
+		key = strings.ToLower(key)
 
 		if _, taken := l.paths[key]; !taken {
 			l.paths[key] = struct{}{}

@@ -200,6 +200,26 @@ func TestOSCommand_LogFilePathMasked(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dir, "path-secret-321.log"), "the real path is used on disk")
 }
 
+func TestLogPathClaims_CaseInsensitive(t *testing.T) {
+	l := newLogPathClaims()
+	dir := t.TempDir()
+
+	assert.Equal(t, filepath.Join(dir, "Build.log"), l.claim(filepath.Join(dir, "Build.log")))
+	assert.Equal(t, filepath.Join(dir, "build-2.log"), l.claim(filepath.Join(dir, "build.log")))
+}
+
+func TestOSCommand_LogFilePathMaskedWithRuntimeMask(t *testing.T) {
+	dir := t.TempDir()
+	cmd := shCmd("x", "echo '::add-mask::generated-path-token'")
+	cmd.OutputFile = "generated-path-token.log"
+
+	res := cmd.Run(testCtx(t, RunOptions{LogDir: dir}))[0]
+
+	require.NoError(t, res.Error)
+	assert.Equal(t, filepath.Join(dir, "***.log"), res.LogFile)
+	assert.FileExists(t, filepath.Join(dir, "generated-path-token.log"))
+}
+
 func TestSanitiseLogSegment(t *testing.T) {
 	assert.Equal(t, "Command", sanitiseLogSegment(""))
 	assert.Equal(t, "Command", sanitiseLogSegment(".."))

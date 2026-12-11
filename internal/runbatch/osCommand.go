@@ -255,6 +255,10 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 		var absorb os.Signal
 
+		// A second interrupt stops everything at once. It may not reach this command's own
+		// channel (for example, absorbed above), so the force-stop notification is watched too.
+		forceStopped := signalbroker.ForceStopped(ctx)
+
 		ticker := time.NewTicker(tickerInterval)
 		defer ticker.Stop()
 
@@ -365,6 +369,20 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 				if sigErr := signalGroup(ps, s); sigErr != nil {
 					logger.Debug("failed to send signal", "signal", s.String(), "error", sigErr)
+				}
+
+			case <-forceStopped:
+				forceStopped = nil
+
+				logger.Debug("force stop requested, killing process")
+
+				select {
+				case killReason <- ErrDuplicateSignalReceived:
+				default:
+				}
+
+				if killErr := killGroup(ps); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+					logger.Error("process kill error", "pid", ps.Pid, "error", killErr)
 				}
 
 			case <-ctxDone:

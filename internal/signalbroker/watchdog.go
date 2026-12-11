@@ -25,6 +25,7 @@ func Watch(ctx context.Context, sigCh chan os.Signal, cancel context.CancelFunc)
 			ctxlog.Logger(ctx).Warn(
 				fmt.Sprintf("Received second signal of type %s, forcefully terminating", sig.String()))
 			close(sigCh)
+			notifyForceStop(ctx) // before cancel, so commands see it when their context is done
 			cancel()
 
 			return

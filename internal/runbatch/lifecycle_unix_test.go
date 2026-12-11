@@ -343,6 +343,44 @@ func TestOSCommand_InterruptNotCountedTwice(t *testing.T) {
 	assert.Contains(t, string(res.StdOut), "got INT")
 }
 
+func TestOSCommand_SecondInterruptAfterMissedFirst(t *testing.T) {
+	// Neither interrupt reaches the command's own channel; the command ignores SIGINT and SIGTERM.
+	// The second interrupt must still kill it at once, not after the 10s grace period.
+	base := signalbroker.WithInterruptNotifier(context.Background())
+	base, cancel := context.WithCancel(base)
+	t.Cleanup(cancel)
+
+	sigCh := make(chan os.Signal, 2)
+	watchDone := make(chan struct{})
+
+	go func() {
+		defer close(watchDone)
+
+		signalbroker.Watch(base, sigCh, cancel) // closes sigCh on the second signal
+	}()
+
+	t.Cleanup(func() { <-watchDone })
+
+	ctx := WithRunOptions(ctxlog.New(base, ctxlog.DefaultLogger), RunOptions{KillGracePeriod: 10 * time.Second})
+	cmd := shCmd("stubborn", "trap '' INT TERM; sleep 30")
+
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+
+		sigCh <- os.Interrupt
+
+		time.Sleep(200 * time.Millisecond)
+
+		sigCh <- os.Interrupt
+	}()
+
+	start := time.Now()
+	res := cmd.Run(ctx)[0]
+
+	assert.Less(t, time.Since(start), 5*time.Second, "second interrupt must kill at once")
+	assert.NotEqual(t, ResultStatusSuccess, res.Status)
+}
+
 func TestOSCommand_MaxProcesses(t *testing.T) {
 	dir := t.TempDir()
 	// Each command fails if another one is running at the same time.

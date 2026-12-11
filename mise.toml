@@ -1,0 +1,14 @@
+# Tool versions for local development. Versions match CI (.github/workflows):
+# go follows go.mod, golangci-lint follows the lint job, hugo follows the docs job.
+# Install with: mise install
+
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-x64", "linux-arm64", "macos-x64", "macos-arm64"]
+
+[tools]
+go = "1.26.12"
+golangci-lint = "2.11.4"
+goreleaser = "2.20.6"
+hugo-extended = "0.141.0"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.10.0"

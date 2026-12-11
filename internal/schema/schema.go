@@ -25,6 +25,8 @@ type Writer interface {
 	WriteYAMLExample(w io.Writer) error
 	// WriteMarkdownDoc writes Markdown documentation to the writer
 	WriteMarkdownDoc(w io.Writer) error
+	// WriteHCLExample writes an HCL command block example to the writer
+	WriteHCLExample(w io.Writer) error
 }
 
 // Provider provides methods to get schema information for commands.

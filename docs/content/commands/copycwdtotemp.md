@@ -263,3 +263,14 @@ To save results from temp directory, copy them back:
 - [Path Inheritance](../basics/path-inheritance/) - How working directories work
 - [Serial Command](serial/) - Sequential execution
 - [Shell Command](shell/) - Execute shell commands
+
+## HCL
+
+In an HCL configuration, use a `command` block inside a `workflow` block. Nested commands are nested `command` blocks. See [HCL Configuration](../../basics/hcl/).
+
+```hcl
+command {
+  type = "copycwdtotemp"
+  name = "example-copy-cwd-to-temp"
+}
+```

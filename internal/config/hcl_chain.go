@@ -1,0 +1,112 @@
+// Copyright (c) matt-FFFFFF 2025. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package config
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/Azure/golden"
+	"github.com/matt-FFFFFF/porch/internal/commands"
+	"github.com/matt-FFFFFF/porch/internal/config/hcl"
+	"github.com/matt-FFFFFF/porch/internal/runbatch"
+)
+
+// ErrInvalidHcl is returned when the HCL configuration cannot be loaded or evaluated.
+var ErrInvalidHcl = errors.New("invalid HCL configuration")
+
+const aggregateWorkflowLabel = "Aggregate"
+
+// BuildFromHCL creates a runnable from the `*.porch.hcl` files in cfgDir.
+// Each workflow block becomes a serial batch. When there is more than one workflow,
+// the workflows are wrapped in a further serial batch and run in address order.
+func BuildFromHCL(
+	ctx context.Context,
+	factory commands.CommanderFactory,
+	cfgDir string,
+	vars []golden.CliFlagAssignedVariables,
+) (runbatch.Runnable, error) {
+	cfg, err := hcl.BuildPorchConfig(ctx, cfgDir, cfgDir, vars)
+	if err != nil {
+		return nil, errors.Join(ErrInvalidHcl, err)
+	}
+
+	plan, err := hcl.RunPorchPlan(cfg)
+	if err != nil {
+		return nil, errors.Join(ErrInvalidHcl, err)
+	}
+
+	workflows := slices.Clone(plan.Workflows)
+	slices.SortFunc(workflows, func(a, b *hcl.WorkflowBlock) int {
+		return strings.Compare(a.Address(), b.Address())
+	})
+
+	if len(workflows) == 0 {
+		return nil, ErrNoCommands
+	}
+
+	if len(workflows) == 1 {
+		return buildHclWorkflow(ctx, factory, workflows[0], nil)
+	}
+
+	top := &runbatch.SerialBatch{
+		BaseCommand: runbatch.NewBaseCommand(aggregateWorkflowLabel, ".", runbatch.RunOnAlways, nil, nil),
+	}
+
+	for _, wf := range workflows {
+		rb, err := buildHclWorkflow(ctx, factory, wf, top)
+		if err != nil {
+			return nil, err
+		}
+
+		top.Commands = append(top.Commands, rb)
+	}
+
+	return top, nil
+}
+
+func buildHclWorkflow(
+	ctx context.Context,
+	factory commands.CommanderFactory,
+	wf *hcl.WorkflowBlock,
+	parent runbatch.Runnable,
+) (runbatch.Runnable, error) {
+	batch := &runbatch.SerialBatch{
+		BaseCommand: runbatch.NewBaseCommand(wf.WorkflowName, ".", runbatch.RunOnAlways, nil, nil),
+	}
+
+	if parent != nil {
+		batch.SetParent(parent)
+	}
+
+	for i, cmd := range wf.Commands {
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w: cancelled while processing workflow %q command %d",
+				ErrConfigurationTimeout, wf.WorkflowName, i)
+		default:
+		}
+
+		if !cmd.IsEnabled() {
+			continue
+		}
+
+		runnable, err := factory.CreateRunnableFromHCL(ctx, cmd, batch)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create runnable for workflow %q command %d: %w", wf.WorkflowName, i, err)
+		}
+
+		runnable.SetParent(batch)
+		batch.Commands = append(batch.Commands, runnable)
+	}
+
+	if len(batch.Commands) == 0 {
+		return nil, fmt.Errorf("%w: workflow %q", ErrNoCommands, wf.WorkflowName)
+	}
+
+	return batch, nil
+}

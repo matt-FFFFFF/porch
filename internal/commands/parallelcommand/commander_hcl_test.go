@@ -308,3 +308,26 @@ func TestCommander_CreateFromHcl_ContextCancellation(t *testing.T) {
 	// The result depends on timing - it might succeed or fail
 	_ = runnable
 }
+
+func TestCommander_CreateFromHcl_SkipsDisabled(t *testing.T) {
+	ctx := ctxlog.New(context.Background(), ctxlog.DefaultLogger)
+	disabled := false
+	enabled := true
+
+	runnable, err := NewCommander().CreateFromHcl(ctx, &mockCommanderFactory{}, &hcl.CommandBlock{
+		Type: "parallel",
+		Name: "parent",
+		Commands: []*hcl.CommandBlock{
+			{Type: "shell", Name: "on", CommandLine: "true"},
+			{Type: "shell", Name: "off", CommandLine: "false", Enabled: &disabled},
+			{Type: "shell", Name: "explicit", CommandLine: "true", Enabled: &enabled},
+		},
+	}, &runbatch.SerialBatch{BaseCommand: &runbatch.BaseCommand{}})
+	require.NoError(t, err)
+
+	batch, ok := runnable.(*runbatch.ParallelBatch)
+	require.True(t, ok)
+	require.Len(t, batch.Commands, 2)
+	assert.Equal(t, "on", batch.Commands[0].GetLabel())
+	assert.Equal(t, "explicit", batch.Commands[1].GetLabel())
+}

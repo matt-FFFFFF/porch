@@ -329,3 +329,25 @@ Control whether hidden directories (starting with `.`) are included:
 - [Parallel Command](parallel/) - Concurrent execution
 - [Serial Command](serial/) - Sequential execution
 - [Flow Control](../basics/flow-control/) - Skip codes and conditional execution
+
+## HCL
+
+In an HCL configuration, use a `command` block inside a `workflow` block. Nested commands are nested `command` blocks. See [HCL Configuration](../../basics/hcl/).
+
+```hcl
+command {
+  type                       = "foreachdirectory"
+  name                       = "example-foreach-directory"
+  depth                      = 2
+  include_hidden             = false
+  mode                       = "parallel"
+  skip_on_not_exist          = false
+  working_directory_strategy = "item_relative"
+
+  command {
+    type         = "shell"
+    name         = "directory-command"
+    command_line = "pwd && ls -la"
+  }
+}
+```

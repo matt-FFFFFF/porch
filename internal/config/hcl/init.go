@@ -5,11 +5,6 @@ package hcl
 
 import "github.com/Azure/golden"
 
-const (
-	commandBlockCtyTypeDepth = 200
-)
-
 func init() {
 	golden.RegisterBlock(new(WorkflowBlock))
-	golden.AddCustomTypeMapping[*CommandBlock](commandBlockCtyType(commandBlockCtyTypeDepth))
 }

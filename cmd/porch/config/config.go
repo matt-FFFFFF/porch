@@ -33,6 +33,10 @@ var ConfigCmd = &cli.Command{
 			Usage:   "Output the configuration example in Markdown format",
 			Aliases: []string{"md"},
 		},
+		&cli.BoolFlag{
+			Name:  "hcl",
+			Usage: "Output the configuration example in HCL format, for use in *.porch.hcl files",
+		},
 	},
 }
 
@@ -51,6 +55,7 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		}
 
 		fmt.Printf("\nUse `porch config <command>` to get examples for a specific command.\n")
+		fmt.Printf("Add --hcl to get an HCL example for use in *.porch.hcl files.\n")
 
 		return nil
 	}
@@ -74,6 +79,11 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 
 	if cmd.Bool("markdown") {
 		sw.WriteMarkdownDoc(os.Stdout) //nolint:errcheck
+	}
+
+	if cmd.Bool("hcl") {
+		sw.WriteHCLExample(os.Stdout) //nolint:errcheck
+		return nil
 	}
 
 	sw.WriteYAMLExample(os.Stdout) //nolint:errcheck

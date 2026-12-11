@@ -2,7 +2,7 @@
 
 ![tui](./images/tui-example.png)
 
-**porch** is a sophisticated Go-based process orchestration framework designed for running and managing complex command workflows. It provides a flexible, YAML-driven approach to define, compose, and execute command chains with advanced flow control, parallel processing, and comprehensive error handling.
+**porch** is a sophisticated Go-based process orchestration framework designed for running and managing complex command workflows. It provides a flexible, YAML- or HCL-driven approach to define, compose, and execute command chains with advanced flow control, parallel processing, and comprehensive error handling.
 
 It was designed to solve the problem of orchestrating complex command workflows in a portable and easy-to-use manner.
 Its portability means that you can confidently run the same workflows locally, in CI/CD pipelines, or on any server without worrying about compatibility issues.
@@ -11,6 +11,7 @@ Its portability means that you can confidently run the same workflows locally, i
 
 - **Serial & Parallel Execution**: Run commands sequentially or concurrently
 - **YAML-Based Workflows**: Define workflows using simple, readable syntax
+- **HCL Workflows**: Use variables, locals, functions and `dynamic` blocks in `*.porch.hcl` files
 - **Working Directory Management**: Control execution context with per-command working directories
 - **Comprehensive Error Handling**: Graceful signal handling, context propagation, skip controls
 - **Real-time TUI**: Terminal user interface for live command progress monitoring
@@ -209,9 +210,9 @@ porch show results
 
 porch provides a comprehensive CLI with the following commands:
 
-### `porch run --file <workflow.yaml>`
+### `porch run --file <workflow.yaml | config-dir | main.porch.hcl>`
 
-Execute a workflow defined in a YAML file.
+Execute a workflow defined in a YAML file or an HCL configuration.
 
 **Usage:**
 
@@ -227,6 +228,9 @@ porch run --file git:://github.com/yourusername/yourrepo/workflow.yaml --out res
 
 # Execute multiple workflows (in series)
 porch run --file workflow1.yaml --file workflow2.yaml --out results
+
+# Execute an HCL configuration (all *.porch.hcl files in the directory)
+porch run --file ./ci --var environment=production
 ```
 
 **Options:**
@@ -234,10 +238,12 @@ porch run --file workflow1.yaml --file workflow2.yaml --out results
 - `--output-success-details`, `--success`: Include successful results in the output
 - `--no-output-stderr`, `--no-stderr`: Exclude stderr output in the results
 - `--output-stdout`, `--stdout`: Include stdout output in the results
+- `--var name=value`: Set an HCL variable (repeatable)
+- `--var-file <file>`: Load HCL variables from a `.tfvars` or `.tfvars.json` file (repeatable)
 
 **Description:**
 
-Reads a YAML workflow definition, executes commands according to their type (serial, parallel, shell, etc.), handles signal interruption gracefully, and optionally saves execution results for later analysis.
+Reads a YAML or HCL workflow definition, executes commands according to their type (serial, parallel, shell, etc.), handles signal interruption gracefully, and optionally saves execution results for later analysis.
 
 ### `porch show <results>`
 
@@ -269,11 +275,13 @@ Get information about configuration format and available commands.
 porch config                   # List all available commands
 porch config shell             # Show shell command schema and example
 porch config serial --markdown # Show serial command docs in Markdown format
+porch config shell --hcl       # Show an HCL example for the shell command
 ```
 
 **Options:**
 
 - `--markdown`, `--md`: Output the configuration example in Markdown format
+- `--hcl`: Output the configuration example in HCL format
 
 **Available Commands:**
 
@@ -282,6 +290,68 @@ porch config serial --markdown # Show serial command docs in Markdown format
 **Description:**
 
 Provides comprehensive documentation for each command type, including YAML schema definitions, examples, and detailed descriptions of all available configuration options.
+
+### `porch hcl console`
+
+Load an HCL configuration and evaluate expressions interactively.
+
+```bash
+porch hcl console -d ./ci --var environment=staging
+```
+
+## 🧩 HCL Configuration
+
+As an alternative to YAML, workflows can be written in HCL. Porch treats a `--file` value as HCL when it is a local directory or ends in `.porch.hcl`, and loads every `*.porch.hcl` file in that directory.
+
+```hcl
+variable "environment" {
+  type    = string
+  default = "development"
+}
+
+variable "packages" {
+  type    = list(string)
+  default = ["./cmd/...", "./internal/..."]
+}
+
+workflow "build" {
+  name = "Build (${var.environment})"
+
+  command {
+    type         = "shell"
+    name         = "Build"
+    command_line = "go build ./..."
+    env          = { APP_ENV = var.environment }
+  }
+
+  command {
+    type = "parallel"
+    name = "Tests"
+
+    dynamic "command" {
+      for_each = var.packages
+      content {
+        type         = "shell"
+        name         = "go test ${command.value}"
+        command_line = "go test ${command.value}"
+      }
+    }
+  }
+
+  command {
+    type         = "shell"
+    name         = "Optional step"
+    command_line = "echo skipped"
+    enabled      = false # disabled commands are left out entirely
+  }
+}
+```
+
+- Each `workflow` block becomes a serial batch; several workflows run in order of their labels.
+- `command` blocks take the same attributes as YAML commands; nested commands are nested `command` blocks.
+- Command groups are not supported in HCL; use locals and `dynamic` blocks instead.
+
+See [`examples/hcl`](examples/hcl) for more.
 
 ## � Configuration Schema
 

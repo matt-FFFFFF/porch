@@ -4,10 +4,12 @@
 package hcl
 
 import (
-	"strings"
+	"errors"
 
 	"github.com/Azure/golden"
-	"github.com/zclconf/go-cty/cty"
+	"github.com/hashicorp/hcl/v2"
+	"github.com/hashicorp/hcl/v2/gohcl"
+	"github.com/hashicorp/hcl/v2/hclsyntax"
 )
 
 const (
@@ -15,15 +17,84 @@ const (
 	workflowBlockName          = "workflow"
 )
 
-var _ golden.ApplyBlock = (*WorkflowBlock)(nil)
+// ErrDecodeWorkflow is returned when a workflow block cannot be decoded.
+var ErrDecodeWorkflow = errors.New("failed to decode workflow block")
+
+var (
+	_ golden.ApplyBlock   = (*WorkflowBlock)(nil)
+	_ golden.CustomDecode = (*WorkflowBlock)(nil)
+)
 
 // WorkflowBlock represents a workflow block in the Porch configuration.
 type WorkflowBlock struct {
 	*golden.BaseBlock
+	WorkflowName string `hcl:"name"`
+	Description  string `hcl:"description,optional"`
+	Source       string `hcl:"source,optional"`
+	// Commands is populated by Decode. It deliberately has no hcl tag: golden converts every
+	// tagged field into a cty value for the evaluation context, and that conversion panics on
+	// lists of commands with differing shapes (e.g. a shell command next to a serial command
+	// with nested commands).
+	Commands []*CommandBlock
+}
+
+// workflowBody is the decode target for a workflow block body.
+type workflowBody struct {
 	WorkflowName string          `hcl:"name"`
 	Description  string          `hcl:"description,optional"`
 	Source       string          `hcl:"source,optional"`
 	Commands     []*CommandBlock `hcl:"command,block"`
+}
+
+// Decode implements golden.CustomDecode. It expands dynamic blocks and decodes the
+// workflow body, including nested command blocks.
+func (b *WorkflowBlock) Decode(hb *golden.HclBlock, evalContext *hcl.EvalContext) error {
+	expanded, err := hb.ExpandDynamicBlocks(evalContext)
+	if err != nil {
+		return err //nolint:wrapcheck
+	}
+
+	var body workflowBody
+	if diag := gohcl.DecodeBody(cleanBodyForDecode(expanded.Body), evalContext, &body); diag.HasErrors() {
+		return errors.Join(ErrDecodeWorkflow, diag)
+	}
+
+	b.WorkflowName = body.WorkflowName
+	b.Description = body.Description
+	b.Source = body.Source
+	b.Commands = body.Commands
+
+	return nil
+}
+
+// cleanBodyForDecode removes golden meta attributes and blocks (for_each, depends_on,
+// dynamic, precondition) so that they do not fail strict gohcl decoding.
+func cleanBodyForDecode(body *hclsyntax.Body) *hclsyntax.Body {
+	newBody := &hclsyntax.Body{
+		Attributes: make(hclsyntax.Attributes, len(body.Attributes)),
+		SrcRange:   body.SrcRange,
+		EndRange:   body.EndRange,
+	}
+
+	for name, attr := range body.Attributes {
+		if golden.MetaAttributeNames.Contains(name) {
+			continue
+		}
+
+		newBody.Attributes[name] = attr
+	}
+
+	for _, nb := range body.Blocks {
+		if golden.MetaNestedBlockNames.Contains(nb.Type) {
+			continue
+		}
+
+		clone := *nb
+		clone.Body = cleanBodyForDecode(nb.Body)
+		newBody.Blocks = append(newBody.Blocks, &clone)
+	}
+
+	return newBody
 }
 
 // Type returns the type of the block.
@@ -46,16 +117,10 @@ func (b *WorkflowBlock) CanExecutePrePlan() bool {
 	return false
 }
 
-// Apply applies the workflow block, executing its commands and handling any dependencies.
+// Apply is a no-op. Porch does not execute workflows during golden's apply phase;
+// instead the evaluated workflow blocks are converted into runnables by config.BuildFromHCL.
 func (b *WorkflowBlock) Apply() error {
-	// Implement the logic to apply the workflow block
-	// This is a placeholder for actual implementation
 	return nil
-}
-
-// Address returns the address of the workflow block, which is prefixed with "workflow." followed by the workflow name.
-func (b *WorkflowBlock) Address() string {
-	return strings.Join([]string{workflowBlockName, b.WorkflowName}, ".")
 }
 
 // CommandBlock represents a command block within a workflow.
@@ -89,78 +154,8 @@ type CommandBlock struct {
 	Commands []*CommandBlock `hcl:"command,block"`
 }
 
-func commandBlockCtyType(depth int) cty.Type {
-	if depth == 0 {
-		return cty.ObjectWithOptionalAttrs(map[string]cty.Type{
-			"type":                       cty.String,
-			"name":                       cty.String,
-			"working_directory":          cty.String,
-			"runs_on_condition":          cty.String,
-			"runs_on_exit_codes":         cty.List(cty.Number),
-			"enabled":                    cty.Bool,
-			"env":                        cty.Map(cty.String),
-			"command_line":               cty.String,
-			"script":                     cty.String,
-			"script_file":                cty.String,
-			"success_exit_codes":         cty.List(cty.Number),
-			"skip_exit_codes":            cty.List(cty.Number),
-			"mode":                       cty.String,
-			"working_directory_strategy": cty.String,
-			"depth":                      cty.Number,
-			"cwd":                        cty.String,
-		}, []string{
-			"name",
-			"working_directory",
-			"runs_on_condition",
-			"runs_on_exit_codes",
-			"enabled",
-			"env",
-			"command_line",
-			"script",
-			"script_file",
-			"success_exit_codes",
-			"skip_exit_codes",
-			"mode",
-			"working_directory_strategy",
-			"depth",
-			"cwd",
-		})
-	}
-
-	return cty.ObjectWithOptionalAttrs(map[string]cty.Type{
-		"type":                       cty.String,
-		"name":                       cty.String,
-		"working_directory":          cty.String,
-		"runs_on_condition":          cty.String,
-		"runs_on_exit_codes":         cty.List(cty.Number),
-		"enabled":                    cty.Bool,
-		"env":                        cty.Map(cty.String),
-		"command_line":               cty.String,
-		"script":                     cty.String,
-		"script_file":                cty.String,
-		"success_exit_codes":         cty.List(cty.Number),
-		"skip_exit_codes":            cty.List(cty.Number),
-		"mode":                       cty.String,
-		"working_directory_strategy": cty.String,
-		"depth":                      cty.Number,
-		"cwd":                        cty.String,
-		"command":                    cty.List(commandBlockCtyType(depth - 1)),
-	}, []string{
-		"name",
-		"working_directory",
-		"runs_on_condition",
-		"runs_on_exit_codes",
-		"enabled",
-		"env",
-		"command_line",
-		"script",
-		"script_file",
-		"success_exit_codes",
-		"skip_exit_codes",
-		"mode",
-		"working_directory_strategy",
-		"depth",
-		"cwd",
-		"command",
-	})
+// IsEnabled reports whether the command is enabled. Commands are enabled unless
+// the enabled attribute is explicitly set to false.
+func (c *CommandBlock) IsEnabled() bool {
+	return c.Enabled == nil || *c.Enabled
 }

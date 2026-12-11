@@ -234,3 +234,26 @@ Parallel execution provides performance benefits when:
 - [Serial Command](serial/) - Execute commands sequentially
 - [Flow Control](../basics/flow-control/) - Conditional execution
 - [ForEach Directory](foreachdirectory/) - Parallel directory iteration
+
+## HCL
+
+In an HCL configuration, use a `command` block inside a `workflow` block. Nested commands are nested `command` blocks. See [HCL Configuration](../../basics/hcl/).
+
+```hcl
+command {
+  type = "parallel"
+  name = "example-parallel-command"
+
+  command {
+    type         = "shell"
+    name         = "first-command"
+    command_line = "echo 'First command (parallel)'"
+  }
+
+  command {
+    type         = "shell"
+    name         = "second-command"
+    command_line = "echo 'Second command (parallel)'"
+  }
+}
+```

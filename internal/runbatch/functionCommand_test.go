@@ -58,6 +58,9 @@ func TestFunctionCommandRun_Failure(t *testing.T) {
 	res := results[0]
 	assert.Equal(t, -1, res.ExitCode, "expected -1 exit code")
 	require.Error(t, res.Error, "expected error")
+	assert.Equal(t, ResultStatusError, res.Status)
+	assert.Equal(t, cmd.GetCwd(), res.Cwd, "failed result should carry the cwd")
+	assert.Equal(t, FunctionCommandType, res.Type, "failed result should carry the type")
 	require.ErrorIs(t, res.Error, testErr, "expected specific error")
 }
 
@@ -77,7 +80,9 @@ func TestFunctionCommandRun_NilFunction(t *testing.T) {
 
 	res := results[0]
 	assert.Equal(t, 0, res.ExitCode, "expected exit code 0")
-	assert.NoError(t, res.Error, "unexpected error")
+	require.NoError(t, res.Error, "unexpected error")
+	assert.Equal(t, ResultStatusSuccess, res.Status)
+	assert.Equal(t, FunctionCommandType, res.Type)
 }
 
 func TestFunctionCommandRun_ContextCancelled(t *testing.T) {

@@ -84,7 +84,14 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 	// Return success immediately if function is nil
 	if f.Func == nil {
 		logger.Debug("No function to run, returning success")
-		return Results{{Label: f.Label, ExitCode: 0, Error: nil}}
+
+		return Results{{
+			Label:    f.Label,
+			ExitCode: 0,
+			Status:   ResultStatusSuccess,
+			Cwd:      f.GetCwd(),
+			Type:     f.GetType(),
+		}}
 	}
 
 	// Buffered so the goroutine never blocks; it sends at most once. The channel is deliberately
@@ -178,14 +185,12 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 		}
 
 		if fr.Err != nil {
-			return Results{
-				{
-					Label:    f.Label,
-					ExitCode: -1,
-					Error:    fr.Err,
-					Status:   ResultStatusError,
-				},
-			}
+			// Fall through to the completion report so the progress reporter (and the TUI) sees the failure.
+			res.ExitCode = -1
+			res.Error = fr.Err
+			res.Status = ResultStatusError
+
+			break
 		}
 
 		// No error, set new working directory if provided
@@ -212,7 +217,7 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 		)
 	}
 
-	logger.Debug("Function command completed successfully", "newCwd", res.newCwd)
+	logger.Debug("Function command completed", "status", res.Status, "newCwd", res.newCwd)
 
 	return Results{res}
 }

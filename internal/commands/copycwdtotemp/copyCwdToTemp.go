@@ -6,6 +6,7 @@ package copycwdtotemp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -23,6 +24,8 @@ var (
 	ErrFileCopy = errors.New("file copy error")
 	// ErrFilePath is returned when a file path operation fails.
 	ErrFilePath = errors.New("file path error")
+	// ErrSymlinkUnsupported is returned when a symlink is found but the filesystem cannot copy it.
+	ErrSymlinkUnsupported = errors.New("filesystem does not support symlinks")
 )
 
 const (
@@ -97,6 +100,13 @@ func New(base *runbatch.BaseCommand) *runbatch.FunctionCommand {
 						return fs.MkdirAll(dstPath, sevenFiveFive)
 					}
 
+					// If it's a symlink, recreate the link rather than reading through it.
+					// Reading through a link to a directory fails, and following links
+					// would turn them into regular files in the copy.
+					if info.Mode()&os.ModeSymlink != 0 {
+						return copySymlink(fs, path, dstPath)
+					}
+
 					// If it's a file, copy it
 					srcFile, err := afero.ReadFile(fs, path)
 					if err != nil {
@@ -120,4 +130,25 @@ func New(base *runbatch.BaseCommand) *runbatch.FunctionCommand {
 	}
 
 	return ret
+}
+
+// copySymlink recreates the symlink at src as dst, pointing at the same target.
+func copySymlink(fs afero.Fs, src, dst string) error {
+	reader, okReader := fs.(afero.LinkReader)
+	linker, okLinker := fs.(afero.Linker)
+
+	if !okReader || !okLinker {
+		return errors.Join(ErrFileCopy, fmt.Errorf("%w: %s", ErrSymlinkUnsupported, src))
+	}
+
+	target, err := reader.ReadlinkIfPossible(src)
+	if err != nil {
+		return errors.Join(ErrFileCopy, err)
+	}
+
+	if err := linker.SymlinkIfPossible(target, dst); err != nil {
+		return errors.Join(ErrFileCopy, err)
+	}
+
+	return nil
 }

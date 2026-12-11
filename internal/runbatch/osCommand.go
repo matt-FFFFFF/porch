@@ -248,6 +248,13 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 		signalCount := make(map[os.Signal]struct{})
 
+		// The first interrupt can reach porch before this command subscribed to signals, so the
+		// notifier is watched too. When it forwards a signal first, the command's own copy of that
+		// signal (if it arrives) is the same interrupt and is absorbed rather than counted twice.
+		interrupted := signalbroker.Interrupted(ctx)
+
+		var absorb os.Signal
+
 		ticker := time.NewTicker(tickerInterval)
 		defer ticker.Stop()
 
@@ -294,7 +301,39 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 				logger.Info(msg)
 
+			case <-interrupted:
+				interrupted = nil // handle once
+
+				s := signalbroker.InterruptSignal(ctx)
+				if s == nil {
+					s = os.Interrupt
+				}
+
+				if _, ok := signalCount[s]; ok {
+					continue // already forwarded from this command's own subscription
+				}
+
+				signalCount[s] = struct{}{}
+				absorb = s
+
+				logger.Debug("interrupted, forwarding signal", "signal", s.String())
+
+				select {
+				case killReason <- ErrSignalReceived:
+				default:
+				}
+
+				if sigErr := signalGroup(ps, s); sigErr != nil {
+					logger.Debug("failed to send signal", "signal", s.String(), "error", sigErr)
+				}
+
 			case s := <-c.sigCh:
+				if absorb != nil && s == absorb {
+					absorb = nil // the interrupt already forwarded from the notifier
+
+					continue
+				}
+
 				// is this the second signal received of this type?
 				if _, ok := signalCount[s]; ok {
 					logger.Debug("received duplicate signal, killing process", "signal", s.String())

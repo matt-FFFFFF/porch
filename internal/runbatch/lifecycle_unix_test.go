@@ -302,6 +302,47 @@ func TestRunOptions_NoStartAfterInterrupt(t *testing.T) {
 	require.Error(t, res.Error)
 }
 
+func TestOSCommand_InterruptMissedBySubscription(t *testing.T) {
+	// The interrupt reaches porch but not the command's own signal channel, as when Ctrl-C
+	// arrives before the command subscribes. The notifier must still stop the command.
+	ctx, interrupt := interruptibleCtx(t)
+	ctx = WithRunOptions(ctxlog.New(ctx, ctxlog.DefaultLogger), RunOptions{})
+
+	cmd := shCmd("missed", "sleep 30")
+
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		interrupt()
+	}()
+
+	start := time.Now()
+	res := cmd.Run(ctx)[0]
+
+	assert.Less(t, time.Since(start), 10*time.Second)
+	assert.NotEqual(t, ResultStatusSuccess, res.Status)
+}
+
+func TestOSCommand_InterruptNotCountedTwice(t *testing.T) {
+	// The interrupt reaches both the notifier and the command's own channel: that is one
+	// interrupt, so the command is not force-killed as if it were a second one.
+	ctx, interrupt := interruptibleCtx(t)
+	ctx = WithRunOptions(ctxlog.New(ctx, ctxlog.DefaultLogger), RunOptions{})
+
+	cmd := shCmd("once", "trap 'echo got INT; exit 0' INT; while true; do sleep 0.05; done")
+
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		interrupt()
+
+		cmd.sigCh <- os.Interrupt
+	}()
+
+	res := cmd.Run(ctx)[0]
+
+	assert.NotContains(t, string(res.StdErr), "duplicate signal")
+	assert.Contains(t, string(res.StdOut), "got INT")
+}
+
 func TestOSCommand_MaxProcesses(t *testing.T) {
 	dir := t.TempDir()
 	// Each command fails if another one is running at the same time.

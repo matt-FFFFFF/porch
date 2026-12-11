@@ -5,6 +5,7 @@ package signalbroker
 
 import (
 	"context"
+	"os"
 	"sync"
 )
 
@@ -13,6 +14,7 @@ type interruptKey struct{}
 type interruptNotifier struct {
 	ch   chan struct{}
 	once sync.Once
+	sig  os.Signal // written before ch is closed
 }
 
 // WithInterruptNotifier returns a context that can carry the first-interrupt notification.
@@ -42,9 +44,28 @@ func IsInterrupted(ctx context.Context) bool {
 	}
 }
 
-// notifyInterrupted closes the interrupt channel, if the context has a notifier.
-func notifyInterrupted(ctx context.Context) {
+// InterruptSignal returns the signal that caused the first interrupt,
+// or nil if there has been no interrupt yet.
+func InterruptSignal(ctx context.Context) os.Signal {
+	n, ok := ctx.Value(interruptKey{}).(*interruptNotifier)
+	if !ok {
+		return nil
+	}
+
+	select {
+	case <-n.ch:
+		return n.sig
+	default:
+		return nil
+	}
+}
+
+// notifyInterrupted records the signal and closes the interrupt channel, if the context has a notifier.
+func notifyInterrupted(ctx context.Context, sig os.Signal) {
 	if n, ok := ctx.Value(interruptKey{}).(*interruptNotifier); ok {
-		n.once.Do(func() { close(n.ch) })
+		n.once.Do(func() {
+			n.sig = sig
+			close(n.ch)
+		})
 	}
 }

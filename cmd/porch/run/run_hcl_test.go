@@ -111,3 +111,53 @@ func TestRun_HCL(t *testing.T) {
 	_, err = runCommand(t, "-f", "./testdata/hcl", "--var", "novalue")
 	require.Error(t, err)
 }
+
+func writeHCLConfig(t *testing.T, content string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "main.porch.hcl"), []byte(content), 0o600))
+
+	return dir
+}
+
+func TestRun_HCLMultipleConfigsVars(t *testing.T) {
+	build := writeHCLConfig(t, `
+workflow "build" {
+  name = "Build"
+  command {
+    type         = "shell"
+    command_line = "echo building"
+  }
+}
+`)
+	deploy := writeHCLConfig(t, `
+variable "env" {
+  type    = string
+  default = "dev"
+}
+
+workflow "deploy" {
+  name = "Deploy"
+  command {
+    type         = "shell"
+    command_line = "echo deploying to ${var.env}"
+  }
+}
+`)
+
+	out, err := runCommand(t, "-f", build, "-f", deploy, "--var", "env=prod", "--stdout", "--success")
+	require.NoError(t, err)
+	assert.Contains(t, out, "building")
+	assert.Contains(t, out, "deploying to prod")
+
+	_, err = runCommand(t, "-f", build, "-f", deploy, "--var", "unknown=1")
+	require.Error(t, err)
+}
+
+func TestRun_HCLMissingVarFile(t *testing.T) {
+	for _, dir := range []string{".", "./testdata/hcl", "testdata/hcl"} {
+		_, err := runCommand(t, "-f", dir, "--var-file", "does-not-exist.tfvars")
+		require.Error(t, err, dir)
+	}
+}

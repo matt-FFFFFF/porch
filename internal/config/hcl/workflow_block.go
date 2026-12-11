@@ -48,8 +48,13 @@ type workflowBody struct {
 
 // Decode implements golden.CustomDecode. It expands dynamic blocks and decodes the
 // workflow body, including nested command blocks.
+//
+// ExpandDynamicBlocks replaces the attribute expressions of nested blocks with their evaluated
+// values in place. Every for_each instance of a workflow shares the same underlying syntax block,
+// so the block is cloned first; otherwise later instances would reuse the nested command values
+// of the first instance that was decoded.
 func (b *WorkflowBlock) Decode(hb *golden.HclBlock, evalContext *hcl.EvalContext) error {
-	expanded, err := hb.ExpandDynamicBlocks(evalContext)
+	expanded, err := golden.CloneHclBlock(hb).ExpandDynamicBlocks(evalContext)
 	if err != nil {
 		return err //nolint:wrapcheck
 	}

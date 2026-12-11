@@ -245,6 +245,41 @@ workflow "fe" {
 	assert.False(t, cmd.Commands[0].IsEnabled())
 }
 
+func Test_workflowForEachNestedCommands(t *testing.T) {
+	content := `
+workflow "w" {
+  for_each = toset(["a", "b"])
+  name     = each.value
+
+  command {
+    type         = "shell"
+    command_line = "echo ${each.value}"
+  }
+}
+`
+	fs := afero.NewMemMapFs()
+	dummyFsWithFiles(fs, []string{"test.porch.hcl"}, []string{content})
+	gostub.Stub(&FsFactory, func() afero.Fs {
+		return fs
+	})
+
+	config, err := BuildPorchConfig(context.Background(), "/", "", nil)
+	require.NoError(t, err)
+
+	plan, err := RunPorchPlan(config)
+	require.NoError(t, err)
+	require.Len(t, plan.Workflows, 2)
+
+	got := map[string]string{}
+
+	for _, wf := range plan.Workflows {
+		require.Len(t, wf.Commands, 1)
+		got[wf.WorkflowName] = wf.Commands[0].CommandLine
+	}
+
+	assert.Equal(t, map[string]string{"a": "echo a", "b": "echo b"}, got)
+}
+
 func dummyFsWithFiles(fs afero.Fs, fileNames []string, contents []string) {
 	for i := range fileNames {
 		_ = afero.WriteFile(fs, fileNames[i], []byte(contents[i]), 0644)

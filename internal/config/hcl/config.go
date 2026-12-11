@@ -56,6 +56,22 @@ func (e *ErrInvalidBlockType) Error() string {
 	return fmt.Sprintf("invalid block type: %s at %s", e.BlockType, e.Range.String())
 }
 
+// ConfigOption customises how a PorchConfig is built.
+type ConfigOption func(*configOptions)
+
+type configOptions struct {
+	ignoreUnknownVariables bool
+}
+
+// WithIgnoreUnknownVariables makes command line variable assignments for variables that the
+// configuration does not declare a no-op, instead of an error. Use it when the same assignments
+// are shared by several configurations, each of which declares only some of the variables.
+func WithIgnoreUnknownVariables() ConfigOption {
+	return func(o *configOptions) {
+		o.ignoreUnknownVariables = true
+	}
+}
+
 // NewPorchConfig creates a new PorchConfig instance with the provided base directory,
 // CLI flag assigned variables, context, and HCL blocks.
 func NewPorchConfig(
@@ -63,9 +79,22 @@ func NewPorchConfig(
 	baseDir string,
 	cliFlagAssignedVariables []golden.CliFlagAssignedVariables,
 	hclBlocks []*golden.HclBlock,
+	opts ...ConfigOption,
 ) (*PorchConfig, error) {
+	var o configOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	cfg := &PorchConfig{
-		BaseConfig: golden.NewBasicConfig(baseDir, "porch", "porch", nil, cliFlagAssignedVariables, ctx),
+		BaseConfig: golden.NewBasicConfigFromArgs(golden.NewBaseConfigArgs{
+			Basedir:                  baseDir,
+			DslFullName:              "porch",
+			DslAbbreviation:          "porch",
+			CliFlagAssignedVariables: cliFlagAssignedVariables,
+			IgnoreUnknownVariables:   o.ignoreUnknownVariables,
+			Ctx:                      ctx,
+		}),
 	}
 
 	err := golden.InitConfig(cfg, hclBlocks)
@@ -82,6 +111,7 @@ func BuildPorchConfig(
 	ctx context.Context,
 	baseDir, cfgDir string,
 	cliFlagAssignedVariables []golden.CliFlagAssignedVariables,
+	opts ...ConfigOption,
 ) (*PorchConfig, error) {
 	var err error
 
@@ -90,12 +120,24 @@ func BuildPorchConfig(
 		return nil, err
 	}
 
-	c, err := NewPorchConfig(ctx, baseDir, cliFlagAssignedVariables, hclBlocks)
+	c, err := NewPorchConfig(ctx, baseDir, cliFlagAssignedVariables, hclBlocks, opts...)
 	if err != nil {
 		return nil, err
 	}
 
 	return c, nil
+}
+
+// VariableNames returns the names of the variables declared by the configuration.
+func (c *PorchConfig) VariableNames() []string {
+	vbs := golden.Blocks[*golden.VariableBlock](c)
+	names := make([]string, 0, len(vbs))
+
+	for _, vb := range vbs {
+		names = append(names, vb.Name())
+	}
+
+	return names
 }
 
 func loadPorchHclBlocks(ignoreUnsupportedBlock bool, dir string) ([]*golden.HclBlock, error) {

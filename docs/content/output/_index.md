@@ -201,6 +201,7 @@ Notes:
 
 - Masking works on the output stream, so a value split across several writes is still masked. For this, porch briefly holds back output that ends with the start of a secret.
 - A value that spans several lines is masked as a whole and line by line.
+- An `::add-mask::` line longer than 64 KiB is removed but can't be registered, and the command fails, because the value may appear later in its output unmasked.
 - Empty values are ignored. A very short value, such as a single character, is masked wherever it appears, which can make output hard to read.
 - A command can still print a secret in a changed form, for example base64-encoded. Masking only matches the exact value.
 

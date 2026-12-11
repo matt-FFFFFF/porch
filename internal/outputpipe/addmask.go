@@ -5,6 +5,8 @@ package outputpipe
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -20,6 +22,12 @@ const (
 
 	// maxDirectiveLength bounds how much of an ::add-mask:: line is held while waiting for its end.
 	maxDirectiveLength = 64 * 1024
+)
+
+// ErrMaskValueTooLong is reported when an ::add-mask:: line is too long to register. The line is
+// removed from the output, but the value is not masked.
+var ErrMaskValueTooLong = fmt.Errorf(
+	"%w: ::add-mask:: line longer than %d bytes", errors.ErrUnsupported, maxDirectiveLength,
 )
 
 type scanState int
@@ -46,6 +54,7 @@ type AddMaskScanner struct {
 	dst   io.Writer
 	state scanState
 	line  []byte
+	err   error
 }
 
 // NewAddMaskScanner returns an AddMaskScanner writing to dst.
@@ -111,36 +120,46 @@ func (s *AddMaskScanner) scanLineStart(p []byte) []byte {
 		return p[i+1:]
 	}
 
-	if !mayBeDirective(s.line) {
+	if i < 0 && !mayBeDirective(s.line) {
 		// Not a directive: release what was held and pass the rest of the line through.
 		_, _ = s.dst.Write(s.line)
 		s.line = s.line[:0]
+		s.state = statePassthrough
+
+		return nil
+	}
+
+	if len(s.line) > maxDirectiveLength {
+		// Too long to register, whether or not the line ended in this write. Drop it rather
+		// than let part of the value through, and record the failure: the value is not masked.
+		s.line = s.line[:0]
+		s.err = ErrMaskValueTooLong
 
 		if i < 0 {
-			s.state = statePassthrough
+			s.state = stateDiscard
 
 			return nil
 		}
-
-		_, _ = s.dst.Write([]byte{'\n'})
 
 		return p[i+1:]
 	}
 
 	if i < 0 {
-		if len(s.line) > maxDirectiveLength {
-			// Too long to hold. Drop it rather than let part of the value through.
-			s.line = s.line[:0]
-			s.state = stateDiscard
-		}
-
-		return nil
+		return nil // may still be a directive; wait for the rest of the line
 	}
 
 	// A complete directive line.
 	s.register()
 
 	return p[i+1:]
+}
+
+// Err returns ErrMaskValueTooLong if a directive was too long to register.
+func (s *AddMaskScanner) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.err
 }
 
 // register registers the value of the directive held in line and clears it.

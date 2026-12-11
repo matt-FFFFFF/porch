@@ -169,14 +169,22 @@ func TestMasker_LongerValueNotExposedByShorterPrefix(t *testing.T) {
 	assert.Equal(t, "***\n", out.String())
 }
 
-func TestPartialSuffix(t *testing.T) {
-	values := []string{"abcdef", "xyz"}
-	assert.Equal(t, 0, partialSuffix("hello", values))
-	assert.Equal(t, 3, partialSuffix("hello abc", values))
-	assert.Equal(t, 5, partialSuffix("abcde", values))
-	assert.Equal(t, 0, partialSuffix("abcdef", values), "a whole value is not partial")
-	assert.Equal(t, 2, partialSuffix("..xy", values))
-	assert.Equal(t, 0, partialSuffix("", values))
+func TestMasker_SelfOverlappingValueHoldsBackLittle(t *testing.T) {
+	reg := NewMaskRegistry()
+	reg.Add("aaa")
+
+	var out bytes.Buffer
+
+	m := NewMasker(reg, &out)
+	chunk := bytes.Repeat([]byte("a"), 2048)
+
+	for range 8 {
+		_, _ = m.Write(chunk)
+		assert.LessOrEqual(t, len(m.pending), 2, "only bytes that may still become a value are held")
+	}
+
+	require.NoError(t, m.Close())
+	assert.Equal(t, strings.Repeat("***", 16384/3)+strings.Repeat("a", 16384%3), out.String())
 }
 
 func TestMasker_NoValuesPassesThrough(t *testing.T) {
@@ -275,16 +283,20 @@ func TestAddMaskScanner_PassesOrdinaryOutputImmediately(t *testing.T) {
 }
 
 func TestAddMaskScanner_OverlongDirectiveDropped(t *testing.T) {
-	reg := NewMaskRegistry()
+	long := AddMaskPrefix + strings.Repeat("a", maxDirectiveLength) + "bbb\nnext\n"
 
-	var out bytes.Buffer
+	// The outcome must not depend on where the writes are split.
+	for _, split := range []int{len(long) - 8, maxDirectiveLength + 1, 5, len(long)} {
+		var out bytes.Buffer
 
-	p := New(reg, &out)
-	_, _ = p.Write([]byte(AddMaskPrefix + strings.Repeat("a", maxDirectiveLength)))
-	_, _ = p.Write([]byte("bbb\nnext\n"))
-	require.NoError(t, p.Close())
+		p := New(NewMaskRegistry(), &out)
+		_, _ = p.Write([]byte(long[:split]))
+		_, _ = p.Write([]byte(long[split:]))
+		require.NoError(t, p.Close())
 
-	assert.Equal(t, "next\n", out.String())
+		assert.Equal(t, "next\n", out.String(), "split at %d", split)
+		require.ErrorIs(t, p.Err(), ErrMaskValueTooLong, "split at %d", split)
+	}
 }
 
 func TestAddMaskScanner_SharedRegistryAcrossStreams(t *testing.T) {

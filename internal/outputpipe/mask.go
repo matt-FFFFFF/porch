@@ -16,10 +16,15 @@ const MaskReplacement = "***"
 // so a value registered by one command is masked in the output of all of them from then on.
 // It is safe for concurrent use. A nil *MaskRegistry masks nothing.
 type MaskRegistry struct {
-	mu       sync.RWMutex
-	values   map[string]struct{}
-	sorted   []string // longest first
-	replacer *strings.Replacer
+	mu     sync.RWMutex
+	values map[string]struct{}
+	set    *valueSet
+}
+
+// valueSet is an immutable snapshot of the registered values, indexed by first byte.
+type valueSet struct {
+	byFirst map[byte][]string // longest first
+	maxLen  int
 }
 
 // NewMaskRegistry returns an empty registry.
@@ -62,117 +67,118 @@ func (r *MaskRegistry) Add(value string) {
 	}
 
 	if changed {
-		r.rebuild()
+		r.set = newValueSet(r.values)
 	}
 }
 
-// rebuild recreates the replacer. Must be called with the write lock held.
-func (r *MaskRegistry) rebuild() {
-	values := make([]string, 0, len(r.values))
-	for v := range r.values {
-		values = append(values, v)
+func newValueSet(values map[string]struct{}) *valueSet {
+	s := &valueSet{byFirst: make(map[byte][]string)}
+
+	for v := range values {
+		s.byFirst[v[0]] = append(s.byFirst[v[0]], v)
+		s.maxLen = max(s.maxLen, len(v))
 	}
 
-	// strings.Replacer compares in argument order, so the longest value wins when several
-	// values match at the same position.
-	slices.SortFunc(values, func(a, b string) int {
-		if len(a) != len(b) {
-			return len(b) - len(a)
-		}
+	for _, vs := range s.byFirst {
+		slices.SortFunc(vs, func(a, b string) int {
+			if len(a) != len(b) {
+				return len(b) - len(a)
+			}
 
-		return strings.Compare(a, b)
-	})
-
-	pairs := make([]string, 0, len(values)*2) //nolint:mnd
-	for _, v := range values {
-		pairs = append(pairs, v, MaskReplacement)
+			return strings.Compare(a, b)
+		})
 	}
 
-	r.sorted = values
-
-	r.replacer = strings.NewReplacer(pairs...)
+	return s
 }
 
-// Mask returns s with every registered value replaced by MaskReplacement.
-func (r *MaskRegistry) Mask(s string) string {
-	replacer, _ := r.snapshot()
-	if replacer == nil {
-		return s
-	}
-
-	return replacer.Replace(s)
-}
-
-// snapshot returns the current replacer (nil when nothing is registered) and the values, longest first.
-// The returned slice must not be modified.
-func (r *MaskRegistry) snapshot() (*strings.Replacer, []string) {
+// snapshot returns the current values, or nil when nothing is registered.
+func (r *MaskRegistry) snapshot() *valueSet {
 	if r == nil {
-		return nil, nil
+		return nil
 	}
 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
-	return r.replacer, r.sorted
+	return r.set
 }
 
-// safeCut returns how much of raw can be masked and written now: everything before the
-// start of a value that may still grow with more output (see partialSuffix), moved further
-// back while an occurrence of a value spans the cut, so masking the two parts separately
-// gives the same result as masking them together.
-func safeCut(raw string, values []string) int {
-	cut := len(raw) - partialSuffix(raw, values)
-
-	for moved := true; moved; {
-		moved = false
-
-		for _, v := range values {
-			if start, ok := spanningMatch(raw, v, cut); ok {
-				cut = start
-				moved = true
-			}
-		}
+// Mask returns s with every registered value replaced by MaskReplacement.
+func (r *MaskRegistry) Mask(s string) string {
+	set := r.snapshot()
+	if set == nil {
+		return s
 	}
 
-	return cut
+	var sb strings.Builder
+
+	set.mask(&sb, s, true)
+
+	return sb.String()
 }
 
-// spanningMatch returns the start of an occurrence of v in raw that begins before cut and ends after it.
-func spanningMatch(raw, v string, cut int) (int, bool) {
-	lo := max(cut-len(v)+1, 0)
-	hi := min(cut+len(v)-1, len(raw))
+// mask scans s from the left and writes it to sb with values replaced. At each position the
+// longest value that matches is replaced. When final is false, the scan stops at the first
+// position where more input could still change the outcome (s ends with the start of a value
+// that is longer than what is left), and mask returns how many bytes it consumed; the rest
+// must be passed again with more input. Because the scan is the same whether or not the input
+// is split, streaming output masks exactly as masking it all at once.
+func (s *valueSet) mask(sb *strings.Builder, in string, final bool) int {
+	start := 0 // start of the bytes not yet written
 
-	for off := lo; off < hi; {
-		j := strings.Index(raw[off:hi], v)
-		if j < 0 {
-			return 0, false
+	for i := 0; i < len(in); {
+		vs := s.byFirst[in[i]]
+		if len(vs) == 0 {
+			i++
+
+			continue
 		}
 
-		start := off + j
-		if start < cut && start+len(v) > cut {
-			return start, true
+		rest := in[i:]
+
+		if !final && len(rest) < s.maxLen && couldGrow(rest, vs) {
+			sb.WriteString(in[start:i])
+
+			return i
 		}
 
-		off = start + 1
-	}
+		matched := 0
 
-	return 0, false
-}
-
-// partialSuffix returns the length of the longest suffix of s that is the start, but not
-// the whole, of one of values: the bytes that may become a value once more output arrives.
-func partialSuffix(s string, values []string) int {
-	longest := 0
-
-	for _, v := range values {
-		for k := min(len(v)-1, len(s)); k > longest; k-- {
-			if s[len(s)-k] == v[0] && strings.HasSuffix(s, v[:k]) {
-				longest = k
+		for _, v := range vs {
+			if strings.HasPrefix(rest, v) {
+				matched = len(v)
 
 				break
 			}
 		}
+
+		if matched == 0 {
+			i++
+
+			continue
+		}
+
+		sb.WriteString(in[start:i])
+		sb.WriteString(MaskReplacement)
+
+		i += matched
+		start = i
 	}
 
-	return longest
+	sb.WriteString(in[start:])
+
+	return len(in)
+}
+
+// couldGrow reports whether rest is a proper prefix of one of vs, so a longer match may
+// still appear once more output arrives.
+func couldGrow(rest string, vs []string) bool {
+	for _, v := range vs {
+		if len(v) > len(rest) && strings.HasPrefix(v, rest) {
+			return true
+		}
+	}
+
+	return false
 }

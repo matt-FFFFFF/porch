@@ -11,8 +11,8 @@ import (
 // New returns the pipeline for one output stream: ::add-mask:: lines are registered and removed,
 // registered values are masked, and the result is written to every sink. Nil sinks are skipped.
 // Sinks should not fail; wrap a sink that can in a SyncWriter. Close the pipeline once the
-// stream has ended to flush the bytes held back for masking.
-func New(reg *MaskRegistry, sinks ...io.Writer) io.WriteCloser {
+// stream has ended to flush the bytes held back for masking, then check Err.
+func New(reg *MaskRegistry, sinks ...io.Writer) *AddMaskScanner {
 	ws := make([]io.Writer, 0, len(sinks))
 
 	for _, s := range sinks {

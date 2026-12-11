@@ -5,6 +5,7 @@ package outputpipe
 
 import (
 	"bytes"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -359,6 +360,13 @@ func TestHeadTailBuffer(t *testing.T) {
 		b := NewHeadTailBuffer(0, 1)
 		_, _ = b.Write([]byte("é"))
 		assert.Equal(t, "[2 bytes truncated] ...\n", string(b.Bytes()))
+	})
+
+	t.Run("huge tail does not overflow", func(t *testing.T) {
+		b := NewHeadTailBuffer(0, math.MaxInt)
+		_, _ = b.Write([]byte("abc"))
+		_, _ = b.Write([]byte("def"))
+		assert.Equal(t, "abcdef", string(b.Bytes()))
 	})
 
 	t.Run("concurrent writes", func(t *testing.T) {

@@ -53,7 +53,7 @@ func (b *HeadTailBuffer) Write(p []byte) (int, error) {
 	b.tbuf = append(b.tbuf, p...)
 
 	// Compact once the buffer holds twice what is kept, so appends stay amortised O(1).
-	if len(b.tbuf) > 2*b.tail { //nolint:mnd
+	if len(b.tbuf)-b.tail > b.tail { // len > 2*tail, written so it can't overflow
 		b.tbuf = append(b.tbuf[:0], b.tbuf[len(b.tbuf)-b.tail:]...)
 	}
 

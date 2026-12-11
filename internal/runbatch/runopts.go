@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/outputpipe"
@@ -106,12 +108,26 @@ func runOptionsFrom(ctx context.Context) *RunOptions {
 	return newRunOptions(RunOptions{})
 }
 
+const goosWindows = "windows"
+
+// envNameEqual reports whether two environment variable names are the same variable:
+// case-insensitively on Windows, exactly elsewhere.
+func envNameEqual(a, b string) bool {
+	if runtime.GOOS == goosWindows {
+		return strings.EqualFold(a, b)
+	}
+
+	return a == b
+}
+
 // maskEnv registers the values env sets for the masked variables, and returns a copy of env
 // with every masked value replaced, for logging.
 func (o *RunOptions) maskEnv(env map[string]string) map[string]string {
 	for _, name := range o.MaskEnv {
-		if v, ok := env[name]; ok {
-			o.Masks.Add(v)
+		for k, v := range env {
+			if envNameEqual(k, name) {
+				o.Masks.Add(v)
+			}
 		}
 	}
 

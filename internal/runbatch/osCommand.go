@@ -230,8 +230,11 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	// watchdog for process signals and context cancellation
 	ctxDone := ctx.Done()
+	watchdogDone := make(chan struct{})
 
 	go func() {
+		defer close(watchdogDone)
+
 		signalCount := make(map[os.Signal]struct{})
 
 		ticker := time.NewTicker(tickerInterval)
@@ -268,9 +271,14 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 				if logCh != nil && lastLine != lastLogSent {
 					logger.Debug("sending last log message to log channel", "message", lastLine)
 
-					logCh <- lastLine // Send the status message to the log channel
-
-					lastLogSent = lastLine // Update last log sent to avoid duplicates
+					// Never block: the consumer stops when the context is done, but the watchdog
+					// keeps running through a stop's grace period.
+					select {
+					case logCh <- lastLine:
+						lastLogSent = lastLine // Update last log sent to avoid duplicates
+					default:
+						logger.Debug("log channel full, dropping progress line")
+					}
 				}
 
 				logger.Info(msg)
@@ -337,8 +345,9 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	executionTime = executionTime.Round(time.Second)
 	logger.Info(fmt.Sprintf("Finished %s in %s", fullLabel, executionTime))
 
-	// Signal watchdog to stop and prevent goroutine leak
+	// Signal watchdog to stop and wait for it, so it can't send on logCh after it is closed below.
 	close(done)
+	<-watchdogDone
 
 	// Check if the process was stopped due to a timeout, cancellation or signal (non-blocking).
 	// The watchdog sends the reason before it signals the process, so it is available by now.

@@ -8,12 +8,12 @@ package runbatch
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -181,14 +181,15 @@ func TestOSCommand_InterruptWhileDrainingOutput(t *testing.T) {
 }
 
 func TestOSCommand_TimeoutWithEscapedDescendant(t *testing.T) {
-	py, err := exec.LookPath("python3")
-	if err != nil {
-		t.Skip("python3 not available")
+	// An absolute path avoids version-manager shims on PATH that may exit straight away.
+	const perl = "/usr/bin/perl"
+	if _, err := os.Stat(perl); err != nil {
+		t.Skip("perl not available")
 	}
 
 	// The descendant starts its own session, so killing the process group doesn't reach it,
 	// and it keeps stdout open.
-	cmd := shCmd("escaped", py+" -c 'import os,time; os.setsid(); time.sleep(5)' & exit 0")
+	cmd := shCmd("escaped", perl+" -e 'use POSIX; POSIX::setsid(); sleep 5' & exit 0")
 	cmd.Timeout = 200 * time.Millisecond
 
 	start := time.Now()
@@ -209,6 +210,22 @@ func TestOSCommand_StderrOverflowFailsCommand(t *testing.T) {
 	require.ErrorIs(t, res.Error, ErrBufferOverflow)
 	assert.Len(t, res.StdErr, maxBufferSize)
 	assert.True(t, Results{res}.HasError())
+}
+
+type discardReporter struct{}
+
+func (discardReporter) Report(progress.Event) {}
+func (discardReporter) Close()               {}
+
+func TestOSCommand_ProgressDuringGracePeriod(t *testing.T) {
+	// Ignores SIGTERM and keeps printing new lines through the grace period, with a reporter attached.
+	cmd := shCmd("chatty", "trap '' TERM; i=0; while true; do i=$((i+1)); echo line $i; sleep 0.01; done")
+	cmd.Timeout = 200 * time.Millisecond
+	cmd.SetProgressReporter(discardReporter{})
+
+	res := cmd.Run(testCtx(t, RunOptions{KillGracePeriod: 2 * time.Second}))[0]
+
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
 }
 
 func TestOSCommand_MaxProcesses(t *testing.T) {

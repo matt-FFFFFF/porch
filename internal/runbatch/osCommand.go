@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -125,8 +126,12 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		c.SkipExitCodes = []int{} // Default to no skip exit codes
 	}
 
-	if c.sigCh == nil {
-		c.sigCh = signalbroker.New(ctx)
+	sigCh := c.sigCh
+	if sigCh == nil {
+		sigCh = signalbroker.New(ctx)
+		// Unregister the channel when the command finishes so that signal registrations
+		// do not accumulate for every command that is run.
+		defer signal.Stop(sigCh)
 	}
 
 	// An interrupt that arrived after the check in acquireProcess but before this subscription
@@ -162,7 +167,10 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		return Results{res}
 	}
 
+	// Release every pipe end whichever way we return, including when the process fails to start.
+	// Closing an already closed *os.File is harmless.
 	defer rOut.Close() //nolint:errcheck
+	defer wOut.Close() //nolint:errcheck
 
 	rErr, wErr, err := os.Pipe()
 	if err != nil {
@@ -173,6 +181,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	}
 
 	defer rErr.Close() //nolint:errcheck
+	defer wErr.Close() //nolint:errcheck
 
 	execName := filepath.Base(c.Path)
 	args := slices.Concat([]string{execName}, c.Args)
@@ -331,7 +340,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 					logger.Debug("failed to send signal", "signal", s.String(), "error", sigErr)
 				}
 
-			case s := <-c.sigCh:
+			case s := <-sigCh:
 				if absorb != nil && s == absorb {
 					absorb = nil // the interrupt already forwarded from the notifier
 

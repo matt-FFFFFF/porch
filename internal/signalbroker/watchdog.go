@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/signal"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 )
@@ -24,6 +25,9 @@ func Watch(ctx context.Context, sigCh chan os.Signal, cancel context.CancelFunc)
 		if _, ok := sigMap[sig]; ok {
 			ctxlog.Logger(ctx).Warn(
 				fmt.Sprintf("Received second signal of type %s, forcefully terminating", sig.String()))
+			// Unregister the channel before closing it: the signal package would otherwise
+			// panic with "send on closed channel" when a further signal arrives.
+			signal.Stop(sigCh)
 			close(sigCh)
 			notifyForceStop(ctx) // before cancel, so commands see it when their context is done
 			cancel()

@@ -31,29 +31,35 @@ func cloneRunnable(r Runnable) Runnable {
 			clonedCommands[i] = cloneRunnable(subCmd)
 		}
 
-		return &SerialBatch{
+		clone := &SerialBatch{
 			BaseCommand: cloneBaseCommand(cmd.BaseCommand),
 			Commands:    clonedCommands,
 		}
+		setParent(clonedCommands, clone)
+
+		return clone
 	case *ParallelBatch:
 		clonedCommands := make([]Runnable, len(cmd.Commands))
 		for i, subCmd := range cmd.Commands {
 			clonedCommands[i] = cloneRunnable(subCmd)
 		}
 
-		return &ParallelBatch{
+		clone := &ParallelBatch{
 			BaseCommand: cloneBaseCommand(cmd.BaseCommand),
 			Commands:    clonedCommands,
 			MaxParallel: cmd.MaxParallel,
 			FailFast:    cmd.FailFast,
 		}
+		setParent(clonedCommands, clone)
+
+		return clone
 	case *ForEachCommand:
 		clonedCommands := make([]Runnable, len(cmd.Commands))
 		for i, subCmd := range cmd.Commands {
 			clonedCommands[i] = cloneRunnable(subCmd)
 		}
 
-		return &ForEachCommand{
+		clone := &ForEachCommand{
 			BaseCommand:       cloneBaseCommand(cmd.BaseCommand),
 			ItemsProvider:     cmd.ItemsProvider,
 			Commands:          clonedCommands,
@@ -63,9 +69,20 @@ func cloneRunnable(r Runnable) Runnable {
 			FailFast:          cmd.FailFast,
 			ItemsSkipOnErrors: slices.Clone(cmd.ItemsSkipOnErrors),
 		}
+		setParent(clonedCommands, clone)
+
+		return clone
 	default:
 		// For unknown types, return the original - this should not happen in normal usage
 		return r
+	}
+}
+
+// setParent sets the parent of each cloned child to the cloned batch, so that working directory
+// and label resolution follow the cloned tree instead of stopping at a nil parent.
+func setParent(children []Runnable, parent Runnable) {
+	for _, child := range children {
+		child.SetParent(parent)
 	}
 }
 

@@ -210,14 +210,15 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	}()
 
 	// Read stderr at the same time, so a command that writes a lot to stderr can't block on a full pipe.
-	stderrTeeReader := teereader.NewLastLineTeeReader(rErr)
+	// At most maxBufferSize bytes are kept; the rest is drained and discarded.
+	stderrBuf := newCappedBuffer(maxBufferSize)
 	stderrDone := make(chan struct{})
 
 	go func() {
 		defer close(stderrDone)
 
-		if _, subErr := io.Copy(io.Discard, stderrTeeReader); subErr != nil && subErr != io.EOF {
-			logger.Debug("error reading stderr through teereader", "error", subErr)
+		if _, subErr := io.Copy(stderrBuf, rErr); subErr != nil {
+			logger.Debug("error reading stderr", "error", subErr)
 		}
 	}()
 
@@ -440,7 +441,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		res.Error = errors.Join(res.Error, err)
 	}
 
-	stderr, stderrErr := readAllUpToMax(ctx, stderrTeeReader.GetFullBufferReader(), maxBufferSize)
+	stderr, stderrErr := stderrBuf.Result()
 	logger.Debug("stderr length", "bytes", len(stderr), "maxBytes", maxBufferSize)
 
 	if stderrErr != nil {
@@ -450,6 +451,13 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	res.StdOut = stdout
 	res.StdErr = stderr
+
+	// Output that could not be captured in full fails a command that otherwise succeeded.
+	// A timed-out or cancelled status is kept.
+	if res.Status == ResultStatusSuccess && (errors.Is(res.Error, ErrBufferOverflow) || stderrErr != nil) {
+		res.Status = ResultStatusError
+		res.ExitCode = -1
+	}
 
 	if c.cleanup != nil {
 		logger.Debug("running cleanup function")

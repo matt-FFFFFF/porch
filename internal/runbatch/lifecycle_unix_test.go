@@ -198,6 +198,19 @@ func TestOSCommand_TimeoutWithEscapedDescendant(t *testing.T) {
 	assert.Equal(t, ResultStatusTimedOut, res.Status)
 }
 
+func TestOSCommand_StderrOverflowFailsCommand(t *testing.T) {
+	// 9 MiB of stderr, more than the 8 MiB kept; the command itself exits 0.
+	cmd := shCmd("very noisy", "head -c 9437184 /dev/zero >&2")
+	cmd.Timeout = 30 * time.Second
+
+	res := cmd.Run(testCtx(t, RunOptions{}))[0]
+
+	assert.Equal(t, ResultStatusError, res.Status)
+	require.ErrorIs(t, res.Error, ErrBufferOverflow)
+	assert.Len(t, res.StdErr, maxBufferSize)
+	assert.True(t, Results{res}.HasError())
+}
+
 func TestOSCommand_MaxProcesses(t *testing.T) {
 	dir := t.TempDir()
 	// Each command fails if another one is running at the same time.

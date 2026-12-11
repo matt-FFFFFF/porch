@@ -350,6 +350,30 @@ func TestRunOptions_InterruptCancelsProcessQueue(t *testing.T) {
 	}
 }
 
+func TestCappedBuffer(t *testing.T) {
+	b := newCappedBuffer(5)
+
+	n, err := b.Write([]byte("abc"))
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+
+	n, err = b.Write([]byte("defgh"))
+	require.NoError(t, err)
+	assert.Equal(t, 5, n, "writes always report the full length so the writer isn't blocked")
+
+	_, _ = b.Write([]byte("ijk"))
+
+	out, err := b.Result()
+	require.ErrorIs(t, err, ErrBufferOverflow)
+	assert.Equal(t, "abcde", string(out))
+
+	ok := newCappedBuffer(5)
+	_, _ = ok.Write([]byte("abcde"))
+	out, err = ok.Result()
+	require.NoError(t, err)
+	assert.Equal(t, "abcde", string(out))
+}
+
 func TestResultStatus_NewStatuses(t *testing.T) {
 	assert.Equal(t, "timed-out", ResultStatusTimedOut.String())
 	assert.Equal(t, "cancelled", ResultStatusCancelled.String())

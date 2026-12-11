@@ -21,6 +21,7 @@ The `pwsh` command executes PowerShell scripts with full environment control and
 - **`runs_on_exit_codes`**: Specific exit codes that trigger execution
 - **`success_exit_codes`**: Exit codes indicating success (defaults to `[0]`)
 - **`skip_exit_codes`**: Exit codes that skip remaining commands
+- **`output_file`**: File to write the command's full stdout and stderr to. A relative path is resolved against `--log-dir` if set, otherwise against the directory porch runs in. See [Output Control](../../output/#log-files)
 
 ## Inline Script Example
 

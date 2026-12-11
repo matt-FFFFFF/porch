@@ -133,6 +133,77 @@ $ porch run -f workflow.yaml --success
     coverage: 85.3% of statements
 ```
 
+## Log Files
+
+By default, porch keeps each command's stdout and stderr in memory, up to 8 MB per stream. To keep the full output, write it to log files:
+
+```bash
+porch run -f workflow.yaml --log-dir ./logs
+```
+
+Each command's stdout and stderr are written, in the order they arrive, to `<log-dir>/<label path>.log`. The label path has one directory for each parent batch, for example `logs/Build_and_Test/Checks/Unit_tests.log`. Characters other than letters, digits, `.`, `-` and `_` become `_`. If two commands have the same label path, as parallel siblings with the same name or `foreachdirectory` iterations can, the later one gets `-2`, `-3` and so on before `.log`.
+
+To choose the file for one command, set `output_file` on a `shell` or `pwsh` command. It applies with or without `--log-dir`:
+
+```yaml
+- type: "shell"
+  name: "Terraform plan"
+  command_line: "terraform plan -no-color"
+  output_file: "plan.log" # <log-dir>/plan.log, or ./plan.log without --log-dir
+```
+
+A relative `output_file` is resolved against `--log-dir` when it is set, and otherwise against the directory porch runs in, not the command's working directory. An absolute path is used as it is.
+
+When a command's output goes to a log file, its result keeps only the last `--log-tail-size` bytes of each stream (64 KiB by default). The results show the log file's path for each command whose details are shown (failed commands, or all commands with `--success`). porch creates the log file before it starts the command. If the file can't be created, the command fails and doesn't run. If writing to it fails, a command that otherwise succeeded fails too, because its output has been lost.
+
+## Truncation
+
+A command never fails because of how much output it writes. Output beyond what is kept in the result is cut out of the middle:
+
+- **Without a log file**: the first 4 MB and the last 4 MB of each stream are kept.
+- **With a log file**: the last `--log-tail-size` bytes are kept, and the full output is in the file.
+
+A marker such as `... [1048576 bytes truncated] ...` shows where output was removed, and the result says that it was truncated.
+
+## Secret Masking
+
+porch can replace secret values with `***` before output is stored anywhere: in results, the `--out` file, the TUI, progress messages and log files.
+
+Name the environment variables whose values to mask on the command line, in the configuration, or both:
+
+```bash
+porch run -f workflow.yaml --mask-env GITHUB_TOKEN,ARM_CLIENT_SECRET
+```
+
+```yaml
+name: "Deploy"
+mask: [GITHUB_TOKEN, ARM_CLIENT_SECRET]
+commands:
+  - type: "shell"
+    name: "Deploy"
+    command_line: "./deploy.sh"
+```
+
+In HCL, set `mask = ["GITHUB_TOKEN"]` in a `workflow` block. porch masks the value each variable has in its own environment and, when a command sets the variable in its `env`, that value too.
+
+A command can register a value it creates, as with the GitHub Actions `add-mask` command, by printing a line that starts with `::add-mask::`:
+
+```bash
+TOKEN=$(./get-token.sh)
+echo "::add-mask::$TOKEN"
+```
+
+porch removes the `::add-mask::` line from the output and masks the value in the output of every command from then on. It doesn't mask output printed before that.
+
+stdout and stderr reach porch through separate pipes, so their relative order is lost. Print `::add-mask::` on the same stream that later prints the value, or register the value in an earlier command. If a command prints `::add-mask::` on stdout and the value on stderr straight afterwards, the stderr output can be processed first and the value is not masked.
+
+Notes:
+
+- Masking works on the output stream, so a value split across several writes is still masked. For this, porch briefly holds back output that ends with the start of a secret.
+- A value that spans several lines is masked as a whole and line by line.
+- Empty values are ignored. A very short value, such as a single character, is masked wherever it appears, which can make output hard to read.
+- A command can still print a secret in a changed form, for example base64-encoded. Masking only matches the exact value.
+
 ## Color Output
 
 Porch automatically detects terminal capabilities and displays colored output when supported.
@@ -326,6 +397,9 @@ NO_COLOR=1 PORCH_LOG_LEVEL=ERROR porch run -f workflow.yaml --out deploy-results
 | `--no-output-stderr`       | `--no-stderr` | Exclude stderr from results             |
 | `--output-success-details` | `--success`   | Include details for successful commands |
 | `--out <file>`             |               | Save results to file                    |
+| `--log-dir <dir>`          |               | Write each command's full output to a log file |
+| `--log-tail-size <bytes>`  |               | Bytes of each stream kept in results when logging to a file (default 65536) |
+| `--mask-env <names>`       |               | Mask the values of these environment variables in all output |
 
 ## Related
 

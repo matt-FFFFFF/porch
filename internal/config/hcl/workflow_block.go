@@ -31,6 +31,8 @@ type WorkflowBlock struct {
 	WorkflowName string `hcl:"name"`
 	Description  string `hcl:"description,optional"`
 	Source       string `hcl:"source,optional"`
+	// Mask names environment variables whose values are masked in all output.
+	Mask []string `hcl:"mask,optional"`
 	// Commands is populated by Decode. It deliberately has no hcl tag: golden converts every
 	// tagged field into a cty value for the evaluation context, and that conversion panics on
 	// lists of commands with differing shapes (e.g. a shell command next to a serial command
@@ -43,6 +45,7 @@ type workflowBody struct {
 	WorkflowName string          `hcl:"name"`
 	Description  string          `hcl:"description,optional"`
 	Source       string          `hcl:"source,optional"`
+	Mask         []string        `hcl:"mask,optional"`
 	Commands     []*CommandBlock `hcl:"command,block"`
 }
 
@@ -67,6 +70,7 @@ func (b *WorkflowBlock) Decode(hb *golden.HclBlock, evalContext *hcl.EvalContext
 	b.WorkflowName = body.WorkflowName
 	b.Description = body.Description
 	b.Source = body.Source
+	b.Mask = body.Mask
 	b.Commands = body.Commands
 
 	return nil
@@ -149,6 +153,7 @@ type CommandBlock struct {
 	ScriptFile       string `hcl:"script_file,optional"`
 	SuccessExitCodes []int  `hcl:"success_exit_codes,optional"`
 	SkipExitCodes    []int  `hcl:"skip_exit_codes,optional"`
+	OutputFile       string `hcl:"output_file,optional"`
 
 	// Foreachdirectory specific attributes
 	Mode                     string `hcl:"mode,optional"`

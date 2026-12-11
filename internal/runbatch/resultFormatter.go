@@ -154,6 +154,20 @@ func writeResultWithIndent(w io.Writer, r *Result, indent string, options *Outpu
 	shouldShowDetails := (r.Error != nil || r.ExitCode != 0 || options.ShowSuccessDetails) &&
 		len(r.Children) == 0
 
+	if shouldShowDetails && r.LogFile != "" {
+		fmt.Fprintf(w, "%s  ➜ Log file: %s\n", indent, r.LogFile) // nolint:errcheck
+	}
+
+	if shouldShowDetails && r.Truncated &&
+		((options.IncludeStdOut && len(r.StdOut) > 0) || (options.IncludeStdErr && len(r.StdErr) > 0)) {
+		note := "Output truncated"
+		if r.LogFile != "" {
+			note += "; the full output is in the log file"
+		}
+
+		fmt.Fprintf(w, "%s  ➜ %s\n", indent, note) // nolint:errcheck
+	}
+
 	// Add stdout if requested and exists
 	if shouldShowDetails && options.IncludeStdOut && len(r.StdOut) > 0 {
 		fmt.Fprintf(w, "%s  ➜ Output:\n", indent)                    // nolint:errcheck

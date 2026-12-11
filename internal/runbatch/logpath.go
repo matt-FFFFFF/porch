@@ -1,0 +1,131 @@
+// Copyright (c) matt-FFFFFF 2025. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package runbatch
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+)
+
+const (
+	logFileExt      = ".log"
+	logDirPerm      = 0o755
+	logFilePerm     = 0o644
+	maxLogSegment   = 100
+	emptyLogSegment = "Command"
+)
+
+// ErrLogFile is returned when a command's log file cannot be created.
+var ErrLogFile = errors.New("could not create log file")
+
+// logPathClaims records the log files already used in a run, so that commands with the same
+// label path (parallel siblings, foreach iterations) do not overwrite each other's logs.
+type logPathClaims struct {
+	mu    sync.Mutex
+	paths map[string]struct{}
+}
+
+func newLogPathClaims() *logPathClaims {
+	return &logPathClaims{paths: make(map[string]struct{})}
+}
+
+// claim returns path, or path with -2, -3... before the extension if it is already taken.
+func (l *logPathClaims) claim(path string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	ext := filepath.Ext(path)
+	stem := strings.TrimSuffix(path, ext)
+
+	candidate := path
+	for i := 2; ; i++ {
+		if _, taken := l.paths[candidate]; !taken {
+			l.paths[candidate] = struct{}{}
+
+			return candidate
+		}
+
+		candidate = fmt.Sprintf("%s-%d%s", stem, i, ext)
+	}
+}
+
+// logFilePath returns the path of the log file for c, or "" if its output is not logged.
+// An output_file set on the command wins; a relative one is resolved against the log directory
+// when there is one, otherwise against porch's working directory. Without output_file, the
+// path is the command's label path under the log directory.
+func logFilePath(c *OSCommand, o *RunOptions) string {
+	switch {
+	case c.OutputFile != "":
+		p := c.OutputFile
+		if !filepath.IsAbs(p) && o.LogDir != "" {
+			p = filepath.Join(o.LogDir, p)
+		}
+
+		return o.logPaths.claim(filepath.Clean(p))
+	case o.LogDir != "":
+		segs := labelSegments(c)
+		segs[len(segs)-1] += logFileExt
+
+		return o.logPaths.claim(filepath.Join(append([]string{o.LogDir}, segs...)...))
+	default:
+		return ""
+	}
+}
+
+// labelSegments returns the sanitised labels from the root runnable down to r.
+func labelSegments(r Runnable) []string {
+	var segs []string
+
+	for cur := r; cur != nil; cur = cur.GetParent() {
+		segs = append(segs, sanitiseLogSegment(cur.GetLabel()))
+	}
+
+	slices.Reverse(segs)
+
+	return segs
+}
+
+// sanitiseLogSegment makes a label safe to use as one path segment on every platform.
+func sanitiseLogSegment(s string) string {
+	var sb strings.Builder
+
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			sb.WriteRune(r)
+		default:
+			sb.WriteRune('_')
+		}
+	}
+
+	out := strings.Trim(sb.String(), ".")
+	if len(out) > maxLogSegment {
+		out = out[:maxLogSegment]
+	}
+
+	if out == "" {
+		return emptyLogSegment
+	}
+
+	return out
+}
+
+// createLogFile creates (or truncates) the log file at path, creating its directory.
+func createLogFile(path string) (*os.File, error) {
+	if err := os.MkdirAll(filepath.Dir(path), logDirPerm); err != nil {
+		return nil, fmt.Errorf("%w %s: %w", ErrLogFile, path, err)
+	}
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, logFilePerm)
+	if err != nil {
+		return nil, fmt.Errorf("%w %s: %w", ErrLogFile, path, err)
+	}
+
+	return f, nil
+}

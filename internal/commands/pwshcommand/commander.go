@@ -49,8 +49,9 @@ func (c *Commander) CreateFromYaml(
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	return New(
-		ctx, base, def.Script, def.ScriptFile, def.SuccessExitCodes, def.SkipExitCodes)
+	r, err := New(ctx, base, def.Script, def.ScriptFile, def.SuccessExitCodes, def.SkipExitCodes)
+
+	return setOutputFile(r, err, def.OutputFile)
 }
 
 // CreateFromHcl creates a new runnable command from an HCL command block and implements
@@ -66,9 +67,24 @@ func (c *Commander) CreateFromHcl(
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	return New(
+	r, err := New(
 		ctx, base, hclCommand.Script, hclCommand.ScriptFile, hclCommand.SuccessExitCodes, hclCommand.SkipExitCodes,
 	)
+
+	return setOutputFile(r, err, hclCommand.OutputFile)
+}
+
+// setOutputFile sets the output file on the command New returned, passing its error through.
+func setOutputFile(r runbatch.Runnable, err error, outputFile string) (runbatch.Runnable, error) {
+	if err != nil {
+		return nil, err
+	}
+
+	if cmd, ok := r.(*runbatch.OSCommand); ok {
+		cmd.OutputFile = outputFile
+	}
+
+	return r, nil
 }
 
 // GetSchemaFields returns the schema fields for the shellcommand type.

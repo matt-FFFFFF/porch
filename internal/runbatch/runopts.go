@@ -9,11 +9,16 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/matt-FFFFFF/porch/internal/outputpipe"
 	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 )
 
 // DefaultKillGracePeriod is the time between sending SIGTERM and SIGKILL when stopping a command.
 const DefaultKillGracePeriod = 10 * time.Second
+
+// DefaultLogTailSize is how many bytes of each output stream are kept in the result
+// when the full output goes to a log file.
+const DefaultLogTailSize = 64 * 1024
 
 var (
 	// ErrCancelled is the base error for commands that were stopped or not started because the run was cancelled.
@@ -38,20 +43,46 @@ type RunOptions struct {
 	FailFast bool
 	// MaxProcesses limits the number of OS processes running at once. Zero means no limit.
 	MaxProcesses int
+	// LogDir, when set, is the directory each command's output is written to, in full, as
+	// <LogDir>/<label path>.log. The result then keeps only the last LogTailSize bytes.
+	LogDir string
+	// LogTailSize is how many bytes of each output stream are kept in the result when output
+	// goes to a log file. Zero means DefaultLogTailSize.
+	LogTailSize int
+	// MaskEnv names environment variables whose values are masked in all output.
+	MaskEnv []string
+	// Masks holds the values masked in all output. WithRunOptions creates it when nil.
+	Masks *outputpipe.MaskRegistry
 
-	procSem chan struct{}
+	procSem  chan struct{}
+	logPaths *logPathClaims
 }
 
 type runOptionsKey struct{}
 
 // WithRunOptions returns a context that carries the run options.
 func WithRunOptions(ctx context.Context, o RunOptions) context.Context {
+	return context.WithValue(ctx, runOptionsKey{}, newRunOptions(o))
+}
+
+// newRunOptions prepares the run options for use.
+func newRunOptions(o RunOptions) *RunOptions {
 	if o.MaxProcesses > 0 {
 		o.procSem = make(chan struct{}, o.MaxProcesses)
 	}
 
-	return context.WithValue(ctx, runOptionsKey{}, &o)
+	if o.Masks == nil {
+		o.Masks = outputpipe.NewMaskRegistry()
+	}
+
+	o.logPaths = newLogPathClaims()
+
+	return &o
 }
+
+// defaultRunOptions are used when the context carries none, for example when a runnable
+// is run directly by a library caller or a test.
+var defaultRunOptions = newRunOptions(RunOptions{}) //nolint:gochecknoglobals
 
 // runOptionsFrom returns the run options from the context, or the defaults if none are set.
 func runOptionsFrom(ctx context.Context) *RunOptions {
@@ -59,7 +90,16 @@ func runOptionsFrom(ctx context.Context) *RunOptions {
 		return o
 	}
 
-	return &RunOptions{}
+	return defaultRunOptions
+}
+
+// logTailSize returns the tail size, applying the default.
+func (o *RunOptions) logTailSize() int {
+	if o.LogTailSize <= 0 {
+		return DefaultLogTailSize
+	}
+
+	return o.LogTailSize
 }
 
 // killGracePeriod returns the grace period, applying the default.

@@ -26,10 +26,18 @@ var (
 
 // Definition represents the root configuration structure.
 type Definition struct {
-	Name          string         `yaml:"name" json:"name" docdesc:"Name of the configuration"`                                 //nolint:lll
-	Description   string         `yaml:"description" json:"description" docdesc:"Description of what this configuration does"` //nolint:lll
-	Commands      []any          `yaml:"commands" json:"commands" docdesc:"List of commands to execute"`                       //nolint:lll
-	CommandGroups []CommandGroup `yaml:"command_groups" json:"command_groups" docdesc:"List of command groups"`                //nolint:lll
+	Name          string         `yaml:"name" json:"name" docdesc:"Name of the configuration"`                                                                           //nolint:lll
+	Description   string         `yaml:"description" json:"description" docdesc:"Description of what this configuration does"`                                           //nolint:lll
+	Commands      []any          `yaml:"commands" json:"commands" docdesc:"List of commands to execute"`                                                                 //nolint:lll
+	CommandGroups []CommandGroup `yaml:"command_groups" json:"command_groups" docdesc:"List of command groups"`                                                          //nolint:lll
+	Mask          []string       `yaml:"mask,omitempty" json:"mask,omitempty" docdesc:"Names of environment variables whose values are replaced with *** in all output"` //nolint:lll
+}
+
+// YAMLBuildResult is the result of BuildFromYAMLWithResult.
+type YAMLBuildResult struct {
+	Runnable runbatch.Runnable
+	// MaskEnv names the environment variables whose values are masked in all output.
+	MaskEnv []string
 }
 
 // CommandGroup represents a named collection of commands that can be referenced by container commands.
@@ -41,15 +49,38 @@ type CommandGroup struct {
 
 // BuildFromYAML creates a runnable from YAML configuration.
 func BuildFromYAML(ctx context.Context, factory commands.CommanderFactory, yamlData []byte) (runbatch.Runnable, error) {
+	res, err := BuildFromYAMLWithResult(ctx, factory, yamlData)
+	if err != nil {
+		return nil, err
+	}
+
+	return res.Runnable, nil
+}
+
+// BuildFromYAMLWithResult is BuildFromYAML, also returning the run-wide settings of the configuration.
+func BuildFromYAMLWithResult(
+	ctx context.Context, factory commands.CommanderFactory, yamlData []byte,
+) (YAMLBuildResult, error) {
 	var def Definition
 	if err := yaml.Unmarshal(yamlData, &def); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidYaml, err)
+		return YAMLBuildResult{}, fmt.Errorf("%w: %v", ErrInvalidYaml, err)
 	}
 
 	if len(def.Commands) == 0 {
-		return nil, ErrNoCommands
+		return YAMLBuildResult{}, ErrNoCommands
 	}
 
+	rb, err := buildFromDefinition(ctx, factory, &def)
+	if err != nil {
+		return YAMLBuildResult{}, err
+	}
+
+	return YAMLBuildResult{Runnable: rb, MaskEnv: def.Mask}, nil
+}
+
+func buildFromDefinition(
+	ctx context.Context, factory commands.CommanderFactory, def *Definition,
+) (runbatch.Runnable, error) {
 	// Add command groups to the factory
 	for _, group := range def.CommandGroups {
 		factory.AddCommandGroup(group.Name, group.Commands)

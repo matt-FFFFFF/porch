@@ -18,6 +18,7 @@ func cloneRunnable(r Runnable) Runnable {
 			Path:             cmd.Path,
 			SuccessExitCodes: slices.Clone(cmd.SuccessExitCodes),
 			SkipExitCodes:    slices.Clone(cmd.SkipExitCodes),
+			OutputFile:       cmd.OutputFile,
 			// sigCh is left nil - it will be initialized during run if needed
 		}
 	case *FunctionCommand:

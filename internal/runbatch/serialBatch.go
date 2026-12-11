@@ -27,6 +27,8 @@ type SerialBatch struct {
 
 // Run implements the Runnable interface for SerialBatch.
 func (b *SerialBatch) Run(ctx context.Context) Results {
+	ctx = ensureRunOptions(ctx)
+
 	label := FullLabel(b)
 	logger := ctxlog.Logger(ctx).
 		With("label", label).
@@ -80,7 +82,7 @@ OuterLoop:
 			// Inherit env and cwd from the batch if not already set
 			logger.Debug("setting environment for child commands",
 				"commandLabel", cmd.GetLabel(),
-				"env", b.Env)
+				"env", runOptionsFrom(ctx).maskEnv(b.Env))
 			cmd.InheritEnv(b.Env)
 
 			switch cmd.ShouldRun(prevState) {

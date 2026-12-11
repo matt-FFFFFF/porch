@@ -77,16 +77,28 @@ func (c *OSCommand) SetCleanup(fn func(ctx context.Context)) {
 
 // Run implements the Runnable interface for OSCommand.
 func (c *OSCommand) Run(ctx context.Context) Results {
+	ctx = ensureRunOptions(ctx)
+
 	fullLabel := FullLabel(c)
 	logger := ctxlog.Logger(ctx)
 	logger = logger.With("runnableType", "OSCommand").
 		With("label", fullLabel)
 
-	logger.Debug("command info", "path", c.Path, "cwd", c.GetCwd(), "args", c.Args)
+	opts := runOptionsFrom(ctx)
+	masks := opts.Masks
+
+	// Register the command's values of the masked variables before anything can print or log them.
+	// porch's own values were registered when the run options were created.
+	envForLog := opts.maskEnv(c.Env)
+
+	maskedArgs := make([]string, len(c.Args))
+	for i, a := range c.Args {
+		maskedArgs[i] = masks.Mask(a)
+	}
+
+	logger.Debug("command info", "path", c.Path, "cwd", c.GetCwd(), "args", maskedArgs)
 
 	tickerInterval := defaultTickerSeconds * time.Second // Interval for the process watchdog ticker
-
-	opts := runOptionsFrom(ctx)
 
 	// Wait for a free process slot (--max-processes) before starting.
 	// Time spent waiting does not count towards the command's own timeout.
@@ -153,21 +165,10 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		Type:     c.GetType(),
 	}
 
-	masks := opts.Masks
-
-	// Register the values of the masked variables before anything can print them.
-	for _, name := range opts.MaskEnv {
-		masks.Add(os.Getenv(name))
-
-		if v, ok := c.Env[name]; ok {
-			masks.Add(v)
-		}
-	}
-
 	env := os.Environ()
 
 	for k, v := range c.Env {
-		logger.Debug("adding environment variable", "key", k, "value", masks.Mask(v))
+		logger.Debug("adding environment variable", "key", k, "value", envForLog[k])
 		env = append(env, fmt.Sprintf("%s=%s", k, v))
 	}
 
@@ -181,14 +182,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	if path := logFilePath(c, opts); path != "" {
 		f, err := createLogFile(path)
 		if err != nil {
-			res.Error = err
-			res.ExitCode = -1
-			res.Status = ResultStatusError
-
-			ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
-				"", "Command failed: "+c.GetLabel())
-
-			return Results{res}
+			return c.failBeforeStart(ctx, res, err, logCh)
 		}
 
 		defer f.Close() //nolint:errcheck
@@ -618,6 +612,27 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 			fmt.Sprintf("Command completed: %s", c.GetLabel()),
 			fmt.Sprintf("Command failed: %s", c.GetLabel()))
 	}
+
+	return Results{res}
+}
+
+// failBeforeStart completes a command that failed before its process started: it runs the
+// cleanup, closes the progress log channel (if any) and reports the failure.
+func (c *OSCommand) failBeforeStart(ctx context.Context, res *Result, err error, logCh chan<- string) Results {
+	res.Error = err
+	res.ExitCode = -1
+	res.Status = ResultStatusError
+
+	if c.cleanup != nil {
+		c.cleanup(ctx)
+	}
+
+	if logCh != nil {
+		close(logCh)
+	}
+
+	ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
+		"", "Command failed: "+c.GetLabel())
 
 	return Results{res}
 }

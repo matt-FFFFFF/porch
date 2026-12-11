@@ -7,12 +7,15 @@ package runbatch
 
 import (
 	"bytes"
+	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -110,6 +113,70 @@ func TestLogFilePath_NestedSanitisedAndUnique(t *testing.T) {
 	assertFileContent(t, rb.LogFile, "b\n")
 }
 
+func TestLogPathClaims_RelativeAndAbsoluteClash(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	l := newLogPathClaims()
+	abs, err := filepath.Abs(filepath.Join("logs", "shared.log"))
+	require.NoError(t, err)
+
+	assert.Equal(t, filepath.Join("logs", "shared.log"), l.claim(filepath.Join("logs", "shared.log")))
+	assert.Equal(t, strings.TrimSuffix(abs, ".log")+"-2.log", l.claim(abs))
+}
+
+func TestOSCommand_LogFileFailureRunsCleanup(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "not-a-dir")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+
+	cleaned := false
+	cmd := shCmd("x", "true")
+	cmd.SetCleanup(func(context.Context) { cleaned = true })
+	cmd.SetProgressReporter(&recordingReporter{})
+
+	res := cmd.Run(testCtx(t, RunOptions{LogDir: blocker}))[0]
+
+	require.ErrorIs(t, res.Error, ErrLogFile)
+	assert.True(t, cleaned)
+}
+
+func TestOSCommand_RunsWithoutOptionsDoNotShareMasks(t *testing.T) {
+	ctx := context.Background()
+
+	first := shCmd("registers", "echo '::add-mask::isolated-value-55'")
+	require.NoError(t, first.Run(ctx)[0].Error)
+
+	res := shCmd("prints", "echo isolated-value-55").Run(ctx)[0]
+	assert.Equal(t, "isolated-value-55\n", string(res.StdOut), "a separate top-level run has its own masks")
+}
+
+func TestOSCommand_MaskedInDebugLogs(t *testing.T) {
+	const secret = "debug-log-secret-77"
+
+	t.Setenv("PORCH_DEBUG_SECRET", secret)
+
+	var logs bytes.Buffer
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	ctx = ctxlog.New(ctx, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	ctx = WithRunOptions(ctx, RunOptions{MaskEnv: []string{"PORCH_DEBUG_SECRET", "BATCH_SECRET"}})
+
+	cmd := shCmd("child", "echo "+secret)
+	batch := &SerialBatch{
+		BaseCommand: NewBaseCommand("batch", "", RunOnAlways, nil, map[string]string{"BATCH_SECRET": "batch-secret-88"}),
+		Commands:    []Runnable{cmd},
+	}
+	cmd.SetParent(batch)
+
+	res := batch.Run(ctx)
+	require.False(t, res.HasError())
+	assert.NotEmpty(t, logs.String())
+	assert.NotContains(t, logs.String(), secret)
+	assert.NotContains(t, logs.String(), "batch-secret-88")
+}
+
 func TestSanitiseLogSegment(t *testing.T) {
 	assert.Equal(t, "Command", sanitiseLogSegment(""))
 	assert.Equal(t, "Command", sanitiseLogSegment(".."))
@@ -142,7 +209,8 @@ func TestOSCommand_MaskEnv(t *testing.T) {
 	logData, err := os.ReadFile(res.LogFile)
 	require.NoError(t, err)
 	assertNoSecrets(t, logData, fromPorch, fromCommand)
-	assert.Contains(t, string(logData), "a *** b")
+	// stdout and stderr share the log file in the order porch reads them, which may interleave.
+	assert.Contains(t, string(logData), "***")
 
 	var gob bytes.Buffer
 	require.NoError(t, Results{res}.WriteBinary(&gob))

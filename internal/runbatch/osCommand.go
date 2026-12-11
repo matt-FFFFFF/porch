@@ -448,6 +448,10 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		close(drained)
 	}()
 
+	// If the command was stopped, its group has already been killed above. Otherwise this is the
+	// first stop for whatever is left in the group, so it gets SIGTERM and the grace period first.
+	graceful := killErr == nil
+
 	select {
 	case <-drained:
 	case <-ctx.Done():
@@ -457,7 +461,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 			killErr = stopCause(ctx)
 		}
 
-		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), rOut, rErr)
+		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), graceful, rOut, rErr)
 	case <-signalbroker.Interrupted(ctx):
 		logger.Debug("interrupted while draining output, stopping remaining processes in group", "pid", ps.Pid)
 
@@ -465,7 +469,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 			killErr = ErrSignalReceived
 		}
 
-		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), rOut, rErr)
+		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), graceful, rOut, rErr)
 	}
 
 	res.ExitCode = state.ExitCode()
@@ -577,24 +581,60 @@ func readAllUpToMax(ctx context.Context, r io.Reader, maxBufferSize int64) ([]by
 	return buf.Bytes(), nil
 }
 
-// waitForDrain kills the process group, then waits for the output readers to finish, for at most grace.
-// A descendant that escaped the group (or any descendant on Windows) can keep the pipes open, so after
-// grace the read ends are closed; output captured so far is kept.
+// waitForDrain stops what is left of the process group and waits for the output readers to finish.
+// When graceful, the group first gets SIGTERM and up to grace to exit before SIGKILL; otherwise
+// (the group was already sent a stop) it is killed straight away. A descendant that escaped the group
+// (or any descendant on Windows) can keep the pipes open, so after grace the read ends are closed;
+// output captured so far is kept. A force stop (second interrupt) skips the remaining waits.
 func waitForDrain(
-	ctx context.Context, ps *os.Process, drained <-chan struct{}, grace time.Duration, readers ...*os.File,
+	ctx context.Context, ps *os.Process, drained <-chan struct{}, grace time.Duration, graceful bool,
+	readers ...*os.File,
 ) {
-	_ = killGroup(ps)
+	logger := ctxlog.Logger(ctx)
+	force := signalbroker.ForceStopped(ctx)
 
-	timer := time.NewTimer(grace)
-	defer timer.Stop()
+	// wait returns true when the output has drained, false on timeout or force stop.
+	wait := func(d time.Duration) bool {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
 
-	select {
-	case <-drained:
-		return
-	case <-timer.C:
+		select {
+		case <-drained:
+			return true
+		case <-force:
+			force = nil // don't skip later waits again
+
+			return false
+		case <-timer.C:
+			return false
+		}
 	}
 
-	ctxlog.Logger(ctx).Warn("output still open after stopping the command; closing it", "pid", ps.Pid)
+	if graceful {
+		_ = terminateGroup(ps)
+
+		// Output reaching EOF doesn't mean the group has exited: a process can close its output
+		// in a SIGTERM handler and keep running. Wait for both, and escalate if either is left.
+		if waitStopped(drained, force, ps, grace) {
+			return
+		}
+
+		logger.Debug("grace period ended while draining output, killing remaining processes", "pid", ps.Pid)
+		_ = killGroup(ps)
+
+		// Give killed processes a moment to release the pipes, unless a force stop came in.
+		if !signalbroker.IsForceStopped(ctx) && wait(time.Second) {
+			return
+		}
+	} else {
+		_ = killGroup(ps)
+
+		if wait(grace) {
+			return
+		}
+	}
+
+	logger.Warn("output still open after stopping the command; closing it", "pid", ps.Pid)
 
 	for _, r := range readers {
 		_ = r.Close()
@@ -606,6 +646,38 @@ func waitForDrain(
 	case <-time.After(time.Second):
 	}
 }
+
+// waitStopped waits until the output has drained and the process group has exited, for at most d.
+// It returns false on timeout or force stop.
+func waitStopped(drained <-chan struct{}, force <-chan struct{}, ps *os.Process, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	poll := time.NewTicker(groupPollInterval)
+	defer poll.Stop()
+
+	isDrained := false
+
+	for {
+		if isDrained && !groupAlive(ps) {
+			return true
+		}
+
+		select {
+		case <-drained:
+			isDrained = true
+			drained = nil
+		case <-poll.C:
+		case <-force:
+			return false
+		case <-timer.C:
+			return false
+		}
+	}
+}
+
+// groupPollInterval is how often waitStopped checks whether the process group has exited.
+const groupPollInterval = 25 * time.Millisecond
 
 // stopPs stops the process and its process group: it sends SIGTERM, waits for up to the
 // grace period for the process to exit (signalled by exited being closed), then sends SIGKILL.

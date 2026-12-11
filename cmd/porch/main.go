@@ -79,9 +79,10 @@ func main() {
 
 	err := rootCmd.Run(ctx, os.Args) // Err is handled by cli framework
 
-	// Check if the context was cancelled (e.g., due to signals)
-	if ctx.Err() != nil {
-		ctxlog.Logger(ctx).Error("command terminated due to cancellation", "error", ctx.Err())
+	// A cancelled context (second signal) or an interrupt (first signal) means the run was cut short,
+	// even if every command that did run succeeded. Fail-fast cancellations are not interrupts.
+	if ctx.Err() != nil || signalbroker.IsInterrupted(ctx) {
+		ctxlog.Logger(ctx).Error("command terminated due to cancellation or interrupt", "error", context.Cause(ctx))
 		os.Exit(1)
 	}
 

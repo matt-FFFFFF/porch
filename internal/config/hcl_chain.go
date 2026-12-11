@@ -21,6 +21,19 @@ var ErrInvalidHcl = errors.New("invalid HCL configuration")
 
 const aggregateWorkflowLabel = "Aggregate"
 
+// HCLBuildOptions customises BuildFromHCLWithOptions.
+type HCLBuildOptions struct {
+	// IgnoreUnknownVariables ignores variable assignments for variables the configuration does not declare.
+	IgnoreUnknownVariables bool
+}
+
+// HCLBuildResult is the result of BuildFromHCLWithOptions.
+type HCLBuildResult struct {
+	Runnable runbatch.Runnable
+	// VariableNames are the names of the variables declared by the configuration.
+	VariableNames []string
+}
+
 // BuildFromHCL creates a runnable from the `*.porch.hcl` files in cfgDir.
 // Each workflow block becomes a serial batch. When there is more than one workflow,
 // the workflows are wrapped in a further serial batch and run in address order.
@@ -30,11 +43,46 @@ func BuildFromHCL(
 	cfgDir string,
 	vars []golden.CliFlagAssignedVariables,
 ) (runbatch.Runnable, error) {
-	cfg, err := hcl.BuildPorchConfig(ctx, cfgDir, cfgDir, vars)
+	res, err := BuildFromHCLWithOptions(ctx, factory, cfgDir, vars, HCLBuildOptions{})
 	if err != nil {
-		return nil, errors.Join(ErrInvalidHcl, err)
+		return nil, err
 	}
 
+	return res.Runnable, nil
+}
+
+// BuildFromHCLWithOptions is BuildFromHCL with options. It also returns the names of the
+// variables the configuration declares.
+func BuildFromHCLWithOptions(
+	ctx context.Context,
+	factory commands.CommanderFactory,
+	cfgDir string,
+	vars []golden.CliFlagAssignedVariables,
+	opts HCLBuildOptions,
+) (HCLBuildResult, error) {
+	var cfgOpts []hcl.ConfigOption
+	if opts.IgnoreUnknownVariables {
+		cfgOpts = append(cfgOpts, hcl.WithIgnoreUnknownVariables())
+	}
+
+	cfg, err := hcl.BuildPorchConfig(ctx, cfgDir, cfgDir, vars, cfgOpts...)
+	if err != nil {
+		return HCLBuildResult{}, errors.Join(ErrInvalidHcl, err)
+	}
+
+	rb, err := buildFromPorchConfig(ctx, factory, cfg)
+	if err != nil {
+		return HCLBuildResult{}, err
+	}
+
+	return HCLBuildResult{Runnable: rb, VariableNames: cfg.VariableNames()}, nil
+}
+
+func buildFromPorchConfig(
+	ctx context.Context,
+	factory commands.CommanderFactory,
+	cfg *hcl.PorchConfig,
+) (runbatch.Runnable, error) {
 	plan, err := hcl.RunPorchPlan(cfg)
 	if err != nil {
 		return nil, errors.Join(ErrInvalidHcl, err)

@@ -4,6 +4,7 @@
 package hcl
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -15,14 +16,14 @@ import (
 func TestParseVarFlags(t *testing.T) {
 	t.Parallel()
 
-	got, err := ParseVarFlags([]string{"a=1", "b=x=y", "c="}, []string{"vars.tfvars", ""})
-	require.NoError(t, err)
+	varFile := filepath.Join(t.TempDir(), "vars.tfvars")
+	require.NoError(t, os.WriteFile(varFile, []byte(`a = "1"`), 0o600))
 
-	absVarFile, err := filepath.Abs("vars.tfvars")
+	got, err := ParseVarFlags([]string{"a=1", "b=x=y", "c="}, []string{varFile, ""})
 	require.NoError(t, err)
 
 	assert.Equal(t, []golden.CliFlagAssignedVariables{
-		golden.NewCliFlagAssignedVariableFile(absVarFile),
+		golden.NewCliFlagAssignedVariableFile(varFile),
 		golden.NewCliFlagAssignedVariable("a", "1"),
 		golden.NewCliFlagAssignedVariable("b", "x=y"),
 		golden.NewCliFlagAssignedVariable("c", ""),
@@ -31,5 +32,16 @@ func TestParseVarFlags(t *testing.T) {
 	for _, bad := range []string{"novalue", "=1", " =1"} {
 		_, err := ParseVarFlags([]string{bad}, nil)
 		require.ErrorIs(t, err, ErrInvalidVarFlag, bad)
+	}
+}
+
+func TestParseVarFlags_MissingVarFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+
+	for _, bad := range []string{filepath.Join(dir, "missing.tfvars"), "does-not-exist.tfvars", dir} {
+		_, err := ParseVarFlags(nil, []string{bad})
+		require.ErrorIs(t, err, ErrVarFileNotFound, bad)
 	}
 }

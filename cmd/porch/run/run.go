@@ -47,6 +47,8 @@ var (
 	ErrGetConfigFile = fmt.Errorf("failed to get config file")
 	// ErrBuildConfig is returned when the configuration cannot be built from the YAML or HCL source.
 	ErrBuildConfig = fmt.Errorf("failed to build config")
+	// ErrUndeclaredVariable is returned when a --var names a variable that no HCL configuration declares.
+	ErrUndeclaredVariable = errors.New("a variable was assigned on the command line, but no HCL configuration declares it")
 )
 
 // RunCmd is the command that runs a batch of commands defined in a YAML or HCL configuration.
@@ -193,6 +195,12 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	runnables := make([]runbatch.Runnable, 0, len(url))
 	usedHCL := false
 
+	// With several HCL configurations, each --var is shared by all of them, but a configuration
+	// usually declares only some of the variables. Ignore unknown variables per configuration and
+	// check afterwards that every --var is declared by at least one of them.
+	hclOpts := config.HCLBuildOptions{IgnoreUnknownVariables: countHCL(url) > 1}
+	declaredVars := make(map[string]struct{})
+
 	var cleanups []func()
 
 	defer func() {
@@ -207,7 +215,7 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 			return cli.Exit(cliExitStr, 1)
 		}
 
-		rb, cleanup, err := buildRunnable(ctx, configCtx, factory, u, hclVars)
+		rb, cleanup, err := buildRunnable(ctx, configCtx, factory, u, hclVars, hclOpts, declaredVars)
 		if cleanup != nil {
 			cleanups = append(cleanups, cleanup)
 		}
@@ -228,6 +236,13 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 
 	if !usedHCL && len(hclVars) > 0 {
 		logger.Warn("--var and --var-file only apply to HCL configurations and were ignored.")
+	}
+
+	if hclOpts.IgnoreUnknownVariables {
+		if err := checkVarsDeclared(cmd.StringSlice(varFlag), declaredVars); err != nil {
+			logger.Error(err.Error())
+			return cli.Exit(cliExitStr, 1)
+		}
 	}
 
 	var topRunnable runbatch.Runnable
@@ -313,12 +328,15 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 }
 
 // buildRunnable builds the runnable for a single config source, which may be YAML or HCL.
+// The names of the variables an HCL configuration declares are added to declaredVars.
 // The returned cleanup function, if not nil, must be called once the runnable is no longer needed.
 func buildRunnable(
 	ctx, configCtx context.Context,
 	factory commands.CommanderFactory,
 	u string,
 	hclVars []golden.CliFlagAssignedVariables,
+	hclOpts config.HCLBuildOptions,
+	declaredVars map[string]struct{},
 ) (runbatch.Runnable, func(), error) {
 	if !isHCL(u) {
 		bytes, err := getURL(ctx, u)
@@ -339,12 +357,44 @@ func buildRunnable(
 		return nil, nil, err
 	}
 
-	rb, err := config.BuildFromHCL(configCtx, factory, dir, hclVars)
+	res, err := config.BuildFromHCLWithOptions(configCtx, factory, dir, hclVars, hclOpts)
 	if err != nil {
 		return nil, cleanup, fmt.Errorf("%w from HCL config %s: %w", ErrBuildConfig, u, err)
 	}
 
-	return rb, cleanup, nil
+	for _, name := range res.VariableNames {
+		declaredVars[name] = struct{}{}
+	}
+
+	return res.Runnable, cleanup, nil
+}
+
+// countHCL returns how many of the config sources are HCL configurations.
+func countHCL(urls []string) int {
+	n := 0
+
+	for _, u := range urls {
+		if isHCL(u) {
+			n++
+		}
+	}
+
+	return n
+}
+
+// checkVarsDeclared returns an error if a --var assignment names a variable that none of the
+// HCL configurations declare. The assignments have already been validated by ParseVarFlags.
+func checkVarsDeclared(vars []string, declared map[string]struct{}) error {
+	for _, v := range vars {
+		name, _, _ := strings.Cut(v, "=")
+		name = strings.TrimSpace(name)
+
+		if _, ok := declared[name]; !ok {
+			return fmt.Errorf("%w: %q", ErrUndeclaredVariable, name)
+		}
+	}
+
+	return nil
 }
 
 // getURL retrieves the content from the specified URL using Hashicorp's go-getter.

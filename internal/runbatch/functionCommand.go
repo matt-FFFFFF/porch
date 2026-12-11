@@ -73,7 +73,12 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 	logger = logger.With("runnableType", "functionCommand").
 		With("label", fullLabel)
 
-	ctx, cancelTimeout, _ := withTimeout(ctx, f.Timeout)
+	timeout := f.Timeout
+	if timeout <= 0 {
+		timeout = runOptionsFrom(ctx).CommandTimeout
+	}
+
+	ctx, cancelTimeout, _ := withTimeout(ctx, timeout)
 	defer cancelTimeout()
 
 	// Return success immediately if function is nil
@@ -159,6 +164,18 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 	select {
 	case fr := <-frCh:
 		logger.Debug("Function command result received", "error", fr.Err, "newCwd", fr.NewCwd)
+
+		// The function may have returned because the context is done, at the same moment as ctx.Done()
+		// became ready. Report the stop reason rather than a generic error.
+		if fr.Err != nil && ctx.Err() != nil &&
+			(errors.Is(fr.Err, context.Canceled) || errors.Is(fr.Err, context.DeadlineExceeded)) {
+			res = stoppedResult(ctx, f)
+
+			ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res}, "",
+				fmt.Sprintf("Function command '%s' stopped", fullLabel))
+
+			return Results{res}
+		}
 
 		if fr.Err != nil {
 			return Results{

@@ -90,8 +90,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	// Time spent waiting does not count towards the command's own timeout.
 	release, err := opts.acquireProcess(ctx)
 	if err != nil {
-		res := stoppedResult(ctx, c)
-		logger.Debug("command not started, context done while waiting for a process slot", "error", res.Error)
+		res := stoppedResultFor(c, statusForStopCause(err), err)
+		logger.Debug("command not started while waiting for a process slot", "error", res.Error)
 		ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
 			"", "Command stopped before it started")
 
@@ -203,6 +203,22 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		if subErr != nil && subErr != io.EOF {
 			logger.Debug("error reading stdout through teereader", "error", subErr)
 		}
+	}()
+
+	// Read stderr at the same time, so a command that writes a lot to stderr can't block on a full pipe.
+	var (
+		stderr    []byte
+		stderrErr error
+	)
+
+	stderrDone := make(chan struct{})
+
+	go func() {
+		defer close(stderrDone)
+
+		stderr, stderrErr = readAllUpToMax(ctx, rErr, maxBufferSize)
+		// Keep draining past the limit so the writer is never blocked.
+		_, _ = io.Copy(io.Discard, rErr)
 	}()
 
 	// Simple buffered channel to track kill reasons
@@ -340,8 +356,29 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	_ = wOut.Close()
 	_ = wErr.Close()
 
-	// Wait for stdout reading to complete
-	<-stdoutDone
+	// Wait for the output to be drained. A process the command left running in the background can
+	// keep the pipes open; if the command's deadline or cancellation fires meanwhile, stop the whole group.
+	drained := make(chan struct{})
+
+	go func() {
+		<-stdoutDone
+		<-stderrDone
+		close(drained)
+	}()
+
+	select {
+	case <-drained:
+	case <-ctx.Done():
+		logger.Debug("context done while draining output, stopping remaining processes in group", "pid", ps.Pid)
+
+		if killErr == nil {
+			killErr = stopCause(ctx)
+		}
+
+		_ = killGroup(ps)
+
+		<-drained
+	}
 
 	res.ExitCode = state.ExitCode()
 	res.Error = psErr
@@ -393,23 +430,15 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		res.Error = errors.Join(res.Error, err)
 	}
 
-	logger.Debug("read stderr")
-
-	stderr, err := readAllUpToMax(ctx, rErr, maxBufferSize)
 	logger.Debug("stderr length", "bytes", len(stderr), "maxBytes", maxBufferSize)
 
-	if err != nil {
+	if stderrErr != nil {
 		res.ExitCode = -1
-		res.Error = errors.Join(res.Error, err)
+		res.Error = errors.Join(res.Error, stderrErr)
 	}
 
 	res.StdOut = stdout
 	res.StdErr = stderr
-
-	if err != nil {
-		res.ExitCode = -1
-		res.Error = errors.Join(res.Error, err)
-	}
 
 	if c.cleanup != nil {
 		logger.Debug("running cleanup function")

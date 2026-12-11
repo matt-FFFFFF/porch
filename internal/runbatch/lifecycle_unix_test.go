@@ -115,6 +115,29 @@ func TestOSCommand_InterruptStopsLeftoverGroupMembers(t *testing.T) {
 	require.ErrorIs(t, res.Error, ErrSignalReceived)
 }
 
+func TestOSCommand_TimeoutWhileDrainingOutput(t *testing.T) {
+	// The shell exits straight away, but the background sleep keeps stdout open.
+	cmd := shCmd("leaves child", "sleep 30 & exit 0")
+	cmd.Timeout = 300 * time.Millisecond
+
+	start := time.Now()
+	res := cmd.Run(testCtx(t, RunOptions{}))[0]
+
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+}
+
+func TestOSCommand_LargeStderr(t *testing.T) {
+	// More than a pipe buffer of stderr; stderr must be read while the command runs.
+	cmd := shCmd("noisy", "head -c 300000 /dev/zero | tr '\\0' x >&2")
+	cmd.Timeout = 10 * time.Second
+
+	res := cmd.Run(testCtx(t, RunOptions{}))[0]
+
+	assert.Equal(t, ResultStatusSuccess, res.Status)
+	assert.Len(t, res.StdErr, 300000)
+}
+
 func TestOSCommand_MaxProcesses(t *testing.T) {
 	dir := t.TempDir()
 	// Each command fails if another one is running at the same time.

@@ -10,6 +10,7 @@ import (
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/progress"
+	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 )
 
 var _ Runnable = (*ParallelBatch)(nil)
@@ -85,11 +86,12 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 				case sem <- struct{}{}:
 					defer func() { <-sem }()
 				case <-ctx.Done():
+				case <-signalbroker.Interrupted(ctx):
 				}
 			}
 
-			if ctx.Err() != nil {
-				r := stoppedResult(ctx, c)
+			if reason := notStartedReason(ctx); reason != nil {
+				r := stoppedResultFor(c, statusForStopCause(reason), reason)
 				ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{r},
 					"", "Command stopped before it started")
 

@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 )
 
 // DefaultKillGracePeriod is the time between sending SIGTERM and SIGKILL when stopping a command.
@@ -18,6 +20,8 @@ var (
 	ErrCancelled = errors.New("cancelled")
 	// ErrSiblingFailed is the reason given when a fail-fast parallel batch cancels its remaining children.
 	ErrSiblingFailed = errors.New("a sibling command failed (fail_fast)")
+	// ErrInterrupted is the reason given for commands that had not started when porch was interrupted.
+	ErrInterrupted = fmt.Errorf("%w: porch was interrupted before the command started", ErrCancelled)
 	// ErrFailFast is the cause used when a fail-fast parallel batch cancels its remaining children.
 	ErrFailFast = fmt.Errorf("%w: %w", ErrCancelled, ErrSiblingFailed)
 )
@@ -76,10 +80,34 @@ func (o *RunOptions) acquireProcess(ctx context.Context) (func(), error) {
 
 	select {
 	case o.procSem <- struct{}{}:
-		return func() { <-o.procSem }, nil
 	case <-ctx.Done():
-		return nil, context.Cause(ctx) //nolint:wrapcheck // returned as is so callers can match the cause
+		return nil, stopCause(ctx)
+	case <-signalbroker.Interrupted(ctx):
+		return nil, ErrInterrupted
 	}
+
+	// Both cases may have been ready; don't start work after a stop.
+	if err := notStartedReason(ctx); err != nil {
+		<-o.procSem
+
+		return nil, err
+	}
+
+	return func() { <-o.procSem }, nil
+}
+
+// notStartedReason returns why work that has not started yet must not start, or nil if it may start:
+// the context is done, or porch has received an interrupt.
+func notStartedReason(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return stopCause(ctx)
+	}
+
+	if signalbroker.IsInterrupted(ctx) {
+		return ErrInterrupted
+	}
+
+	return nil
 }
 
 // stopStatus maps the cause of a done context to a result status and error.
@@ -121,6 +149,11 @@ func statusForStopCause(cause error) ResultStatus {
 func stoppedResult(ctx context.Context, r Runnable) *Result {
 	status, err := stopStatus(ctx)
 
+	return stoppedResultFor(r, status, err)
+}
+
+// stoppedResultFor builds the result for a runnable that was stopped or not started, with the given reason.
+func stoppedResultFor(r Runnable, status ResultStatus, err error) *Result {
 	return &Result{
 		Label:    r.GetLabel(),
 		ExitCode: -1,
@@ -129,6 +162,17 @@ func stoppedResult(ctx context.Context, r Runnable) *Result {
 		Cwd:      r.GetCwd(),
 		Type:     r.GetType(),
 	}
+}
+
+// hasStopped reports whether any result in the tree was timed out or cancelled.
+func hasStopped(results Results) bool {
+	for _, r := range results {
+		if r.Status == ResultStatusTimedOut || r.Status == ResultStatusCancelled || hasStopped(r.Children) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // withTimeout applies the timeout to the context, if one is set.
@@ -150,23 +194,16 @@ func withTimeout(ctx context.Context, d time.Duration) (context.Context, context
 func batchOutcome(ctx context.Context, children Results, ownTimeout error) (ResultStatus, error) {
 	var firstCancelled *Result
 
-	anyStopped := false
-
 	for _, c := range children {
-		switch c.Status {
-		case ResultStatusCancelled:
-			anyStopped = true
+		if c.Status == ResultStatusCancelled {
+			firstCancelled = c
 
-			if firstCancelled == nil {
-				firstCancelled = c
-			}
-		case ResultStatusTimedOut:
-			anyStopped = true
+			break
 		}
 	}
 
 	switch {
-	case ownTimeout != nil && anyStopped && errors.Is(context.Cause(ctx), ownTimeout):
+	case ownTimeout != nil && hasStopped(children) && errors.Is(context.Cause(ctx), ownTimeout):
 		return ResultStatusTimedOut, ownTimeout
 	case children.HasError():
 		return ResultStatusError, ErrResultChildrenHasError

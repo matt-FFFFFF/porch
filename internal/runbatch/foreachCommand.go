@@ -144,6 +144,10 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		With("label", label).
 		With("runnableType", "ForEachCommand")
 
+	// The timeout covers the whole iteration, including directory discovery.
+	ctx, cancelTimeout, ownTimeout := withTimeout(ctx, f.Timeout)
+	defer cancelTimeout()
+
 	result := &Result{
 		Label:    f.Label,
 		ExitCode: 0,
@@ -155,6 +159,15 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 
 	// Get the items to iterate over
 	items, err := f.ItemsProvider(ctx, f.GetCwd())
+	if ctx.Err() != nil {
+		result.Status, result.Error = stopStatus(ctx)
+		result.ExitCode = -1
+
+		ReportExecutionComplete(ctx, f.GetProgressReporter(), f.Label, Results{result}, "", "Stopped while listing items")
+
+		return Results{result}
+	}
+
 	if err != nil {
 		for _, skipErr := range f.ItemsSkipOnErrors {
 			// If the error is in the skip list, treat it as a skipped result.
@@ -267,7 +280,6 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		f.Label, f.cwd, f.RunsOnCondition, f.RunsOnExitCodes, maps.Clone(f.Env),
 	)
 	base.SetParent(f.GetParent())
-	base.Timeout = f.Timeout
 
 	switch f.Mode {
 	case ForEachParallel:
@@ -299,6 +311,14 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 	}
 
 	results := run.Run(ctx)
+
+	// The generated batch doesn't know about the foreach timeout; report it on the result.
+	if ownTimeout != nil && len(results) > 0 && hasStopped(results[0].Children) &&
+		errors.Is(context.Cause(ctx), ownTimeout) {
+		results[0].Status = ResultStatusTimedOut
+		results[0].Error = ownTimeout
+		results[0].ExitCode = -1
+	}
 
 	// If any child has an error, set the error on the parent
 	if results.HasError() {

@@ -37,6 +37,8 @@ func Watch(ctx context.Context, sigCh chan os.Signal, cancel context.CancelFunc)
 				sig.String()))
 
 		sigMap[sig] = struct{}{}
+
+		notifyInterrupted(ctx)
 	}
 
 	ctxlog.Logger(ctx).Debug("Signal watchdog stopped")

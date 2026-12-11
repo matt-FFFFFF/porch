@@ -15,6 +15,14 @@ On Linux and macOS, each command runs in its own process group, and both signals
 
 On Windows there is no SIGTERM, so the command is killed straight away.
 
+### Background Processes
+
+When a command exits normally, porch leaves running any processes it started in the background, so a step can start a daemon for later steps. A background process that still writes to the command's output (stdout or stderr) keeps porch waiting for that output, so redirect a daemon's output to a file: `dockerd > dockerd.log 2>&1 &`. If the command's `timeout` expires while porch is still waiting, porch stops the whole process group and the command is marked timed out.
+
+### Ctrl-C
+
+The first Ctrl-C (SIGINT, SIGTERM or SIGQUIT) is passed to the running commands so they can stop gracefully. Commands still waiting for a `max_parallel` or `--max-processes` slot are cancelled and don't start. A second identical signal stops everything at once.
+
 ### Standard Input
 
 Because each command has its own process group, a command can't read from the terminal porch was started from. When porch's stdin is a terminal, commands get an empty stdin (`/dev/null`) instead. Piped or redirected stdin is passed through as before.

@@ -8,10 +8,12 @@ import (
 	"context"
 	"encoding/gob"
 	"errors"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -196,6 +198,156 @@ func TestSerialBatch_CleanupRunsAfterTimedOutBatch(t *testing.T) {
 	require.Len(t, res.Children, 2)
 	assert.Equal(t, ResultStatusTimedOut, res.Children[0].Status)
 	assert.Equal(t, ResultStatusSuccess, res.Children[1].Status, "runs_on_condition: error runs after a timeout")
+}
+
+func TestSerialBatch_TimeoutThroughNestedBatch(t *testing.T) {
+	inner := &ParallelBatch{
+		BaseCommand: NewBaseCommand("inner", "", RunOnSuccess, nil, nil),
+		Commands:    []Runnable{sleepFunc("slow", 10*time.Second, nil)},
+	}
+	outer := &SerialBatch{
+		BaseCommand: NewBaseCommand("outer", "", RunOnAlways, nil, nil),
+		Commands:    []Runnable{inner},
+	}
+	outer.Timeout = 50 * time.Millisecond
+
+	res := outer.Run(context.Background())[0]
+
+	assert.Equal(t, ResultStatusTimedOut, res.Status, "the batch whose timeout expired reports it")
+	require.ErrorIs(t, res.Error, ErrTimeoutExceeded)
+}
+
+func TestFunctionCommand_DefaultCommandTimeout(t *testing.T) {
+	cmd := sleepFunc("slow", 10*time.Second, nil)
+
+	res := cmd.Run(WithRunOptions(context.Background(), RunOptions{CommandTimeout: 50 * time.Millisecond}))[0]
+
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+}
+
+func TestFunctionCommand_ContextErrorKeepsStopReason(t *testing.T) {
+	// The function returns ctx.Err() as soon as the context is done, racing with ctx.Done() in Run.
+	for range 20 {
+		cmd := sleepFunc("slow", 10*time.Second, nil)
+		cmd.Timeout = 5 * time.Millisecond
+
+		res := cmd.Run(context.Background())[0]
+		require.Equal(t, ResultStatusTimedOut, res.Status)
+	}
+}
+
+func TestForEachCommand_TimeoutCoversDiscovery(t *testing.T) {
+	fe := NewForEachCommand(NewBaseCommand("each", "", RunOnSuccess, nil, nil),
+		func(ctx context.Context, _ string) ([]string, error) {
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		}, ForEachParallel, []Runnable{sleepFunc("x", time.Millisecond, nil)})
+	fe.Timeout = 50 * time.Millisecond
+
+	res := fe.Run(context.Background())[0]
+
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+}
+
+func TestForEachCommand_TimeoutCoversItems(t *testing.T) {
+	fe := NewForEachCommand(NewBaseCommand("each", "", RunOnSuccess, nil, nil),
+		func(_ context.Context, _ string) ([]string, error) { return []string{"a", "b"}, nil },
+		ForEachParallel, []Runnable{sleepFunc("slow", 10*time.Second, nil)})
+	fe.Timeout = 50 * time.Millisecond
+
+	res := fe.Run(context.Background())[0]
+
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+}
+
+func interruptibleCtx(t *testing.T) (context.Context, func()) {
+	t.Helper()
+
+	ctx := signalbroker.WithInterruptNotifier(context.Background())
+	ctx, cancel := context.WithCancel(ctx)
+	sigCh := make(chan os.Signal, 1)
+	watchDone := make(chan struct{})
+
+	go func() {
+		defer close(watchDone)
+
+		signalbroker.Watch(ctx, sigCh, cancel)
+	}()
+
+	t.Cleanup(func() {
+		close(sigCh) // stops Watch
+		<-watchDone
+		cancel()
+	})
+
+	return ctx, func() { sigCh <- os.Interrupt }
+}
+
+func TestParallelBatch_InterruptCancelsQueuedChildren(t *testing.T) {
+	ctx, interrupt := interruptibleCtx(t)
+
+	// Whichever child gets the single slot waits for the interrupt; the other one is queued.
+	waitForInterrupt := func(label string) *FunctionCommand {
+		return &FunctionCommand{
+			BaseCommand: NewBaseCommand(label, "", RunOnSuccess, nil, nil),
+			Func: func(ctx context.Context, _ string, _ ...string) FunctionCommandReturn {
+				<-signalbroker.Interrupted(ctx)
+
+				return FunctionCommandReturn{Err: errors.New("interrupted")}
+			},
+		}
+	}
+	batch := &ParallelBatch{
+		BaseCommand: NewBaseCommand("batch", "", RunOnAlways, nil, nil),
+		MaxParallel: 1,
+		Commands:    []Runnable{waitForInterrupt("a"), waitForInterrupt("b")},
+	}
+
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		interrupt()
+	}()
+
+	res := batch.Run(ctx)[0]
+
+	require.Len(t, res.Children, 2)
+
+	statuses := []ResultStatus{res.Children[0].Status, res.Children[1].Status}
+	assert.ElementsMatch(t, []ResultStatus{ResultStatusError, ResultStatusCancelled}, statuses)
+
+	for _, c := range res.Children {
+		if c.Status == ResultStatusCancelled {
+			require.ErrorIs(t, c.Error, ErrInterrupted)
+		}
+	}
+}
+
+func TestRunOptions_InterruptCancelsProcessQueue(t *testing.T) {
+	ctx, interrupt := interruptibleCtx(t)
+	ctx = WithRunOptions(ctx, RunOptions{MaxProcesses: 1})
+	opts := runOptionsFrom(ctx)
+
+	release, err := opts.acquireProcess(ctx)
+	require.NoError(t, err)
+
+	defer release()
+
+	errCh := make(chan error, 1)
+
+	go func() {
+		_, err := opts.acquireProcess(ctx)
+		errCh <- err
+	}()
+
+	interrupt()
+
+	select {
+	case err := <-errCh:
+		require.ErrorIs(t, err, ErrInterrupted)
+	case <-time.After(5 * time.Second):
+		t.Fatal("queued process was not cancelled by the interrupt")
+	}
 }
 
 func TestResultStatus_NewStatuses(t *testing.T) {

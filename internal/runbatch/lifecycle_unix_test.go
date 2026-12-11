@@ -8,6 +8,7 @@ package runbatch
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -136,6 +137,65 @@ func TestOSCommand_LargeStderr(t *testing.T) {
 
 	assert.Equal(t, ResultStatusSuccess, res.Status)
 	assert.Len(t, res.StdErr, 300000)
+}
+
+func TestOSCommand_SecondInterruptDuringGracePeriod(t *testing.T) {
+	// Ignores SIGTERM and SIGINT, so only SIGKILL stops it.
+	cmd := shCmd("stubborn", "trap '' TERM INT; while true; do sleep 0.05; done")
+	cmd.Timeout = 200 * time.Millisecond
+
+	go func() {
+		time.Sleep(500 * time.Millisecond) // inside the 30s grace period
+
+		cmd.sigCh <- os.Interrupt
+
+		time.Sleep(100 * time.Millisecond)
+
+		cmd.sigCh <- os.Interrupt
+	}()
+
+	start := time.Now()
+	res := cmd.Run(testCtx(t, RunOptions{KillGracePeriod: 30 * time.Second}))[0]
+
+	assert.Less(t, time.Since(start), 10*time.Second, "the second interrupt must not wait for the grace period")
+	assert.NotEqual(t, ResultStatusSuccess, res.Status)
+}
+
+func TestOSCommand_InterruptWhileDrainingOutput(t *testing.T) {
+	ctx, interrupt := interruptibleCtx(t)
+	ctx = WithRunOptions(ctxlog.New(ctx, ctxlog.DefaultLogger), RunOptions{KillGracePeriod: time.Second})
+
+	// The shell exits straight away, but the background sleep keeps stdout open.
+	cmd := shCmd("leaves child", "sleep 30 & exit 0")
+
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		interrupt()
+	}()
+
+	start := time.Now()
+	res := cmd.Run(ctx)[0]
+
+	assert.Less(t, time.Since(start), 5*time.Second)
+	require.ErrorIs(t, res.Error, ErrSignalReceived)
+}
+
+func TestOSCommand_TimeoutWithEscapedDescendant(t *testing.T) {
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not available")
+	}
+
+	// The descendant starts its own session, so killing the process group doesn't reach it,
+	// and it keeps stdout open.
+	cmd := shCmd("escaped", py+" -c 'import os,time; os.setsid(); time.sleep(5)' & exit 0")
+	cmd.Timeout = 200 * time.Millisecond
+
+	start := time.Now()
+	res := cmd.Run(testCtx(t, RunOptions{KillGracePeriod: 300 * time.Millisecond}))[0]
+
+	assert.Less(t, time.Since(start), 4*time.Second, "draining is bounded after a stop")
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
 }
 
 func TestOSCommand_MaxProcesses(t *testing.T) {

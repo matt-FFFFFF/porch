@@ -9,6 +9,8 @@ import (
 	"errors"
 	"os"
 	"syscall"
+
+	"golang.org/x/term"
 )
 
 // sysProcAttr starts each command in its own process group, so that porch can stop
@@ -41,8 +43,7 @@ func signalGroup(ps *os.Process, sig os.Signal) error {
 // with SIGTTIN. When stdin is a terminal the command gets the null device instead.
 // The returned close function must be called after the process has started.
 func childStdin() (*os.File, func()) {
-	fi, err := os.Stdin.Stat()
-	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return os.Stdin, func() {}
 	}
 

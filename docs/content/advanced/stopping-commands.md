@@ -17,7 +17,7 @@ On Windows there is no SIGTERM, so the command is killed straight away.
 
 ### Background Processes
 
-When a command exits normally, porch leaves running any processes it started in the background, so a step can start a daemon for later steps. A background process that still writes to the command's output (stdout or stderr) keeps porch waiting for that output, so redirect a daemon's output to a file: `dockerd > dockerd.log 2>&1 &`. If the command's `timeout` expires while porch is still waiting, porch stops the whole process group and the command is marked timed out.
+When a command exits normally, porch leaves running any processes it started in the background, so a step can start a daemon for later steps. A background process that still writes to the command's output (stdout or stderr) keeps porch waiting for that output, so redirect a daemon's output to a file: `dockerd > dockerd.log 2>&1 &`. If the command's `timeout` expires, or porch is interrupted, while porch is still waiting, porch stops the whole process group. If the output is still open after the grace period, for example because a process left the group by starting its own session, porch stops reading it and keeps the output captured so far.
 
 ### Ctrl-C
 

@@ -151,6 +151,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		return Results{res}
 	}
 
+	defer rOut.Close() //nolint:errcheck
+
 	rErr, wErr, err := os.Pipe()
 	if err != nil {
 		res.Error = errors.Join(ErrFailedToCreatePipe, err)
@@ -158,6 +160,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 		return Results{res}
 	}
+
+	defer rErr.Close() //nolint:errcheck
 
 	execName := filepath.Base(c.Path)
 	args := slices.Concat([]string{execName}, c.Args)
@@ -206,19 +210,15 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	}()
 
 	// Read stderr at the same time, so a command that writes a lot to stderr can't block on a full pipe.
-	var (
-		stderr    []byte
-		stderrErr error
-	)
-
+	stderrTeeReader := teereader.NewLastLineTeeReader(rErr)
 	stderrDone := make(chan struct{})
 
 	go func() {
 		defer close(stderrDone)
 
-		stderr, stderrErr = readAllUpToMax(ctx, rErr, maxBufferSize)
-		// Keep draining past the limit so the writer is never blocked.
-		_, _ = io.Copy(io.Discard, rErr)
+		if _, subErr := io.Copy(io.Discard, stderrTeeReader); subErr != nil && subErr != io.EOF {
+			logger.Debug("error reading stderr through teereader", "error", subErr)
+		}
 	}()
 
 	// Simple buffered channel to track kill reasons
@@ -228,6 +228,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	done := make(chan struct{})
 
 	// watchdog for process signals and context cancellation
+	ctxDone := ctx.Done()
+
 	go func() {
 		signalCount := make(map[os.Signal]struct{})
 
@@ -306,7 +308,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 					logger.Debug("failed to send signal", "signal", s.String(), "error", sigErr)
 				}
 
-			case <-ctx.Done():
+			case <-ctxDone:
 				cause := stopCause(ctx)
 				logger.Debug("context done, stopping process", "cause", cause)
 
@@ -316,9 +318,11 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 				default: // Channel full, that's fine
 				}
 
-				stopPs(ctx, ps, opts.killGracePeriod(), done)
+				// Stop in the background so signals are still handled during the grace period:
+				// a second interrupt forces the kill straight away.
+				go stopPs(ctx, ps, opts.killGracePeriod(), done)
 
-				return
+				ctxDone = nil
 			}
 		}
 	}()
@@ -375,9 +379,15 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 			killErr = stopCause(ctx)
 		}
 
-		_ = killGroup(ps)
+		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), rOut, rErr)
+	case <-signalbroker.Interrupted(ctx):
+		logger.Debug("interrupted while draining output, stopping remaining processes in group", "pid", ps.Pid)
 
-		<-drained
+		if killErr == nil {
+			killErr = ErrSignalReceived
+		}
+
+		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), rOut, rErr)
 	}
 
 	res.ExitCode = state.ExitCode()
@@ -430,6 +440,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		res.Error = errors.Join(res.Error, err)
 	}
 
+	stderr, stderrErr := readAllUpToMax(ctx, stderrTeeReader.GetFullBufferReader(), maxBufferSize)
 	logger.Debug("stderr length", "bytes", len(stderr), "maxBytes", maxBufferSize)
 
 	if stderrErr != nil {
@@ -479,6 +490,36 @@ func readAllUpToMax(ctx context.Context, r io.Reader, maxBufferSize int64) ([]by
 	}
 
 	return buf.Bytes(), nil
+}
+
+// waitForDrain kills the process group, then waits for the output readers to finish, for at most grace.
+// A descendant that escaped the group (or any descendant on Windows) can keep the pipes open, so after
+// grace the read ends are closed; output captured so far is kept.
+func waitForDrain(
+	ctx context.Context, ps *os.Process, drained <-chan struct{}, grace time.Duration, readers ...*os.File,
+) {
+	_ = killGroup(ps)
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-drained:
+		return
+	case <-timer.C:
+	}
+
+	ctxlog.Logger(ctx).Warn("output still open after stopping the command; closing it", "pid", ps.Pid)
+
+	for _, r := range readers {
+		_ = r.Close()
+	}
+
+	// Closing the read ends unblocks pollable pipes. Don't wait forever if the platform can't.
+	select {
+	case <-drained:
+	case <-time.After(time.Second):
+	}
 }
 
 // stopPs stops the process and its process group: it sends SIGTERM, waits for up to the

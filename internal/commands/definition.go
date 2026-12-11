@@ -17,4 +17,6 @@ type BaseDefinition struct {
 	RunsOnExitCodes []int `yaml:"runs_on_exit_codes,omitempty" docdesc:"Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)"` //nolint:lll
 	// Env is a map of environment variables to be set for the command.
 	Env map[string]string `yaml:"env,omitempty" docdesc:"Environment variables to set for the command"` //nolint:lll
+	// Timeout is the maximum time the command or batch may run, as a Go duration (e.g. 45m).
+	Timeout string `yaml:"timeout,omitempty" docdesc:"Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period"` //nolint:lll
 }

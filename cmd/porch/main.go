@@ -56,6 +56,7 @@ flow control, parallel processing, and comprehensive error handling.`,
 func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	ctx = ctxlog.New(ctx, ctxlog.DefaultLogger)
+	ctx = signalbroker.WithInterruptNotifier(ctx)
 
 	defer cancel()
 

@@ -14,11 +14,13 @@ import (
 )
 
 const (
-	resultStatusUnknownStr = "unknown"
-	resultStatusSuccessStr = "success"
-	resultStatusSkippedStr = "skipped"
-	resultStatusWarningStr = "warning"
-	resultStatusErrorStr   = "error"
+	resultStatusUnknownStr   = "unknown"
+	resultStatusSuccessStr   = "success"
+	resultStatusSkippedStr   = "skipped"
+	resultStatusWarningStr   = "warning"
+	resultStatusErrorStr     = "error"
+	resultStatusTimedOutStr  = "timed-out"
+	resultStatusCancelledStr = "cancelled"
 )
 
 // ErrResultChildrenHasError is the error returned when a result has children with at least one error.
@@ -85,6 +87,13 @@ const (
 	ResultStatusWarning
 	// ResultStatusError indicates the command or batch failed.
 	ResultStatusError
+	// ResultStatusTimedOut indicates the command or batch was stopped because it exceeded its timeout.
+	// It counts as a failure.
+	ResultStatusTimedOut
+	// ResultStatusCancelled indicates the command or batch was stopped, or never started,
+	// because porch cancelled it, for example a fail-fast parallel batch after a sibling failed.
+	// It does not count as a failure on its own.
+	ResultStatusCancelled
 )
 
 // String implements the Stringer interface for ResultStatus.
@@ -98,9 +107,18 @@ func (rs ResultStatus) String() string {
 		return resultStatusWarningStr
 	case ResultStatusError:
 		return resultStatusErrorStr
+	case ResultStatusTimedOut:
+		return resultStatusTimedOutStr
+	case ResultStatusCancelled:
+		return resultStatusCancelledStr
 	}
 
 	return resultStatusUnknownStr
+}
+
+// IsFailure reports whether the status counts as a failure.
+func (rs ResultStatus) IsFailure() bool {
+	return rs == ResultStatusError || rs == ResultStatusTimedOut
 }
 
 // GobEncode implements the gob.GobEncoder interface for Result.
@@ -165,7 +183,7 @@ func (r *Result) GobDecode(data []byte) error {
 // HasError if any of the results in the hierarchy has an error or non-zero exit code.
 func (r Results) HasError() bool {
 	for v := range slices.Values(r) {
-		if v.Status == ResultStatusError {
+		if v.Status.IsFailure() {
 			return true
 		}
 

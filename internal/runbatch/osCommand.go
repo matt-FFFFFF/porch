@@ -84,6 +84,30 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	tickerInterval := defaultTickerSeconds * time.Second // Interval for the process watchdog ticker
 
+	opts := runOptionsFrom(ctx)
+
+	// Wait for a free process slot (--max-processes) before starting.
+	// Time spent waiting does not count towards the command's own timeout.
+	release, err := opts.acquireProcess(ctx)
+	if err != nil {
+		res := stoppedResultFor(c, statusForStopCause(err), err)
+		logger.Debug("command not started while waiting for a process slot", "error", res.Error)
+		ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
+			"", "Command stopped before it started")
+
+		return Results{res}
+	}
+
+	defer release()
+
+	timeout := c.Timeout
+	if timeout <= 0 {
+		timeout = opts.CommandTimeout
+	}
+
+	ctx, cancelTimeout, _ := withTimeout(ctx, timeout)
+	defer cancelTimeout()
+
 	var logCh chan<- string
 
 	// Report start and setup progress reporting if we have a reporter
@@ -103,6 +127,17 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	if c.sigCh == nil {
 		c.sigCh = signalbroker.New(ctx)
+	}
+
+	// An interrupt that arrived after the check in acquireProcess but before this subscription
+	// would never reach the command, so check again now that later signals are forwarded.
+	if reason := notStartedReason(ctx); reason != nil {
+		res := stoppedResultFor(c, statusForStopCause(reason), reason)
+		logger.Debug("command not started after a stop", "error", res.Error)
+		ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
+			"", "Command stopped before it started")
+
+		return Results{res}
 	}
 
 	res := &Result{
@@ -127,6 +162,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		return Results{res}
 	}
 
+	defer rOut.Close() //nolint:errcheck
+
 	rErr, wErr, err := os.Pipe()
 	if err != nil {
 		res.Error = errors.Join(ErrFailedToCreatePipe, err)
@@ -135,16 +172,23 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		return Results{res}
 	}
 
+	defer rErr.Close() //nolint:errcheck
+
 	execName := filepath.Base(c.Path)
 	args := slices.Concat([]string{execName}, c.Args)
 
 	logger.Debug("starting process")
 
+	stdin, closeStdin := childStdin()
+
 	ps, err := os.StartProcess(c.Path, args, &os.ProcAttr{
 		Dir:   c.GetCwd(),
 		Env:   env,
-		Files: []*os.File{os.Stdin, wOut, wErr},
+		Files: []*os.File{stdin, wOut, wErr},
+		Sys:   sysProcAttr(),
 	})
+
+	closeStdin()
 
 	// store start time to display progress later
 	startTime := time.Now()
@@ -176,6 +220,19 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		}
 	}()
 
+	// Read stderr at the same time, so a command that writes a lot to stderr can't block on a full pipe.
+	// At most maxBufferSize bytes are kept; the rest is drained and discarded.
+	stderrBuf := newCappedBuffer(maxBufferSize)
+	stderrDone := make(chan struct{})
+
+	go func() {
+		defer close(stderrDone)
+
+		if _, subErr := io.Copy(stderrBuf, rErr); subErr != nil {
+			logger.Debug("error reading stderr", "error", subErr)
+		}
+	}()
+
 	// Simple buffered channel to track kill reasons
 	killReason := make(chan error, 1)
 
@@ -183,8 +240,24 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	done := make(chan struct{})
 
 	// watchdog for process signals and context cancellation
+	ctxDone := ctx.Done()
+	watchdogDone := make(chan struct{})
+
 	go func() {
+		defer close(watchdogDone)
+
 		signalCount := make(map[os.Signal]struct{})
+
+		// The first interrupt can reach porch before this command subscribed to signals, so the
+		// notifier is watched too. When it forwards a signal first, the command's own copy of that
+		// signal (if it arrives) is the same interrupt and is absorbed rather than counted twice.
+		interrupted := signalbroker.Interrupted(ctx)
+
+		var absorb os.Signal
+
+		// A second interrupt stops everything at once. It may not reach this command's own
+		// channel (for example, absorbed above), so the force-stop notification is watched too.
+		forceStopped := signalbroker.ForceStopped(ctx)
 
 		ticker := time.NewTicker(tickerInterval)
 		defer ticker.Stop()
@@ -220,14 +293,51 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 				if logCh != nil && lastLine != lastLogSent {
 					logger.Debug("sending last log message to log channel", "message", lastLine)
 
-					logCh <- lastLine // Send the status message to the log channel
-
-					lastLogSent = lastLine // Update last log sent to avoid duplicates
+					// Never block: the consumer stops when the context is done, but the watchdog
+					// keeps running through a stop's grace period.
+					select {
+					case logCh <- lastLine:
+						lastLogSent = lastLine // Update last log sent to avoid duplicates
+					default:
+						logger.Debug("log channel full, dropping progress line")
+					}
 				}
 
 				logger.Info(msg)
 
+			case <-interrupted:
+				interrupted = nil // handle once
+
+				s := signalbroker.InterruptSignal(ctx)
+				if s == nil {
+					s = os.Interrupt
+				}
+
+				if _, ok := signalCount[s]; ok {
+					continue // already forwarded from this command's own subscription
+				}
+
+				signalCount[s] = struct{}{}
+				absorb = s
+
+				logger.Debug("interrupted, forwarding signal", "signal", s.String())
+
+				select {
+				case killReason <- ErrSignalReceived:
+				default:
+				}
+
+				if sigErr := signalGroup(ps, s); sigErr != nil {
+					logger.Debug("failed to send signal", "signal", s.String(), "error", sigErr)
+				}
+
 			case s := <-c.sigCh:
+				if absorb != nil && s == absorb {
+					absorb = nil // the interrupt already forwarded from the notifier
+
+					continue
+				}
+
 				// is this the second signal received of this type?
 				if _, ok := signalCount[s]; ok {
 					logger.Debug("received duplicate signal, killing process", "signal", s.String())
@@ -239,7 +349,9 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 					default: // Channel full, that's fine
 					}
 
-					killPs(ctx, ps)
+					if killErr := killGroup(ps); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+						logger.Error("process kill error", "pid", ps.Pid, "error", killErr)
+					}
 
 					return
 				}
@@ -255,22 +367,39 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 				default: // Channel full, that's fine
 				}
 
-				if sigErr := ps.Signal(s); sigErr != nil {
+				if sigErr := signalGroup(ps, s); sigErr != nil {
 					logger.Debug("failed to send signal", "signal", s.String(), "error", sigErr)
 				}
 
-			case <-ctx.Done():
-				logger.Debug("context done, killing process")
+			case <-forceStopped:
+				forceStopped = nil
 
-				// Send reason before killing to ensure it's available when ps.Wait() returns
+				logger.Debug("force stop requested, killing process")
+
 				select {
-				case killReason <- ErrTimeoutExceeded:
+				case killReason <- ErrDuplicateSignalReceived:
+				default:
+				}
+
+				if killErr := killGroup(ps); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+					logger.Error("process kill error", "pid", ps.Pid, "error", killErr)
+				}
+
+			case <-ctxDone:
+				cause := stopCause(ctx)
+				logger.Debug("context done, stopping process", "cause", cause)
+
+				// Send reason before stopping to ensure it's available when ps.Wait() returns
+				select {
+				case killReason <- cause:
 				default: // Channel full, that's fine
 				}
 
-				killPs(ctx, ps)
+				// Stop in the background so signals are still handled during the grace period:
+				// a second interrupt forces the kill straight away.
+				go stopPs(ctx, ps, opts.killGracePeriod(), done)
 
-				return
+				ctxDone = nil
 			}
 		}
 	}()
@@ -284,15 +413,60 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	executionTime = executionTime.Round(time.Second)
 	logger.Info(fmt.Sprintf("Finished %s in %s", fullLabel, executionTime))
 
-	// Signal watchdog to stop and prevent goroutine leak
+	// Signal watchdog to stop and wait for it, so it can't send on logCh after it is closed below.
 	close(done)
+	<-watchdogDone
 
-	// Process is now definitively done - safe to close pipes and check kill reason
+	// Check if the process was stopped due to a timeout, cancellation or signal (non-blocking).
+	// The watchdog sends the reason before it signals the process, so it is available by now.
+	var killErr error
+
+	select {
+	case killErr = <-killReason:
+		logger.Debug("received signal that process was killed", "reason", killErr)
+
+		// The process group leader has exited. Make sure nothing it started is left behind
+		// before draining the output, otherwise a remaining process would hold the pipes open.
+		if err := killGroup(ps); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			logger.Debug("failed to kill remaining processes in group", "pid", ps.Pid, "error", err)
+		}
+	default: // No kill reason, process completed naturally
+		logger.Debug("did not receive signal that process was killed")
+	}
+
+	// Process is now definitively done - safe to close pipes
 	_ = wOut.Close()
 	_ = wErr.Close()
 
-	// Wait for stdout reading to complete
-	<-stdoutDone
+	// Wait for the output to be drained. A process the command left running in the background can
+	// keep the pipes open; if the command's deadline or cancellation fires meanwhile, stop the whole group.
+	drained := make(chan struct{})
+
+	go func() {
+		<-stdoutDone
+		<-stderrDone
+		close(drained)
+	}()
+
+	select {
+	case <-drained:
+	case <-ctx.Done():
+		logger.Debug("context done while draining output, stopping remaining processes in group", "pid", ps.Pid)
+
+		if killErr == nil {
+			killErr = stopCause(ctx)
+		}
+
+		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), rOut, rErr)
+	case <-signalbroker.Interrupted(ctx):
+		logger.Debug("interrupted while draining output, stopping remaining processes in group", "pid", ps.Pid)
+
+		if killErr == nil {
+			killErr = ErrSignalReceived
+		}
+
+		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), rOut, rErr)
+	}
 
 	res.ExitCode = state.ExitCode()
 	res.Error = psErr
@@ -300,18 +474,16 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	logger.Debug("process finished", "exitCode", res.ExitCode)
 
-	// Check if the process was killed due to timeout or signal (non-blocking)
-	select {
-	case killErr := <-killReason:
-		logger.Debug("received signal that process was killed", "reason", killErr)
+	stopped := killErr != nil
+	if stopped {
 		res.Error = errors.Join(res.Error, killErr)
 		res.ExitCode = -1
-		res.Status = ResultStatusError
-	default: // No kill reason, process completed naturally
-		logger.Debug("did not receive signal that process was killed")
+		res.Status = statusForStopCause(killErr)
 	}
 
 	switch {
+	case stopped:
+		// Status already set from the stop reason.
 	// Exit code is success and error is nil or intentional skip. Return success.
 	case slices.Contains(c.SuccessExitCodes, res.ExitCode) && res.Error == nil:
 		logger.Debug("process exit code indicates success", "exitCode", res.ExitCode, "successCodes", c.SuccessExitCodes)
@@ -346,22 +518,22 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		res.Error = errors.Join(res.Error, err)
 	}
 
-	logger.Debug("read stderr")
-
-	stderr, err := readAllUpToMax(ctx, rErr, maxBufferSize)
+	stderr, stderrErr := stderrBuf.Result()
 	logger.Debug("stderr length", "bytes", len(stderr), "maxBytes", maxBufferSize)
 
-	if err != nil {
+	if stderrErr != nil {
 		res.ExitCode = -1
-		res.Error = errors.Join(res.Error, err)
+		res.Error = errors.Join(res.Error, stderrErr)
 	}
 
 	res.StdOut = stdout
 	res.StdErr = stderr
 
-	if err != nil {
+	// Output that could not be captured in full fails a command that otherwise succeeded.
+	// A timed-out or cancelled status is kept.
+	if res.Status == ResultStatusSuccess && (errors.Is(res.Error, ErrBufferOverflow) || stderrErr != nil) {
+		res.Status = ResultStatusError
 		res.ExitCode = -1
-		res.Error = errors.Join(res.Error, err)
 	}
 
 	if c.cleanup != nil {
@@ -405,18 +577,69 @@ func readAllUpToMax(ctx context.Context, r io.Reader, maxBufferSize int64) ([]by
 	return buf.Bytes(), nil
 }
 
-// killPs kills the process and closes the notification channel.
-func killPs(ctx context.Context, ps *os.Process) {
-	if err := ps.Kill(); err != nil {
+// waitForDrain kills the process group, then waits for the output readers to finish, for at most grace.
+// A descendant that escaped the group (or any descendant on Windows) can keep the pipes open, so after
+// grace the read ends are closed; output captured so far is kept.
+func waitForDrain(
+	ctx context.Context, ps *os.Process, drained <-chan struct{}, grace time.Duration, readers ...*os.File,
+) {
+	_ = killGroup(ps)
+
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-drained:
+		return
+	case <-timer.C:
+	}
+
+	ctxlog.Logger(ctx).Warn("output still open after stopping the command; closing it", "pid", ps.Pid)
+
+	for _, r := range readers {
+		_ = r.Close()
+	}
+
+	// Closing the read ends unblocks pollable pipes. Don't wait forever if the platform can't.
+	select {
+	case <-drained:
+	case <-time.After(time.Second):
+	}
+}
+
+// stopPs stops the process and its process group: it sends SIGTERM, waits for up to the
+// grace period for the process to exit (signalled by exited being closed), then sends SIGKILL.
+func stopPs(ctx context.Context, ps *os.Process, grace time.Duration, exited <-chan struct{}) {
+	logger := ctxlog.Logger(ctx)
+
+	if err := terminateGroup(ps); err != nil {
 		if errors.Is(err, os.ErrProcessDone) {
-			ctxlog.Logger(ctx).Debug("process already done", "pid", ps.Pid)
+			logger.Debug("process already done", "pid", ps.Pid)
 			return
 		}
 
-		ctxlog.Logger(ctx).Error("process kill error", "pid", ps.Pid, "error", err)
+		logger.Debug("failed to send SIGTERM", "pid", ps.Pid, "error", err)
 	}
 
-	ctxlog.Logger(ctx).Info("process killed", "pid", ps.Pid)
+	timer := time.NewTimer(grace)
+	defer timer.Stop()
+
+	select {
+	case <-exited:
+		logger.Debug("process exited within grace period", "pid", ps.Pid)
+		return
+	case <-timer.C:
+	}
+
+	logger.Debug("grace period expired, killing process", "pid", ps.Pid, "grace", grace)
+
+	if err := killGroup(ps); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		logger.Error("process kill error", "pid", ps.Pid, "error", err)
+
+		return
+	}
+
+	logger.Info("process killed", "pid", ps.Pid)
 }
 
 // reportProgressFromLogChannel reads from the log channel and reports progress events.

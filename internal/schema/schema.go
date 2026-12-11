@@ -520,7 +520,7 @@ func (g *Generator) generateCommandSchemas(f commands.CommanderFactory) []interf
 
 // extractFields extracts schema fields from a struct type using reflection.
 func (g *Generator) extractFields(t reflect.Type) ([]Field, error) {
-	if t.Kind() == reflect.Ptr {
+	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
 
@@ -615,7 +615,7 @@ func (g *Generator) getSchemaType(t reflect.Type) string {
 		return "array"
 	case reflect.Map, reflect.Struct:
 		return "object"
-	case reflect.Ptr:
+	case reflect.Pointer:
 		return g.getSchemaType(t.Elem())
 	default:
 		return "string" // Default fallback

@@ -32,6 +32,9 @@ func (b *SerialBatch) Run(ctx context.Context) Results {
 		With("label", label).
 		With("runnableType", "SerialBatch")
 
+	ctx, cancelTimeout, ownTimeout := withTimeout(ctx, b.Timeout)
+	defer cancelTimeout()
+
 	// Report that this batch is starting if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {
 		ReportBatchStarted(rep, b.Label, "serial")
@@ -51,8 +54,27 @@ func (b *SerialBatch) Run(ctx context.Context) Results {
 
 OuterLoop:
 	for i, cmd := range slices.All(b.Commands) {
-		select {
-		case <-ctx.Done():
+		// Stop when the context is done, or porch has been interrupted (the first Ctrl-C
+		// doesn't cancel the context). Nothing else starts, even runs_on_condition: always.
+		reason := notStartedReason(ctx)
+
+		switch {
+		case reason != nil:
+			// Record the commands that will not run, rather than dropping them from the results.
+			for _, rem := range b.Commands[i:] {
+				var r *Result
+				if ctx.Err() != nil {
+					r = stoppedResult(ctx, rem)
+				} else {
+					r = stoppedResultFor(rem, statusForStopCause(reason), reason)
+				}
+
+				ReportExecutionComplete(ctx, rem.GetProgressReporter(), rem.GetLabel(), Results{r},
+					"", "Command stopped before it started")
+
+				results = append(results, r)
+			}
+
 			break OuterLoop
 		default:
 			// Inherit env and cwd from the batch if not already set
@@ -133,21 +155,21 @@ OuterLoop:
 		}
 	}
 
+	status, err := batchOutcome(ctx, results, ownTimeout)
+
 	res := Results{&Result{
 		Label:    b.Label,
 		ExitCode: 0,
-		Error:    nil,
+		Error:    err,
 		StdOut:   nil,
 		StdErr:   nil,
 		Children: results,
-		Status:   ResultStatusSuccess,
+		Status:   status,
 		Cwd:      b.GetCwd(),
 		Type:     b.GetType(),
 	}}
-	if results.HasError() {
+	if status != ResultStatusSuccess {
 		res[0].ExitCode = -1
-		res[0].Error = ErrResultChildrenHasError
-		res[0].Status = ResultStatusError
 	}
 
 	// Report completion based on results if we have a reporter

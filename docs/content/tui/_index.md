@@ -40,8 +40,9 @@ The TUI displays a hierarchical tree structure showing:
 | ⏳   | Pending | Command waiting to execute     |
 | ⚡   | Running | Command currently executing    |
 | ✅   | Success | Command completed successfully |
-| ❌   | Failed  | Command failed with error      |
-| ⊘    | Skipped | Command intentionally skipped  |
+| ❌   | Failed    | Command failed with error, or timed out          |
+| ⏩   | Skipped   | Command intentionally skipped                    |
+| ⊘    | Cancelled | Command stopped or not started by `fail_fast` |
 
 ### Keyboard Controls
 

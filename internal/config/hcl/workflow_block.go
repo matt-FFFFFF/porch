@@ -132,6 +132,11 @@ type CommandBlock struct {
 	RunsOnExitCodes  []int             `hcl:"runs_on_exit_codes,optional"`
 	Enabled          *bool             `hcl:"enabled,optional"`
 	Env              map[string]string `hcl:"env,optional"`
+	Timeout          string            `hcl:"timeout,optional"`
+
+	// Parallel and foreachdirectory (parallel mode) attributes
+	MaxParallel int   `hcl:"max_parallel,optional"`
+	FailFast    *bool `hcl:"fail_fast,optional"`
 
 	// Shell/PowerShell specific attributes
 	CommandLine      string `hcl:"command_line,optional"`

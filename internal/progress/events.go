@@ -32,6 +32,8 @@ const (
 	EventFailed
 	// EventSkipped indicates the command was skipped due to conditions.
 	EventSkipped
+	// EventCancelled indicates the command was stopped, or never started, because porch cancelled it.
+	EventCancelled
 )
 
 // String implements the Stringer interface for EventType.
@@ -47,6 +49,8 @@ func (et EventType) String() string {
 		return "failed"
 	case EventSkipped:
 		return "skipped"
+	case EventCancelled:
+		return "cancelled"
 	default:
 		return "unknown"
 	}

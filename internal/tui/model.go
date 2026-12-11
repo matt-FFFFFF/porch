@@ -36,6 +36,8 @@ const (
 	StatusFailed
 	// StatusSkipped indicates the command was skipped.
 	StatusSkipped
+	// StatusCancelled indicates the command was stopped, or never started, because porch cancelled it.
+	StatusCancelled
 )
 
 const (
@@ -62,6 +64,10 @@ func (s CommandStatus) String() string {
 		return "success"
 	case StatusFailed:
 		return "failed"
+	case StatusSkipped:
+		return "skipped"
+	case StatusCancelled:
+		return "cancelled"
 	default:
 		return "unknown"
 	}
@@ -106,7 +112,7 @@ func (cn *CommandNode) UpdateStatus(status CommandStatus) {
 		if cn.StartTime == nil {
 			cn.StartTime = &now
 		}
-	case StatusSuccess, StatusFailed:
+	case StatusSuccess, StatusFailed, StatusCancelled:
 		if cn.EndTime == nil {
 			cn.EndTime = &now
 		}
@@ -401,6 +407,14 @@ func (m *Model) processProgressEvent(event progress.Event) tea.Cmd {
 			node.UpdateOutput(event.Data.OutputLine)
 		}
 
+	case progress.EventCancelled:
+		node := m.getOrCreateNode(event.CommandPath, commandName)
+		node.UpdateStatus(StatusCancelled)
+
+		if event.Data.Error != nil {
+			node.UpdateError(event.Data.Error.Error())
+		}
+
 	case progress.EventSkipped:
 		node := m.getOrCreateNode(event.CommandPath, commandName)
 		node.UpdateStatus(StatusSkipped)
@@ -606,7 +620,7 @@ func (m *Model) updateNodeErrorsFromResults(basePath []string, results runbatch.
 		pathKey := pathToString(commandPath)
 		if node, exists := m.nodeMap[pathKey]; exists {
 			// Update error message if this result has a specific error
-			if result.Error != nil && (result.Status == runbatch.ResultStatusError) {
+			if result.Error != nil && result.Status.IsFailure() {
 				// Only update if we have a more specific error than the generic one
 				if !errors.Is(result.Error, runbatch.ErrResultChildrenHasError) {
 					node.UpdateError(result.Error.Error())

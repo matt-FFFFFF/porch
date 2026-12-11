@@ -59,6 +59,8 @@ func (c *Commander) CreateFromYaml(
 
 	parallelBatch := &runbatch.ParallelBatch{
 		BaseCommand: base,
+		MaxParallel: def.MaxParallel,
+		FailFast:    def.FailFast,
 	}
 
 	// Determine which commands to use
@@ -118,8 +120,14 @@ func (c *Commander) CreateFromHcl(
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
+	if err := commands.ValidateMaxParallel(hclCommand.MaxParallel); err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+	}
+
 	parallelBatch := &runbatch.ParallelBatch{
 		BaseCommand: base,
+		MaxParallel: hclCommand.MaxParallel,
+		FailFast:    hclCommand.FailFast,
 	}
 
 	for _, cmd := range hclCommand.Commands {

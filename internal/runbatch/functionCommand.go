@@ -73,14 +73,23 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 	logger = logger.With("runnableType", "functionCommand").
 		With("label", fullLabel)
 
+	timeout := f.Timeout
+	if timeout <= 0 {
+		timeout = runOptionsFrom(ctx).CommandTimeout
+	}
+
+	ctx, cancelTimeout, _ := withTimeout(ctx, timeout)
+	defer cancelTimeout()
+
 	// Return success immediately if function is nil
 	if f.Func == nil {
 		logger.Debug("No function to run, returning success")
 		return Results{{Label: f.Label, ExitCode: 0, Error: nil}}
 	}
 
+	// Buffered so the goroutine never blocks; it sends at most once. The channel is deliberately
+	// not closed: the goroutine may still send after Run returns on context cancellation.
 	frCh := make(chan FunctionCommandReturn, 1)
-	defer close(frCh) // Ensure the channel is closed after use
 
 	done := make(chan struct{})
 	defer close(done) // Signal the goroutine to stop if still running
@@ -156,6 +165,18 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 	case fr := <-frCh:
 		logger.Debug("Function command result received", "error", fr.Err, "newCwd", fr.NewCwd)
 
+		// The function may have returned because the context is done, at the same moment as ctx.Done()
+		// became ready. Report the stop reason rather than a generic error.
+		if fr.Err != nil && ctx.Err() != nil &&
+			(errors.Is(fr.Err, context.Canceled) || errors.Is(fr.Err, context.DeadlineExceeded)) {
+			res = stoppedResult(ctx, f)
+
+			ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res}, "",
+				fmt.Sprintf("Function command '%s' stopped", fullLabel))
+
+			return Results{res}
+		}
+
 		if fr.Err != nil {
 			return Results{
 				{
@@ -173,16 +194,15 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 		}
 
 	case <-ctx.Done():
-		logger.Debug("Function command context cancelled", "error", ctx.Err())
+		logger.Debug("Function command context cancelled", "error", context.Cause(ctx))
 
-		return Results{
-			{
-				Label:    f.Label,
-				ExitCode: -1,
-				Error:    ctx.Err(),
-				Status:   ResultStatusError,
-			},
-		}
+		res = stoppedResult(ctx, f)
+		res.Label = f.Label
+
+		ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res}, "",
+			fmt.Sprintf("Function command '%s' stopped", fullLabel))
+
+		return Results{res}
 	}
 
 	if rep != nil {

@@ -22,6 +22,8 @@ type Definition struct {
 	commands.BaseDefinition `yaml:",inline"`
 	Commands                []any  `yaml:"commands,omitempty" docdesc:"List of commands to execute in parallel"`
 	CommandGroup            string `yaml:"command_group,omitempty" docdesc:"Reference to a named command group"`
+	MaxParallel             int    `yaml:"max_parallel,omitempty" docdesc:"Maximum number of commands to run at once (0 for no limit)"`                                         //nolint:lll
+	FailFast                *bool  `yaml:"fail_fast,omitempty" docdesc:"When a command fails, cancel the commands still running or waiting (defaults to the --fail-fast flag)"` //nolint:lll
 }
 
 // Validate ensures that commands and command_group are not both specified,
@@ -38,5 +40,5 @@ func (d *Definition) Validate() error {
 		return ErrEmptyCommandGroup
 	}
 
-	return nil
+	return commands.ValidateMaxParallel(d.MaxParallel) //nolint:wrapcheck
 }

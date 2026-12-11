@@ -44,6 +44,8 @@ func cloneRunnable(r Runnable) Runnable {
 		return &ParallelBatch{
 			BaseCommand: cloneBaseCommand(cmd.BaseCommand),
 			Commands:    clonedCommands,
+			MaxParallel: cmd.MaxParallel,
+			FailFast:    cmd.FailFast,
 		}
 	case *ForEachCommand:
 		clonedCommands := make([]Runnable, len(cmd.Commands))
@@ -52,10 +54,14 @@ func cloneRunnable(r Runnable) Runnable {
 		}
 
 		return &ForEachCommand{
-			BaseCommand:   cloneBaseCommand(cmd.BaseCommand),
-			ItemsProvider: cmd.ItemsProvider,
-			Commands:      clonedCommands,
-			Mode:          cmd.Mode,
+			BaseCommand:       cloneBaseCommand(cmd.BaseCommand),
+			ItemsProvider:     cmd.ItemsProvider,
+			Commands:          clonedCommands,
+			Mode:              cmd.Mode,
+			CwdStrategy:       cmd.CwdStrategy,
+			MaxParallel:       cmd.MaxParallel,
+			FailFast:          cmd.FailFast,
+			ItemsSkipOnErrors: slices.Clone(cmd.ItemsSkipOnErrors),
 		}
 	default:
 		// For unknown types, return the original - this should not happen in normal usage
@@ -71,6 +77,7 @@ func cloneBaseCommand(base *BaseCommand) *BaseCommand {
 		RunsOnCondition: base.RunsOnCondition,
 		RunsOnExitCodes: slices.Clone(base.RunsOnExitCodes),
 		Env:             maps.Clone(base.Env),
+		Timeout:         base.Timeout,
 		// parent is intentionally not copied - it will be set later
 	}
 }

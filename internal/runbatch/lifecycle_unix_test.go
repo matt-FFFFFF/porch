@@ -421,7 +421,8 @@ func TestOSCommand_DrainKillsChildThatClosesOutputOnTerm(t *testing.T) {
 
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 
-	assert.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 2*time.Second, 20*time.Millisecond,
+	// A killed orphan can stay a zombie until its adopter reaps it, so check for a live process.
+	assert.Eventually(t, func() bool { return !processLive(pid) }, 2*time.Second, 20*time.Millisecond,
 		"background child still running after the grace period")
 }
 

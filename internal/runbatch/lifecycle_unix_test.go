@@ -381,6 +381,65 @@ func TestOSCommand_SecondInterruptAfterMissedFirst(t *testing.T) {
 	assert.NotEqual(t, ResultStatusSuccess, res.Status)
 }
 
+func TestOSCommand_DrainTimeoutIsGraceful(t *testing.T) {
+	// The command exits at once, leaving a background child holding stdout. The timeout then
+	// fires while porch drains the output: the child must get SIGTERM before any SIGKILL.
+	marker := filepath.Join(t.TempDir(), "term")
+	cmd := shCmd("leaves child",
+		"( trap 'echo TERM > "+marker+"; exit 0' TERM; while :; do sleep 0.05; done ) & exit 0")
+	cmd.Timeout = 300 * time.Millisecond
+
+	res := cmd.Run(testCtx(t, RunOptions{KillGracePeriod: 5 * time.Second}))[0]
+
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+
+	got, err := os.ReadFile(marker)
+	require.NoError(t, err, "background child was killed without SIGTERM")
+	assert.Equal(t, "TERM\n", string(got))
+}
+
+func TestOSCommand_ForceStopDuringDrain(t *testing.T) {
+	const perl = "/usr/bin/perl"
+	if _, err := os.Stat(perl); err != nil {
+		t.Skip("perl not available")
+	}
+
+	// An escaped descendant holds stdout open, and the grace period is long. The first interrupt
+	// starts a graceful drain; the second must end it at once.
+	base := signalbroker.WithInterruptNotifier(context.Background())
+	base, cancel := context.WithCancel(base)
+	t.Cleanup(cancel)
+
+	sigCh := make(chan os.Signal, 2)
+	watchDone := make(chan struct{})
+
+	go func() {
+		defer close(watchDone)
+
+		signalbroker.Watch(base, sigCh, cancel)
+	}()
+
+	t.Cleanup(func() { <-watchDone })
+
+	ctx := WithRunOptions(ctxlog.New(base, ctxlog.DefaultLogger), RunOptions{KillGracePeriod: 30 * time.Second})
+	cmd := shCmd("escaped", perl+" -e 'use POSIX; POSIX::setsid(); sleep 20' & exit 0")
+
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+
+		sigCh <- os.Interrupt
+
+		time.Sleep(300 * time.Millisecond)
+
+		sigCh <- os.Interrupt
+	}()
+
+	start := time.Now()
+	_ = cmd.Run(ctx)
+
+	assert.Less(t, time.Since(start), 5*time.Second, "second interrupt must end the drain at once")
+}
+
 func TestOSCommand_MaxProcesses(t *testing.T) {
 	dir := t.TempDir()
 	// Each command fails if another one is running at the same time.

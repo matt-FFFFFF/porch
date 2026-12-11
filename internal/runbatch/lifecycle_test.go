@@ -325,6 +325,47 @@ func TestParallelBatch_InterruptCancelsQueuedChildren(t *testing.T) {
 	}
 }
 
+func TestSerialBatch_InterruptStopsRemainingCommands(t *testing.T) {
+	ctx, interrupt := interruptibleCtx(t)
+
+	var alwaysRan atomic.Bool
+
+	first := &FunctionCommand{
+		BaseCommand: NewBaseCommand("first", "", RunOnSuccess, nil, nil),
+		Func: func(ctx context.Context, _ string, _ ...string) FunctionCommandReturn {
+			interrupt()
+
+			deadline := time.Now().Add(5 * time.Second)
+			for !signalbroker.IsInterrupted(ctx) && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
+			}
+
+			return FunctionCommandReturn{}
+		},
+	}
+	always := &FunctionCommand{
+		BaseCommand: NewBaseCommand("cleanup", "", RunOnAlways, nil, nil),
+		Func: func(context.Context, string, ...string) FunctionCommandReturn {
+			alwaysRan.Store(true)
+
+			return FunctionCommandReturn{}
+		},
+	}
+
+	batch := &SerialBatch{
+		BaseCommand: NewBaseCommand("batch", "", RunOnSuccess, nil, nil),
+		Commands:    []Runnable{first, always},
+	}
+
+	res := batch.Run(ctx)[0]
+
+	assert.False(t, alwaysRan.Load(), "no command may start after an interrupt")
+	require.Len(t, res.Children, 2)
+	assert.Equal(t, ResultStatusCancelled, res.Children[1].Status)
+	require.ErrorIs(t, res.Children[1].Error, ErrInterrupted)
+	assert.Equal(t, ResultStatusCancelled, res.Status)
+}
+
 func TestRunOptions_InterruptCancelsProcessQueue(t *testing.T) {
 	ctx, interrupt := interruptibleCtx(t)
 	ctx = WithRunOptions(ctx, RunOptions{MaxProcesses: 1})

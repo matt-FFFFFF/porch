@@ -54,11 +54,21 @@ func (b *SerialBatch) Run(ctx context.Context) Results {
 
 OuterLoop:
 	for i, cmd := range slices.All(b.Commands) {
-		select {
-		case <-ctx.Done():
+		// Stop when the context is done, or porch has been interrupted (the first Ctrl-C
+		// doesn't cancel the context). Nothing else starts, even runs_on_condition: always.
+		reason := notStartedReason(ctx)
+
+		switch {
+		case reason != nil:
 			// Record the commands that will not run, rather than dropping them from the results.
 			for _, rem := range b.Commands[i:] {
-				r := stoppedResult(ctx, rem)
+				var r *Result
+				if ctx.Err() != nil {
+					r = stoppedResult(ctx, rem)
+				} else {
+					r = stoppedResultFor(rem, statusForStopCause(reason), reason)
+				}
+
 				ReportExecutionComplete(ctx, rem.GetProgressReporter(), rem.GetLabel(), Results{r},
 					"", "Command stopped before it started")
 

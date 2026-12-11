@@ -26,6 +26,9 @@ Each item found is made available to child commands via the `ITEM` environment v
 - **`runs_on_exit_codes`**: Specific exit codes that trigger execution
 - **`commands`**: List of commands to execute in each directory (either this or `command_group`)
 - **`command_group`**: Reference to a named command group (either this or `commands`)
+- **`max_parallel`**: In `parallel` mode, maximum number of directories to process at once (`0`, the default, means no limit)
+- **`fail_fast`**: In `parallel` mode, when a directory fails, cancel the directories still running or waiting (defaults to the `--fail-fast` flag)
+- **`timeout`**: Maximum time for the whole iteration, as a Go duration (e.g. `20m`)
 
 ## Basic Example
 
@@ -125,6 +128,8 @@ Process all directories concurrently:
       command_line: "npm test"
     # All packages tested simultaneously
 ```
+
+Add `max_parallel` to process only some directories at a time, and `fail_fast` to stop the rest when one fails. See [Parallel Command](../parallel/#limiting-concurrency).
 
 ### Serial Mode
 

@@ -1,0 +1,65 @@
+// Copyright (c) matt-FFFFFF 2025. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+//go:build !windows
+
+package runbatch
+
+import (
+	"errors"
+	"os"
+	"syscall"
+)
+
+// sysProcAttr starts each command in its own process group, so that porch can stop
+// the command together with any processes it has started.
+func sysProcAttr() *syscall.SysProcAttr {
+	return &syscall.SysProcAttr{Setpgid: true}
+}
+
+// signalGroup sends the signal to the process group led by ps.
+// It falls back to signalling the process alone if the group cannot be signalled.
+func signalGroup(ps *os.Process, sig os.Signal) error {
+	s, ok := sig.(syscall.Signal)
+	if !ok {
+		return ps.Signal(sig) //nolint:wrapcheck
+	}
+
+	if err := syscall.Kill(-ps.Pid, s); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+
+		return ps.Signal(sig) //nolint:wrapcheck
+	}
+
+	return nil
+}
+
+// childStdin returns the stdin to give a command. Each command runs in its own process group,
+// which is a background group of the terminal, so reading a terminal stdin would stop the command
+// with SIGTTIN. When stdin is a terminal the command gets the null device instead.
+// The returned close function must be called after the process has started.
+func childStdin() (*os.File, func()) {
+	fi, err := os.Stdin.Stat()
+	if err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return os.Stdin, func() {}
+	}
+
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		return os.Stdin, func() {}
+	}
+
+	return devNull, func() { _ = devNull.Close() }
+}
+
+// terminateGroup asks the process group to stop (SIGTERM).
+func terminateGroup(ps *os.Process) error {
+	return signalGroup(ps, syscall.SIGTERM)
+}
+
+// killGroup forcefully stops the process group (SIGKILL).
+func killGroup(ps *os.Process) error {
+	return signalGroup(ps, syscall.SIGKILL)
+}

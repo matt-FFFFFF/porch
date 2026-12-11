@@ -23,6 +23,11 @@ const (
 type ParallelBatch struct {
 	*BaseCommand
 	Commands []Runnable // The commands or nested batches to run
+	// MaxParallel limits how many children run at once. Zero means no limit.
+	MaxParallel int
+	// FailFast cancels the remaining children when one fails.
+	// Nil means use the run-wide default (RunOptions.FailFast).
+	FailFast *bool
 }
 
 // Run implements the Runnable interface for ParallelBatch.
@@ -32,6 +37,18 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 		With("label", label).
 		With("runnableType", "ParallelBatch")
 
+	ctx, cancelTimeout, ownTimeout := withTimeout(ctx, b.Timeout)
+	defer cancelTimeout()
+
+	failFast := runOptionsFrom(ctx).FailFast
+	if b.FailFast != nil {
+		failFast = *b.FailFast
+	}
+
+	// Cancelled with ErrFailFast when fail-fast is on and a child fails.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
 	// Report that this batch is starting if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {
 		ReportBatchStarted(rep, b.Label, "parallel")
@@ -39,10 +56,6 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 
 	// Propagate reporter to child commands
 	PropagateReporterToChildren(b.GetProgressReporter(), b.Label, b.Commands)
-
-	children := make(Results, 0, len(b.Commands))
-	wg := &sync.WaitGroup{}
-	resChan := make(chan Results, len(b.Commands))
 
 	for _, cmd := range b.Commands {
 		cmd.InheritEnv(b.Env)
@@ -52,34 +65,65 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 			"env", b.Env)
 	}
 
-	for _, cmd := range b.Commands {
+	var sem chan struct{}
+	if b.MaxParallel > 0 {
+		sem = make(chan struct{}, b.MaxParallel)
+	}
+
+	// Results are stored by index so they keep the order of the definition.
+	childResults := make([]Results, len(b.Commands))
+	wg := &sync.WaitGroup{}
+
+	for i, cmd := range b.Commands {
 		wg.Add(1)
 
-		go func(c Runnable) {
+		go func(i int, c Runnable) {
 			defer wg.Done()
 
-			resChan <- c.Run(ctx)
-		}(cmd)
+			if sem != nil {
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+				}
+			}
+
+			if ctx.Err() != nil {
+				r := stoppedResult(ctx, c)
+				ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{r},
+					"", "Command stopped before it started")
+
+				childResults[i] = Results{r}
+
+				return
+			}
+
+			r := c.Run(ctx)
+			childResults[i] = r
+
+			if failFast && r.HasError() {
+				logger.Debug("child failed, cancelling remaining children (fail_fast)", "child", c.GetLabel())
+				cancel(ErrFailFast)
+			}
+		}(i, cmd)
 	}
 
 	wg.Wait()
-	close(resChan)
 
-	for r := range resChan {
-		children = slices.Concat(children, r)
-	}
+	children := slices.Concat(childResults...)
+
+	status, err := batchOutcome(ctx, children, ownTimeout)
 
 	res := Results{&Result{
 		Label:    b.Label,
 		Children: children,
-		Status:   ResultStatusSuccess,
+		Status:   status,
+		Error:    err,
 		Cwd:      b.GetCwd(),
 		Type:     b.GetType(),
 	}}
-	if children.HasError() {
+	if status != ResultStatusSuccess {
 		res[0].ExitCode = -1
-		res[0].Error = ErrResultChildrenHasError
-		res[0].Status = ResultStatusError
 	}
 
 	// Report completion based on results if we have a reporter

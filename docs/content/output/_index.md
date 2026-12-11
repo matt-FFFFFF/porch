@@ -156,6 +156,8 @@ Porch uses colors to indicate command status:
 
 - **Green (✓)**: Successful commands
 - **Red (✗)**: Failed commands
+- **Red (⏱)**: Commands stopped because they exceeded their `timeout`
+- **Yellow (⊘)**: Commands cancelled by `fail_fast`
 - **Yellow (⚠)**: Commands with warnings or non-zero success codes
 - **Gray**: Skipped commands
 - **Blue**: Running commands (in TUI)

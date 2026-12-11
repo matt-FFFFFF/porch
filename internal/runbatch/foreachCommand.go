@@ -117,6 +117,11 @@ type ForEachCommand struct {
 	// ItemsSkipOnErrors is a list of errors that will not cause the foreach items provider to fail.
 	// Must be a list of errors that can be used with errors.Is.
 	ItemsSkipOnErrors []error
+	// MaxParallel limits how many items run at once in parallel mode. Zero means no limit.
+	MaxParallel int
+	// FailFast cancels the remaining items when one fails, in parallel mode.
+	// Nil means use the run-wide default.
+	FailFast *bool
 }
 
 // ParseForEachMode converts a string to a ForEachMode.
@@ -262,6 +267,7 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		f.Label, f.cwd, f.RunsOnCondition, f.RunsOnExitCodes, maps.Clone(f.Env),
 	)
 	base.SetParent(f.GetParent())
+	base.Timeout = f.Timeout
 
 	switch f.Mode {
 	case ForEachParallel:
@@ -269,6 +275,8 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		run = &ParallelBatch{
 			BaseCommand: base,
 			Commands:    foreachCommands,
+			MaxParallel: f.MaxParallel,
+			FailFast:    f.FailFast,
 		}
 	case ForEachSerial:
 		base.Label = f.Label + " (serial)"

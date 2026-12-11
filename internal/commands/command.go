@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
@@ -31,6 +32,10 @@ var (
 	ErrPath = errors.New(
 		"error resolving path",
 	)
+	// ErrInvalidTimeout is returned when a timeout is not a valid positive Go duration.
+	ErrInvalidTimeout = errors.New("invalid timeout, must be a positive Go duration such as '30s' or '45m'")
+	// ErrInvalidMaxParallel is returned when max_parallel is negative.
+	ErrInvalidMaxParallel = errors.New("max_parallel must be zero (no limit) or a positive number")
 	// ErrFailedToCreateRunnable is returned when a runnable command cannot be created.
 	ErrFailedToCreateRunnable = errors.New(
 		"failed to create runnable command, please check the command definition and ensure all required fields are set",
@@ -85,7 +90,37 @@ func (d *BaseDefinition) ToBaseCommand(
 		maps.Clone(d.Env))
 	base.SetParent(parent)
 
+	timeout, err := ParseTimeout(d.Timeout)
+	if err != nil {
+		return nil, errors.Join(ErrYamlUnmarshal, err)
+	}
+
+	base.Timeout = timeout
+
 	return base, nil
+}
+
+// ParseTimeout parses a timeout field. An empty string means no timeout.
+func ParseTimeout(s string) (time.Duration, error) {
+	if s == "" {
+		return 0, nil
+	}
+
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%w: %q", ErrInvalidTimeout, s)
+	}
+
+	return d, nil
+}
+
+// ValidateMaxParallel checks the max_parallel field.
+func ValidateMaxParallel(n int) error {
+	if n < 0 {
+		return fmt.Errorf("%w: %d", ErrInvalidMaxParallel, n)
+	}
+
+	return nil
 }
 
 // HclCommandToBaseCommand converts an HCL command block to a runbatch.BaseCommand.
@@ -116,6 +151,13 @@ func HclCommandToBaseCommand(
 	)
 
 	base.SetParent(parent)
+
+	timeout, err := ParseTimeout(hclCommand.Timeout)
+	if err != nil {
+		return nil, errors.Join(ErrHclConfig, err)
+	}
+
+	base.Timeout = timeout
 
 	return base, nil
 }

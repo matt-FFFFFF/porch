@@ -20,6 +20,9 @@ The `parallel` command executes a list of commands concurrently, allowing indepe
 - **`runs_on_exit_codes`**: Specific exit codes that trigger execution
 - **`commands`**: List of commands to execute (either this or `command_group`)
 - **`command_group`**: Reference to a named command group (either this or `commands`)
+- **`max_parallel`**: Maximum number of child commands to run at once (`0`, the default, means no limit)
+- **`fail_fast`**: When a child fails, cancel the children still running or waiting (defaults to the `--fail-fast` flag)
+- **`timeout`**: Maximum time for the whole batch, as a Go duration (e.g. `10m`)
 
 ## Basic Example
 
@@ -46,11 +49,11 @@ commands:
 
 In parallel execution:
 
-1. All commands start simultaneously
+1. All commands start simultaneously, up to `max_parallel` at a time if it is set
 2. Commands run independently of each other
 3. The batch waits for all commands to complete
 4. If any command fails, the batch is marked as failed
-5. All commands run to completion regardless of individual failures
+5. All commands run to completion regardless of individual failures, unless `fail_fast` is set
 
 ```yaml
 - type: "parallel"
@@ -71,6 +74,37 @@ In parallel execution:
       command_line: "test-suite-3.sh"
       # Starts immediately (concurrent with Suite 1 & 2)
 ```
+
+## Limiting Concurrency
+
+Use `max_parallel` to stop a wide batch from overloading a small machine. Extra commands wait until a running one finishes:
+
+```yaml
+- type: "parallel"
+  name: "Integration Suites"
+  max_parallel: 2
+  commands:
+    - { type: "shell", name: "Suite A", command_line: "make itest-a" }
+    - { type: "shell", name: "Suite B", command_line: "make itest-b" }
+    - { type: "shell", name: "Suite C", command_line: "make itest-c" } # starts when A or B finishes
+```
+
+To limit the number of processes across the whole run, including nested batches, use `porch run --max-processes N`.
+
+## Failing Fast
+
+With `fail_fast: true`, the first failing child cancels its siblings. Running siblings are sent SIGTERM, then SIGKILL after the grace period (`--kill-grace-period`, default 10s), and are marked **cancelled** (⊘). Children still waiting for a `max_parallel` slot are marked cancelled without starting. Cancelled commands don't count as failures on their own; the batch fails because of the child that failed.
+
+```yaml
+- type: "parallel"
+  name: "Checks"
+  fail_fast: true
+  commands:
+    - { type: "shell", name: "Lint", command_line: "make lint" } # fails after 5s
+    - { type: "shell", name: "Long Tests", command_line: "make test" } # cancelled when Lint fails
+```
+
+`porch run --fail-fast` turns fail-fast on for every parallel batch that doesn't set `fail_fast` itself.
 
 ## Use Cases
 
@@ -224,7 +258,7 @@ Parallel execution provides performance benefits when:
 ## Best Practices
 
 1. **Use for independent tasks**: Ensure tasks don't depend on each other
-2. **Limit concurrency**: Don't run too many resource-intensive tasks simultaneously
+2. **Limit concurrency**: Use `max_parallel` or `--max-processes` for resource-intensive tasks
 3. **Handle all errors**: Use `runs_on_condition: "always"` for cleanup
 4. **Consider system resources**: Balance parallelism with available CPU/memory
 5. **Use descriptive names**: Clear names help identify which task failed
@@ -255,5 +289,18 @@ command {
     name         = "second-command"
     command_line = "echo 'Second command (parallel)'"
   }
+}
+```
+
+`max_parallel`, `fail_fast` and `timeout` are attributes of the `command` block:
+
+```hcl
+command {
+  type         = "parallel"
+  name         = "checks"
+  max_parallel = 2
+  fail_fast    = true
+  timeout      = "30m"
+  # ...
 }
 ```

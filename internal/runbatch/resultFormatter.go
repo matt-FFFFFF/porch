@@ -60,6 +60,12 @@ func writeResultWithIndent(w io.Writer, r *Result, indent string, options *Outpu
 	case ResultStatusSuccess:
 		statusStr = color.Colorize("✓", color.FgGreen)               // Green checkmark
 		labelPrefix = color.ControlString(color.Bold, color.FgGreen) // Bold green
+	case ResultStatusTimedOut:
+		statusStr = color.Colorize("⏱", color.FgRed)               // Red stopwatch
+		labelPrefix = color.ControlString(color.Bold, color.FgRed) // Bold red
+	case ResultStatusCancelled:
+		statusStr = color.Colorize("⊘", color.FgYellow)               // Yellow circled slash
+		labelPrefix = color.ControlString(color.Bold, color.FgYellow) // Bold yellow
 	default:
 		statusStr = color.Colorize("?", color.FgWhite) // White question mark for unknown status
 	}
@@ -123,10 +129,10 @@ func writeResultWithIndent(w io.Writer, r *Result, indent string, options *Outpu
 		var errColor color.Code
 
 		switch r.Status {
-		case ResultStatusSkipped:
-			errColor = color.FgYellow // Yellow for skipped
-		case ResultStatusError:
-			errColor = color.FgRed // Red for error
+		case ResultStatusSkipped, ResultStatusCancelled:
+			errColor = color.FgYellow // Yellow for skipped or cancelled
+		case ResultStatusError, ResultStatusTimedOut:
+			errColor = color.FgRed // Red for error or timeout
 		default:
 			errColor = color.FgWhite // Default to white for unknown status
 		}

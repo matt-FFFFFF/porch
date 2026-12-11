@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/progress"
 )
@@ -33,6 +34,8 @@ type BaseCommand struct {
 	RunsOnExitCodes []int
 	// Environment variables to be passed to the command
 	Env map[string]string
+	// Timeout for the command or batch. Zero means no timeout.
+	Timeout time.Duration
 	// The parent command or batch, if any
 	parent Runnable
 	// The working directory for the command,
@@ -164,7 +167,7 @@ func (c *BaseCommand) ShouldRun(prev CommandStatus) ShouldRunAction {
 
 		return ShouldRunActionRun
 	case RunOnError:
-		if prev.State != ResultStatusError {
+		if !prev.State.IsFailure() && prev.State != ResultStatusCancelled {
 			return ShouldRunActionError
 		}
 

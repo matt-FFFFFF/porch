@@ -40,6 +40,10 @@ const (
 	varFlag                     = "var"
 	varFileFlag                 = "var-file"
 	hclConfigFileSuffix         = ".porch.hcl"
+	commandTimeoutFlag          = "command-timeout"
+	killGracePeriodFlag         = "kill-grace-period"
+	failFastFlag                = "fail-fast"
+	maxProcessesFlag            = "max-processes"
 )
 
 var (
@@ -120,9 +124,38 @@ To save the results to a file, specify the output file name as an argument.
 			&cli.IntFlag{
 				Name:    parallelismFlag,
 				Aliases: []string{"p"},
-				Usage: "Set the maximum number of concurrent commands to run. " +
-					"Defaults to the number of CPU cores available.",
+				Usage: "Set the number of OS threads porch's Go runtime uses (GOMAXPROCS). " +
+					"Defaults to the number of CPU cores available. " +
+					"This does not limit how many commands run at once; use --max-processes for that.",
 				Value: 0,
+			},
+			&cli.DurationFlag{
+				Name: commandTimeoutFlag,
+				Usage: "Default timeout for each command that does not set its own 'timeout', as a Go duration " +
+					"(e.g. 30m). When it expires the command is sent SIGTERM, then SIGKILL after the grace period. " +
+					"Defaults to no timeout.",
+				OnlyOnce: true,
+			},
+			&cli.DurationFlag{
+				Name: killGracePeriodFlag,
+				Usage: "Time to wait after sending SIGTERM to a command that is being stopped " +
+					"(timeout or fail-fast) before sending SIGKILL.",
+				Value:    runbatch.DefaultKillGracePeriod,
+				OnlyOnce: true,
+			},
+			&cli.BoolFlag{
+				Name: failFastFlag,
+				Usage: "When a command in a parallel batch fails, cancel the other commands in that batch. " +
+					"A batch's own 'fail_fast' setting takes precedence.",
+				Value:       false,
+				DefaultText: "false",
+				OnlyOnce:    true,
+			},
+			&cli.IntFlag{
+				Name:     maxProcessesFlag,
+				Usage:    "Maximum number of command processes to run at once across the whole run. 0 means no limit.",
+				Value:    0,
+				OnlyOnce: true,
 			},
 			&cli.BoolFlag{
 				Name:        tuiFlag,
@@ -169,6 +202,12 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 
 	if cmd.Int(parallelismFlag) > 0 {
 		runtime.GOMAXPROCS(cmd.Int(parallelismFlag))
+	}
+
+	runOpts, err := runOptionsFromFlags(cmd)
+	if err != nil {
+		logger.Error(err.Error())
+		return cli.Exit(cliExitStr, 1)
 	}
 
 	url := cmd.StringSlice(fileFlag)
@@ -244,6 +283,8 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 			Commands:    runnables,
 		}
 	}
+
+	ctx = runbatch.WithRunOptions(ctx, runOpts)
 
 	// Execute with TUI or regular mode based on flag
 	var res runbatch.Results
@@ -400,6 +441,30 @@ func resolveHCLDir(ctx context.Context, u string) (string, func(), error) {
 	}
 
 	return dir, cleanup, nil
+}
+
+// ErrInvalidRunFlag is returned when a run option flag has an invalid value.
+var ErrInvalidRunFlag = errors.New("invalid flag value")
+
+// runOptionsFromFlags builds the run-wide options from the command line flags.
+func runOptionsFromFlags(cmd *cli.Command) (runbatch.RunOptions, error) {
+	o := runbatch.RunOptions{
+		CommandTimeout:  cmd.Duration(commandTimeoutFlag),
+		KillGracePeriod: cmd.Duration(killGracePeriodFlag),
+		FailFast:        cmd.Bool(failFastFlag),
+		MaxProcesses:    cmd.Int(maxProcessesFlag),
+	}
+
+	switch {
+	case o.CommandTimeout < 0:
+		return o, fmt.Errorf("%w: --%s must not be negative", ErrInvalidRunFlag, commandTimeoutFlag)
+	case o.KillGracePeriod < 0:
+		return o, fmt.Errorf("%w: --%s must not be negative", ErrInvalidRunFlag, killGracePeriodFlag)
+	case o.MaxProcesses < 0:
+		return o, fmt.Errorf("%w: --%s must not be negative", ErrInvalidRunFlag, maxProcessesFlag)
+	}
+
+	return o, nil
 }
 
 // hclVarsFromFlags converts the --var and --var-file flags into golden variable assignments.

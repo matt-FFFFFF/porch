@@ -47,5 +47,6 @@ All commands share these common attributes:
 - **`env`** (optional): Environment variables as key-value pairs
 - **`runs_on_condition`** (optional): When to run (`success`, `error`, `always`, `exit-codes`)
 - **`runs_on_exit_codes`** (optional): Specific exit codes that trigger execution
+- **`timeout`** (optional): Maximum time the command or batch may run, as a Go duration (e.g. `30s`, `45m`). See [Timeouts and Cancellation](../advanced/stopping-commands/)
 
 See individual command pages for type-specific attributes and detailed examples.

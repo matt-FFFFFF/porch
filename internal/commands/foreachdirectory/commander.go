@@ -73,6 +73,9 @@ func (c *Commander) CreateFromYaml(
 		return nil, fmt.Errorf("failed to create foreach command: %w", err)
 	}
 
+	forEachCommand.MaxParallel = def.MaxParallel
+	forEachCommand.FailFast = def.FailFast
+
 	// Determine which commands to use
 	var commandsToProcess []any
 
@@ -134,6 +137,13 @@ func (c *Commander) CreateFromHcl(
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
+
+	if err := commands.ValidateMaxParallel(hclCommand.MaxParallel); err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+	}
+
+	forEachCommand.MaxParallel = hclCommand.MaxParallel
+	forEachCommand.FailFast = hclCommand.FailFast
 
 	for _, cmd := range hclCommand.Commands {
 		if !cmd.IsEnabled() {

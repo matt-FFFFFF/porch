@@ -375,6 +375,9 @@ func (m *Model) renderCommandNode(b *strings.Builder, node *CommandNode, prefix 
 	case StatusSkipped:
 		statusIcon = "⏩"
 		styledName = m.styles.Skipped.Render(name)
+	case StatusCancelled:
+		statusIcon = "⊘"
+		styledName = m.styles.Skipped.Render(name)
 	default:
 		statusIcon = "❓"
 		styledName = m.styles.Pending.Render(name)
@@ -425,7 +428,7 @@ func (m *Model) renderCommandNode(b *strings.Builder, node *CommandNode, prefix 
 		rightColumn = m.styles.Error.Render(
 			formatColumn(errorMsg, rightWidth),
 		)
-	case StatusSkipped:
+	case StatusSkipped, StatusCancelled:
 		rightColumn = m.styles.Skipped.Render(
 			formatColumn(errorMsg, rightWidth),
 		)

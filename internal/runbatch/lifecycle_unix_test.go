@@ -1,0 +1,165 @@
+// Copyright (c) matt-FFFFFF 2025. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+//go:build !windows
+
+package runbatch
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func testCtx(t *testing.T, o RunOptions) context.Context {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	return WithRunOptions(ctxlog.New(ctx, ctxlog.DefaultLogger), o)
+}
+
+const testShell = "/bin/sh"
+
+func shCmd(label, script string) *OSCommand {
+	return &OSCommand{
+		BaseCommand: NewBaseCommand(label, "", RunOnSuccess, nil, nil),
+		Path:        testShell,
+		Args:        []string{"-c", script},
+		sigCh:       make(chan os.Signal, 1),
+	}
+}
+
+func TestOSCommand_Timeout(t *testing.T) {
+	cmd := shCmd("sleeper", "sleep 5")
+	cmd.Timeout = 200 * time.Millisecond
+
+	start := time.Now()
+	res := cmd.Run(testCtx(t, RunOptions{}))[0]
+
+	assert.Less(t, time.Since(start), 3*time.Second)
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+	assert.Equal(t, -1, res.ExitCode)
+	require.ErrorIs(t, res.Error, ErrTimeoutExceeded)
+	assert.Contains(t, res.Error.Error(), "timed out after 200ms")
+	assert.True(t, Results{res}.HasError(), "a timeout counts as a failure")
+}
+
+func TestOSCommand_DefaultCommandTimeout(t *testing.T) {
+	cmd := shCmd("sleeper", "sleep 5")
+
+	res := cmd.Run(testCtx(t, RunOptions{CommandTimeout: 200 * time.Millisecond}))[0]
+
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+}
+
+func TestOSCommand_TimeoutSendsSIGTERMFirst(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "term")
+	// The trap writes the marker and exits, proving the command got SIGTERM rather than SIGKILL.
+	cmd := shCmd("trapper", "trap 'echo got >"+marker+"; exit 0' TERM; while true; do sleep 0.05; done")
+	cmd.Timeout = 300 * time.Millisecond
+
+	res := cmd.Run(testCtx(t, RunOptions{KillGracePeriod: 5 * time.Second}))[0]
+
+	assert.Equal(t, ResultStatusTimedOut, res.Status, "still a timeout even though the command exited 0")
+	assert.FileExists(t, marker)
+}
+
+func TestOSCommand_TimeoutKillsAfterGracePeriod(t *testing.T) {
+	cmd := shCmd("stubborn", "trap '' TERM; while true; do sleep 0.05; done")
+	cmd.Timeout = 200 * time.Millisecond
+
+	start := time.Now()
+	res := cmd.Run(testCtx(t, RunOptions{KillGracePeriod: 300 * time.Millisecond}))[0]
+
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+}
+
+func TestOSCommand_TimeoutStopsProcessGroup(t *testing.T) {
+	// The background sleep inherits the stdout pipe. If only the shell were stopped,
+	// porch would wait for the sleep to close the pipe.
+	cmd := shCmd("group", "sleep 30 & wait")
+	cmd.Timeout = 200 * time.Millisecond
+
+	start := time.Now()
+	res := cmd.Run(testCtx(t, RunOptions{KillGracePeriod: time.Second}))[0]
+
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+}
+
+func TestOSCommand_InterruptStopsLeftoverGroupMembers(t *testing.T) {
+	// A non-interactive shell runs background jobs with SIGINT ignored, so after an interrupt
+	// the shell exits but the sleep would keep the output pipe open without the group kill.
+	cmd := shCmd("interrupted", "sleep 30 & wait")
+
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+
+		cmd.sigCh <- os.Interrupt
+	}()
+
+	start := time.Now()
+	res := cmd.Run(testCtx(t, RunOptions{}))[0]
+
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.Equal(t, ResultStatusError, res.Status)
+	require.ErrorIs(t, res.Error, ErrSignalReceived)
+}
+
+func TestOSCommand_MaxProcesses(t *testing.T) {
+	dir := t.TempDir()
+	// Each command fails if another one is running at the same time.
+	script := "if ! mkdir " + filepath.Join(dir, "lock") + " 2>/dev/null; then exit 3; fi; " +
+		"sleep 0.2; rmdir " + filepath.Join(dir, "lock")
+
+	batch := &ParallelBatch{
+		BaseCommand: NewBaseCommand("batch", "", RunOnAlways, nil, nil),
+	}
+
+	for _, l := range []string{"a", "b", "c"} {
+		c := shCmd(l, script)
+		c.SetParent(batch)
+		batch.Commands = append(batch.Commands, c)
+	}
+
+	res := batch.Run(testCtx(t, RunOptions{MaxProcesses: 1}))[0]
+
+	require.Equal(t, ResultStatusSuccess, res.Status)
+
+	for _, c := range res.Children {
+		assert.Equal(t, 0, c.ExitCode, c.Label)
+	}
+}
+
+func TestParallelBatch_FailFastStopsOSCommands(t *testing.T) {
+	failFast := true
+	batch := &ParallelBatch{
+		BaseCommand: NewBaseCommand("batch", "", RunOnAlways, nil, nil),
+		FailFast:    &failFast,
+		Commands: []Runnable{
+			shCmd("fail", "sleep 0.1; exit 1"),
+			shCmd("slow1", "sleep 30"),
+			shCmd("slow2", "sleep 30"),
+		},
+	}
+
+	start := time.Now()
+	res := batch.Run(testCtx(t, RunOptions{KillGracePeriod: time.Second}))[0]
+
+	assert.Less(t, time.Since(start), 10*time.Second)
+	assert.Equal(t, ResultStatusError, res.Status)
+	require.Len(t, res.Children, 3)
+	assert.Equal(t, ResultStatusError, res.Children[0].Status)
+	assert.Equal(t, ResultStatusCancelled, res.Children[1].Status)
+	assert.Equal(t, ResultStatusCancelled, res.Children[2].Status)
+	require.ErrorIs(t, res.Children[1].Error, ErrFailFast)
+}

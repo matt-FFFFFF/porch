@@ -59,6 +59,12 @@ func ReportExecutionComplete(
 	logger := ctxlog.Logger(ctx)
 	commandPath := []string{label}
 
+	if len(results) > 0 && results[0].Status == ResultStatusCancelled {
+		ReportCancelled(reporter, label, results[0].Error)
+
+		return
+	}
+
 	if results.HasError() {
 		exitCode := -1
 		err := ErrResultChildrenHasError
@@ -109,6 +115,31 @@ func ReportExecutionComplete(
 		Timestamp:   time.Now(),
 		Data: progress.EventData{
 			ExitCode: exitCode,
+		},
+	})
+}
+
+// ReportCancelled reports that a command or batch was cancelled.
+// If reporter is nil, this is a no-op.
+func ReportCancelled(reporter progress.Reporter, label string, err error) {
+	if reporter == nil {
+		return
+	}
+
+	msg := "Cancelled"
+	if err != nil {
+		msg = err.Error()
+	}
+
+	reporter.Report(progress.Event{
+		CommandPath: []string{label},
+		Type:        progress.EventCancelled,
+		Message:     msg,
+		Timestamp:   time.Now(),
+		Data: progress.EventData{
+			ExitCode:   -1,
+			Error:      err,
+			OutputLine: msg,
 		},
 	})
 }

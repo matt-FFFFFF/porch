@@ -215,6 +215,7 @@ commands:
         command_line: "npm run test:e2e"
     # All three run concurrently
     # If any fail, the batch reports an error
+    # Add fail_fast: true to cancel the others as soon as one fails
 
   - type: "shell"
     name: "Generate Report"
@@ -222,6 +223,25 @@ commands:
     runs_on_condition: "always"
     # Runs regardless of test results
 ```
+
+## Timeouts
+
+Any command or batch can set `timeout`, as a Go duration. When it expires, porch stops the command (SIGTERM, then SIGKILL after the grace period), marks it **timed out** (⏱) and treats it as a failure, so `runs_on_condition: "error"` handlers still run:
+
+```yaml
+- type: "shell"
+  name: "Integration Tests"
+  command_line: "make itest"
+  timeout: "45m"
+
+- type: "shell"
+  name: "Collect Logs"
+  command_line: "collect-logs.sh"
+  runs_on_condition: "error"
+  # Runs if the tests fail or time out
+```
+
+See [Timeouts and Cancellation](../../advanced/stopping-commands/) for the details.
 
 ## Tolerating Errors
 
@@ -322,5 +342,6 @@ commands:
 3. **Success codes** let you define what "success" means for each command
 4. **Run conditions** (`success`, `error`, `always`, `exit-codes`) control when commands execute
 5. **Serial batches** stop on error unless explicitly handled
-6. **Parallel batches** run all commands and collect errors
-7. Combine these features to create robust, flexible workflows
+6. **Parallel batches** run all commands and collect errors, unless `fail_fast` is set
+7. **Timeouts** stop a hung command and count as a failure
+8. Combine these features to create robust, flexible workflows

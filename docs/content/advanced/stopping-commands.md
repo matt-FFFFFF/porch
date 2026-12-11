@@ -21,7 +21,7 @@ When a command exits normally, porch leaves running any processes it started in 
 
 ### Ctrl-C
 
-The first Ctrl-C (SIGINT, SIGTERM or SIGQUIT) is passed to the running commands so they can stop gracefully. Commands still waiting for a `max_parallel` or `--max-processes` slot are cancelled and don't start. A second identical signal stops everything at once.
+The first Ctrl-C (SIGINT, SIGTERM or SIGQUIT) is passed to the running commands so they can stop gracefully. No new command starts after it: commands still waiting for a `max_parallel` or `--max-processes` slot, or later in a batch, are cancelled. A second identical signal stops everything at once.
 
 ### Standard Input
 

@@ -75,6 +75,12 @@ func (o *RunOptions) killGracePeriod() time.Duration {
 // The returned release function must be called once the process has exited.
 func (o *RunOptions) acquireProcess(ctx context.Context) (func(), error) {
 	if o.procSem == nil {
+		// Don't start a command after a stop: one started after an interrupt would never be
+		// sent the signal and could run forever.
+		if err := notStartedReason(ctx); err != nil {
+			return nil, err
+		}
+
 		return func() {}, nil
 	}
 

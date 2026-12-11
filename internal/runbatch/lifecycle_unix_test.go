@@ -15,6 +15,7 @@ import (
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/progress"
+	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -249,6 +250,56 @@ func TestSignalGroup_FallsBackToProcessWhenGroupIsGone(t *testing.T) {
 	}
 
 	require.ErrorIs(t, killGroup(cmd.Process), os.ErrProcessDone)
+}
+
+func TestOSCommand_TimeoutWhenCommandLeavesItsGroup(t *testing.T) {
+	const perl = "/usr/bin/perl"
+	if _, err := os.Stat(perl); err != nil {
+		t.Skip("perl not available")
+	}
+
+	// The command leaves a child (sleep, ignoring SIGTERM so the group still exists at SIGKILL)
+	// in its original group and moves itself into a new group, so signalling the original group
+	// succeeds but doesn't reach the command.
+	script := `use POSIX;
+my $a = fork(); if ($a == 0) { $SIG{TERM} = "IGNORE"; exec "sleep", "30" }
+my $b = fork();
+if ($b == 0) { setpgid(0, 0); open STDOUT, ">", "/dev/null"; open STDERR, ">", "/dev/null"; sleep 3; exit 0 }
+setpgid($b, $b);
+setpgid(0, $b) or die "setpgid: $!";
+sleep 1 for 1 .. 20;`
+
+	cmd := &OSCommand{
+		BaseCommand: NewBaseCommand("group hopper", t.TempDir(), RunOnSuccess, nil, nil),
+		Path:        perl,
+		Args:        []string{"-e", script},
+	}
+	cmd.Timeout = 300 * time.Millisecond
+
+	start := time.Now()
+	res := cmd.Run(testCtx(t, RunOptions{KillGracePeriod: 300 * time.Millisecond}))[0]
+
+	assert.Equal(t, ResultStatusTimedOut, res.Status)
+	assert.Less(t, time.Since(start), 10*time.Second, "the command itself must be stopped")
+}
+
+func TestRunOptions_NoStartAfterInterrupt(t *testing.T) {
+	// No process limit is set, so this goes through the path without a semaphore.
+	ctx, interrupt := interruptibleCtx(t)
+	ctx = WithRunOptions(ctxlog.New(ctx, ctxlog.DefaultLogger), RunOptions{})
+
+	interrupt()
+	require.Eventually(t, func() bool { return signalbroker.IsInterrupted(ctx) }, 5*time.Second, 10*time.Millisecond)
+
+	// Started after the interrupt, it would never be sent the signal and would run for 30s.
+	cmd := shCmd("late", "sleep 30")
+
+	start := time.Now()
+	res := cmd.Run(ctx)[0]
+
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.NotEqual(t, ResultStatusSuccess, res.Status)
+	require.Error(t, res.Error)
 }
 
 func TestOSCommand_MaxProcesses(t *testing.T) {

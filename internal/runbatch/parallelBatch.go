@@ -33,6 +33,8 @@ type ParallelBatch struct {
 
 // Run implements the Runnable interface for ParallelBatch.
 func (b *ParallelBatch) Run(ctx context.Context) Results {
+	ctx = ensureRunOptions(ctx)
+
 	label := FullLabel(b)
 	logger := ctxlog.Logger(ctx).
 		With("label", label).
@@ -63,7 +65,7 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 
 		logger.Debug("setting environment for child commands",
 			"commandLabel", cmd.GetLabel(),
-			"env", b.Env)
+			"env", runOptionsFrom(ctx).maskEnv(b.Env))
 	}
 
 	var sem chan struct{}

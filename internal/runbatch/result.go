@@ -35,17 +35,19 @@ type Results []*Result
 // gobResult is a helper struct for gob encoding/decoding that handles the error interface
 // and unexported fields.
 type gobResult struct {
-	ExitCode int          `json:"exit_code"`       // Exit code of the command or batch
-	ErrorMsg string       `json:"error,omitempty"` // Store error message as string instead of reflect.Value
-	HasError bool         `json:"has_error"`       // Track whether there was an error
-	Status   ResultStatus `json:"status"`          // Track whether the command was skipped
-	StdOut   []byte       `json:"stdout"`
-	StdErr   []byte       `json:"stderr"`
-	Label    string       `json:"label"`
-	Children Results      `json:"children,omitempty"` // Nested results for tree output
-	NewCwd   string       `json:"new_cwd,omitempty"`  // Exported version of newCwd
-	Cwd      string       `json:"cwd,omitempty"`      // Exported version of Cwd
-	Type     string       `json:"type,omitempty"`     // Exported version of Type
+	ExitCode  int          `json:"exit_code"`       // Exit code of the command or batch
+	ErrorMsg  string       `json:"error,omitempty"` // Store error message as string instead of reflect.Value
+	HasError  bool         `json:"has_error"`       // Track whether there was an error
+	Status    ResultStatus `json:"status"`          // Track whether the command was skipped
+	StdOut    []byte       `json:"stdout"`
+	StdErr    []byte       `json:"stderr"`
+	Label     string       `json:"label"`
+	Children  Results      `json:"children,omitempty"` // Nested results for tree output
+	NewCwd    string       `json:"new_cwd,omitempty"`  // Exported version of newCwd
+	Cwd       string       `json:"cwd,omitempty"`      // Exported version of Cwd
+	Type      string       `json:"type,omitempty"`     // Exported version of Type
+	LogFile   string       `json:"log_file,omitempty"`
+	Truncated bool         `json:"truncated,omitempty"`
 }
 
 // Result represents the outcome of running a command or batch.
@@ -71,6 +73,10 @@ type Result struct {
 	Cwd string
 	// The type of the runnable that produced this result
 	Type string
+	// LogFile is the file the command's full output was written to, if any.
+	LogFile string
+	// Truncated is true when StdOut or StdErr holds only part of the output.
+	Truncated bool
 }
 
 // ResultStatus summarizes the status of a command or batch result.
@@ -124,15 +130,17 @@ func (rs ResultStatus) IsFailure() bool {
 // GobEncode implements the gob.GobEncoder interface for Result.
 func (r *Result) GobEncode() ([]byte, error) {
 	gr := gobResult{
-		ExitCode: r.ExitCode,
-		StdOut:   r.StdOut,
-		StdErr:   r.StdErr,
-		Status:   r.Status,
-		Label:    r.Label,
-		Children: r.Children,
-		NewCwd:   r.newCwd,
-		Cwd:      r.Cwd,
-		Type:     r.Type,
+		ExitCode:  r.ExitCode,
+		StdOut:    r.StdOut,
+		StdErr:    r.StdErr,
+		Status:    r.Status,
+		Label:     r.Label,
+		Children:  r.Children,
+		NewCwd:    r.newCwd,
+		Cwd:       r.Cwd,
+		Type:      r.Type,
+		LogFile:   r.LogFile,
+		Truncated: r.Truncated,
 	}
 
 	// Convert error to string
@@ -171,6 +179,8 @@ func (r *Result) GobDecode(data []byte) error {
 	r.Status = gr.Status
 	r.Cwd = gr.Cwd
 	r.Type = gr.Type
+	r.LogFile = gr.LogFile
+	r.Truncated = gr.Truncated
 
 	// Convert error message back to error
 	if gr.HasError {

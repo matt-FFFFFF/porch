@@ -202,23 +202,26 @@ func TestOSCommand_TimeoutWithEscapedDescendant(t *testing.T) {
 	assert.Equal(t, ResultStatusTimedOut, res.Status)
 }
 
-func TestOSCommand_StderrOverflowFailsCommand(t *testing.T) {
-	// 9 MiB of stderr, more than the 8 MiB kept; the command itself exits 0.
-	cmd := shCmd("very noisy", "head -c 9437184 /dev/zero >&2")
+func TestOSCommand_LargeOutputTruncatedNotFailed(t *testing.T) {
+	// 9 MiB of stdout and stderr, more than the 8 MiB kept per stream; the command itself exits 0.
+	cmd := shCmd("very noisy", "head -c 9437184 /dev/zero; head -c 9437184 /dev/zero >&2")
 	cmd.Timeout = 30 * time.Second
 
 	res := cmd.Run(testCtx(t, RunOptions{}))[0]
 
-	assert.Equal(t, ResultStatusError, res.Status)
-	require.ErrorIs(t, res.Error, ErrBufferOverflow)
-	assert.Len(t, res.StdErr, maxBufferSize)
-	assert.True(t, Results{res}.HasError())
+	assert.Equal(t, ResultStatusSuccess, res.Status)
+	require.NoError(t, res.Error)
+	assert.True(t, res.Truncated)
+	assert.Contains(t, string(res.StdErr), "bytes truncated")
+	assert.LessOrEqual(t, len(res.StdOut), maxBufferSize+100)
+	assert.LessOrEqual(t, len(res.StdErr), maxBufferSize+100)
+	assert.False(t, Results{res}.HasError())
 }
 
 type discardReporter struct{}
 
 func (discardReporter) Report(progress.Event) {}
-func (discardReporter) Close()               {}
+func (discardReporter) Close()                {}
 
 func TestOSCommand_ProgressDuringGracePeriod(t *testing.T) {
 	// Ignores SIGTERM and keeps printing new lines through the grace period, with a reporter attached.

@@ -12,6 +12,15 @@ import (
 
 // TestCloneRunnable_SetsParents checks that every cloned child points at its cloned batch,
 // so that working directory and label resolution walk the cloned tree.
+func TestCloneRunnable_CopiesOutputFile(t *testing.T) {
+	t.Parallel()
+
+	orig := &OSCommand{BaseCommand: NewBaseCommand("leaf", "", RunOnAlways, nil, nil), OutputFile: "out.log"}
+	clone, ok := cloneRunnable(orig).(*OSCommand)
+	require.True(t, ok)
+	assert.Equal(t, "out.log", clone.OutputFile)
+}
+
 func TestCloneRunnable_SetsParents(t *testing.T) {
 	t.Parallel()
 

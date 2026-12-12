@@ -32,6 +32,9 @@ type HCLBuildResult struct {
 	Runnable runbatch.Runnable
 	// VariableNames are the names of the variables declared by the configuration.
 	VariableNames []string
+	// MaskEnv names the environment variables whose values are masked in all output,
+	// from the mask attributes of all workflows.
+	MaskEnv []string
 }
 
 // BuildFromHCL creates a runnable from the `*.porch.hcl` files in cfgDir.
@@ -70,22 +73,22 @@ func BuildFromHCLWithOptions(
 		return HCLBuildResult{}, errors.Join(ErrInvalidHcl, err)
 	}
 
-	rb, err := buildFromPorchConfig(ctx, factory, cfg)
+	rb, maskEnv, err := buildFromPorchConfig(ctx, factory, cfg)
 	if err != nil {
 		return HCLBuildResult{}, err
 	}
 
-	return HCLBuildResult{Runnable: rb, VariableNames: cfg.VariableNames()}, nil
+	return HCLBuildResult{Runnable: rb, VariableNames: cfg.VariableNames(), MaskEnv: maskEnv}, nil
 }
 
 func buildFromPorchConfig(
 	ctx context.Context,
 	factory commands.CommanderFactory,
 	cfg *hcl.PorchConfig,
-) (runbatch.Runnable, error) {
+) (runbatch.Runnable, []string, error) {
 	plan, err := hcl.RunPorchPlan(cfg)
 	if err != nil {
-		return nil, errors.Join(ErrInvalidHcl, err)
+		return nil, nil, errors.Join(ErrInvalidHcl, err)
 	}
 
 	workflows := slices.Clone(plan.Workflows)
@@ -94,11 +97,21 @@ func buildFromPorchConfig(
 	})
 
 	if len(workflows) == 0 {
-		return nil, ErrNoCommands
+		return nil, nil, ErrNoCommands
 	}
 
+	var maskEnv []string
+	for _, wf := range workflows {
+		maskEnv = append(maskEnv, wf.Mask...)
+	}
+
+	slices.Sort(maskEnv)
+	maskEnv = slices.Compact(maskEnv)
+
 	if len(workflows) == 1 {
-		return buildHclWorkflow(ctx, factory, workflows[0], nil)
+		rb, err := buildHclWorkflow(ctx, factory, workflows[0], nil)
+
+		return rb, maskEnv, err
 	}
 
 	top := &runbatch.SerialBatch{
@@ -108,13 +121,13 @@ func buildFromPorchConfig(
 	for _, wf := range workflows {
 		rb, err := buildHclWorkflow(ctx, factory, wf, top)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 
 		top.Commands = append(top.Commands, rb)
 	}
 
-	return top, nil
+	return top, maskEnv, nil
 }
 
 func buildHclWorkflow(

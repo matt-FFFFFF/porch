@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,6 +45,9 @@ const (
 	killGracePeriodFlag         = "kill-grace-period"
 	failFastFlag                = "fail-fast"
 	maxProcessesFlag            = "max-processes"
+	logDirFlag                  = "log-dir"
+	logTailSizeFlag             = "log-tail-size"
+	maskEnvFlag                 = "mask-env"
 )
 
 var (
@@ -159,6 +163,25 @@ To save the results to a file, specify the output file name as an argument.
 				Value:    0,
 				OnlyOnce: true,
 			},
+			&cli.StringFlag{
+				Name: logDirFlag,
+				Usage: "Write each command's full stdout and stderr to <dir>/<label path>.log. " +
+					"The results then keep only the last --log-tail-size bytes of each stream.",
+				TakesFile: true,
+				OnlyOnce:  true,
+			},
+			&cli.IntFlag{
+				Name: logTailSizeFlag,
+				Usage: "Bytes of each output stream kept in the results when the full output is written to a log file " +
+					"(--log-dir or output_file).",
+				Value:    runbatch.DefaultLogTailSize,
+				OnlyOnce: true,
+			},
+			&cli.StringSliceFlag{
+				Name: maskEnvFlag,
+				Usage: "Names of environment variables whose values are replaced with *** in all output: results, " +
+					"the TUI and log files. Separate names with commas or specify multiple times.",
+			},
 			&cli.BoolFlag{
 				Name:        tuiFlag,
 				Aliases:     []string{"t", "interactive"},
@@ -233,6 +256,7 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 
 	runnables := make([]runbatch.Runnable, 0, len(url))
 	usedHCL := false
+	maskEnv := make(map[string]struct{})
 
 	// With several HCL configurations, each --var is shared by all of them, but a configuration
 	// usually declares only some of the variables. Ignore unknown variables per configuration and
@@ -254,7 +278,7 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 			return cli.Exit(cliExitStr, 1)
 		}
 
-		rb, cleanup, err := buildRunnable(ctx, configCtx, factory, u, hclVars, hclOpts, declaredVars)
+		rb, cleanup, err := buildRunnable(ctx, configCtx, factory, u, hclVars, hclOpts, declaredVars, maskEnv)
 		if cleanup != nil {
 			cleanups = append(cleanups, cleanup)
 		}
@@ -298,6 +322,13 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 			Commands:    runnables,
 		}
 	}
+
+	for name := range maskEnv {
+		runOpts.MaskEnv = append(runOpts.MaskEnv, name)
+	}
+
+	slices.Sort(runOpts.MaskEnv)
+	runOpts.MaskEnv = slices.Compact(runOpts.MaskEnv)
 
 	ctx = runbatch.WithRunOptions(ctx, runOpts)
 
@@ -369,7 +400,8 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 }
 
 // buildRunnable builds the runnable for a single config source, which may be YAML or HCL.
-// The names of the variables an HCL configuration declares are added to declaredVars.
+// The names of the variables an HCL configuration declares are added to declaredVars, and the
+// names of the environment variables a configuration masks are added to maskEnv.
 // The returned cleanup function, if not nil, must be called once the runnable is no longer needed.
 func buildRunnable(
 	ctx, configCtx context.Context,
@@ -378,6 +410,7 @@ func buildRunnable(
 	hclVars []golden.CliFlagAssignedVariables,
 	hclOpts config.HCLBuildOptions,
 	declaredVars map[string]struct{},
+	maskEnv map[string]struct{},
 ) (runbatch.Runnable, func(), error) {
 	if !isHCL(u) {
 		bytes, err := getURL(ctx, u)
@@ -385,12 +418,16 @@ func buildRunnable(
 			return nil, nil, err
 		}
 
-		rb, err := config.BuildFromYAML(configCtx, factory, bytes)
+		res, err := config.BuildFromYAMLWithResult(configCtx, factory, bytes)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w from file %s: %w", ErrBuildConfig, u, err)
 		}
 
-		return rb, nil, nil
+		for _, name := range res.MaskEnv {
+			maskEnv[name] = struct{}{}
+		}
+
+		return res.Runnable, nil, nil
 	}
 
 	dir, cleanup, err := resolveHCLDir(ctx, u)
@@ -405,6 +442,10 @@ func buildRunnable(
 
 	for _, name := range res.VariableNames {
 		declaredVars[name] = struct{}{}
+	}
+
+	for _, name := range res.MaskEnv {
+		maskEnv[name] = struct{}{}
 	}
 
 	return res.Runnable, cleanup, nil
@@ -503,6 +544,9 @@ func runOptionsFromFlags(cmd *cli.Command) (runbatch.RunOptions, error) {
 		KillGracePeriod: cmd.Duration(killGracePeriodFlag),
 		FailFast:        cmd.Bool(failFastFlag),
 		MaxProcesses:    cmd.Int(maxProcessesFlag),
+		LogDir:          cmd.String(logDirFlag),
+		LogTailSize:     cmd.Int(logTailSizeFlag),
+		MaskEnv:         splitNames(cmd.StringSlice(maskEnvFlag)),
 	}
 
 	switch {
@@ -512,9 +556,26 @@ func runOptionsFromFlags(cmd *cli.Command) (runbatch.RunOptions, error) {
 		return o, fmt.Errorf("%w: --%s must not be negative", ErrInvalidRunFlag, killGracePeriodFlag)
 	case o.MaxProcesses < 0:
 		return o, fmt.Errorf("%w: --%s must not be negative", ErrInvalidRunFlag, maxProcessesFlag)
+	case o.LogTailSize < 0:
+		return o, fmt.Errorf("%w: --%s must not be negative", ErrInvalidRunFlag, logTailSizeFlag)
 	}
 
 	return o, nil
+}
+
+// splitNames splits comma-separated names, trims them and drops empty ones.
+func splitNames(values []string) []string {
+	var names []string
+
+	for _, v := range values {
+		for name := range strings.SplitSeq(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				names = append(names, name)
+			}
+		}
+	}
+
+	return names
 }
 
 // hclVarsFromFlags converts the --var and --var-file flags into golden variable assignments.

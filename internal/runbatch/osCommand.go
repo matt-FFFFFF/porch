@@ -4,7 +4,6 @@
 package runbatch
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/matt-FFFFFF/porch/internal/color"
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/matt-FFFFFF/porch/internal/outputpipe"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 	"github.com/matt-FFFFFF/porch/internal/teereader"
@@ -26,7 +26,7 @@ import (
 const (
 	// OSCommandType is the type identifier for OSCommand runnables.
 	OSCommandType                          = "OSCommand"
-	maxBufferSize                          = 8 * 1024 * 1024 // 8MB
+	maxBufferSize                          = 8 * 1024 * 1024 // 8MB kept in memory per stream without a log file
 	maxLastLineLength                      = 120
 	defaultTickerSeconds                   = 10 // Default ticker interval for process status updates
 	defaultProgressiveLogChannelBufferSize = 10 // Size of the log channel buffer
@@ -36,8 +36,8 @@ const (
 var _ Runnable = (*OSCommand)(nil)
 
 var (
-	// ErrBufferOverflow is returned when the output exceeds the max size.
-	ErrBufferOverflow = fmt.Errorf("output exceeds max size of %d bytes", maxBufferSize)
+	// ErrLogWrite is returned when a command's output could not be written to its log file in full.
+	ErrLogWrite = errors.New("could not write output to log file")
 	// ErrCouldNotStartProcess is returned when the process could not be started.
 	ErrCouldNotStartProcess = errors.New("could not start process")
 	// ErrCouldNotKillProcess is returned when the process could not be killed.
@@ -61,6 +61,7 @@ type OSCommand struct {
 	Path             string                    // The command to run (e.g. executable full path).
 	SuccessExitCodes []int                     // Exit codes that indicate success, defaults to 0.
 	SkipExitCodes    []int                     // Exit codes that indicate skip remaining tasks, defaults to empty.
+	OutputFile       string                    // File to write the full output to, see logFilePath.
 	cleanup          func(ctx context.Context) // Cleanup function to run after the command finishes.
 	sigCh            chan os.Signal            // Channel to receive signals, allows mocking in test.
 }
@@ -76,16 +77,28 @@ func (c *OSCommand) SetCleanup(fn func(ctx context.Context)) {
 
 // Run implements the Runnable interface for OSCommand.
 func (c *OSCommand) Run(ctx context.Context) Results {
+	ctx = ensureRunOptions(ctx)
+
 	fullLabel := FullLabel(c)
 	logger := ctxlog.Logger(ctx)
 	logger = logger.With("runnableType", "OSCommand").
 		With("label", fullLabel)
 
-	logger.Debug("command info", "path", c.Path, "cwd", c.GetCwd(), "args", c.Args)
+	opts := runOptionsFrom(ctx)
+	masks := opts.Masks
+
+	// Register the command's values of the masked variables before anything can print or log them.
+	// porch's own values were registered when the run options were created.
+	envForLog := opts.maskEnv(c.Env)
+
+	maskedArgs := make([]string, len(c.Args))
+	for i, a := range c.Args {
+		maskedArgs[i] = masks.Mask(a)
+	}
+
+	logger.Debug("command info", "path", masks.Mask(c.Path), "cwd", masks.Mask(c.GetCwd()), "args", maskedArgs)
 
 	tickerInterval := defaultTickerSeconds * time.Second // Interval for the process watchdog ticker
-
-	opts := runOptionsFrom(ctx)
 
 	// Wait for a free process slot (--max-processes) before starting.
 	// Time spent waiting does not count towards the command's own timeout.
@@ -155,9 +168,51 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	env := os.Environ()
 
 	for k, v := range c.Env {
-		logger.Debug("adding environment variable", "key", k, "value", v)
+		logger.Debug("adding environment variable", "key", k, "value", envForLog[k])
 		env = append(env, fmt.Sprintf("%s=%s", k, v))
 	}
+
+	// The log file, if any, is created before the process starts, so a command whose output
+	// can't be kept doesn't run.
+	var (
+		logFile *os.File
+		logSink *outputpipe.SyncWriter
+		logPath string
+	)
+
+	if path := logFilePath(c, opts); path != "" {
+		f, err := createLogFile(path, masks.Mask)
+		if err != nil {
+			return c.failBeforeStart(ctx, res, err, logCh)
+		}
+
+		defer f.Close() //nolint:errcheck
+
+		logFile = f
+		logSink = outputpipe.NewSyncWriter(f)
+		logPath = path
+		res.LogFile = masks.Mask(path) // the path may contain a masked value
+	}
+
+	// With a log file holding the full output, the result keeps only the end of each stream.
+	// Without one, it keeps the start and the end, up to maxBufferSize in total.
+	head, tail := maxBufferSize/2, maxBufferSize/2 //nolint:mnd
+	if logFile != nil {
+		head, tail = 0, opts.logTailSize()
+	}
+
+	stdoutBuf := outputpipe.NewHeadTailBuffer(head, tail)
+	stderrBuf := outputpipe.NewHeadTailBuffer(head, tail)
+	lastLine := teereader.NewLastLineWriter()
+
+	var logW io.Writer
+	if logSink != nil {
+		logW = logSink
+	}
+
+	// Every sink gets masked output; see package outputpipe.
+	stdoutPipe := outputpipe.New(masks, stdoutBuf, lastLine, logW)
+	stderrPipe := outputpipe.New(masks, stderrBuf, logW)
 
 	rOut, wOut, err := os.Pipe()
 	if err != nil {
@@ -214,32 +269,30 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	logger.Debug("process started", "pid", ps.Pid)
 
-	// Create teereader for stdout to capture last line while preserving all output
-	stdoutTeeReader := teereader.NewLastLineTeeReader(rOut)
-
-	// Start a goroutine to continuously read stdout through the teereader
+	// Read stdout and stderr at the same time, so a command that writes a lot to one can't block
+	// on a full pipe. The pipelines never fail a write, so the pipes are always drained.
 	stdoutDone := make(chan struct{})
 
 	go func() {
 		defer close(stdoutDone)
-		// Read all data through the teereader to capture it
-		_, subErr := io.Copy(io.Discard, stdoutTeeReader)
-		if subErr != nil && subErr != io.EOF {
-			logger.Debug("error reading stdout through teereader", "error", subErr)
+
+		if _, subErr := io.Copy(stdoutPipe, rOut); subErr != nil {
+			logger.Debug("error reading stdout", "error", subErr)
 		}
+
+		_ = stdoutPipe.Close() // flush the bytes held back for masking
 	}()
 
-	// Read stderr at the same time, so a command that writes a lot to stderr can't block on a full pipe.
-	// At most maxBufferSize bytes are kept; the rest is drained and discarded.
-	stderrBuf := newCappedBuffer(maxBufferSize)
 	stderrDone := make(chan struct{})
 
 	go func() {
 		defer close(stderrDone)
 
-		if _, subErr := io.Copy(stderrBuf, rErr); subErr != nil {
+		if _, subErr := io.Copy(stderrPipe, rErr); subErr != nil {
 			logger.Debug("error reading stderr", "error", subErr)
 		}
+
+		_ = stderrPipe.Close()
 	}()
 
 	// Simple buffered channel to track kill reasons
@@ -283,7 +336,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 				diff = diff.Round(time.Second) // Round to the nearest second for display
 
 				// Format the ticker status message
-				lastLine := stdoutTeeReader.GetLastLine(maxLastLineLength)
+				lastLine := lastLine.GetLastLine(maxLastLineLength)
 				sb := strings.Builder{}
 				sb.WriteString("Running ")
 				sb.WriteString(fullLabel)
@@ -520,33 +573,46 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		res.Status = ResultStatusError
 	}
 
-	logger.Debug("read stdout")
+	res.StdOut = stdoutBuf.Bytes()
+	res.StdErr = stderrBuf.Bytes()
 
-	stdoutReader := stdoutTeeReader.GetFullBufferReader()
-	logger.Debug("stdout length", "bytes", stdoutReader.Len(), "maxBytes", maxBufferSize)
-
-	stdout, err := readAllUpToMax(ctx, stdoutReader, maxBufferSize)
-	if err != nil {
-		res.ExitCode = -1
-		res.Error = errors.Join(res.Error, err)
+	// Mask the log path again: the command may have registered values while it ran.
+	if logPath != "" {
+		res.LogFile = masks.Mask(logPath)
 	}
 
-	stderr, stderrErr := stderrBuf.Result()
-	logger.Debug("stderr length", "bytes", len(stderr), "maxBytes", maxBufferSize)
+	// A value the command asked to mask but that could not be registered may be in its output,
+	// so the command fails, keeping a timed-out or cancelled status.
+	if maskErr := errors.Join(stdoutPipe.Err(), stderrPipe.Err()); maskErr != nil {
+		res.Error = errors.Join(res.Error, maskErr)
 
-	if stderrErr != nil {
-		res.ExitCode = -1
-		res.Error = errors.Join(res.Error, stderrErr)
+		if res.Status == ResultStatusSuccess {
+			res.Status = ResultStatusError
+			res.ExitCode = -1
+		}
 	}
 
-	res.StdOut = stdout
-	res.StdErr = stderr
+	res.Truncated = stdoutBuf.Truncated() || stderrBuf.Truncated()
 
-	// Output that could not be captured in full fails a command that otherwise succeeded.
-	// A timed-out or cancelled status is kept.
-	if res.Status == ResultStatusSuccess && (errors.Is(res.Error, ErrBufferOverflow) || stderrErr != nil) {
-		res.Status = ResultStatusError
-		res.ExitCode = -1
+	logger.Debug("output captured",
+		"stdoutBytes", stdoutBuf.Total(), "stderrBytes", stderrBuf.Total(), "truncated", res.Truncated)
+
+	// A log file that could not be written in full fails a command that otherwise succeeded,
+	// since its output is lost. A timed-out or cancelled status is kept.
+	if logFile != nil {
+		logErr := logSink.Err()
+		if err := logFile.Close(); err != nil && logErr == nil {
+			logErr = err
+		}
+
+		if logErr != nil {
+			res.Error = errors.Join(res.Error, fmt.Errorf("%w %s: %s", ErrLogWrite, res.LogFile, masks.Mask(logErr.Error())))
+
+			if res.Status == ResultStatusSuccess {
+				res.Status = ResultStatusError
+				res.ExitCode = -1
+			}
+		}
 	}
 
 	if c.cleanup != nil {
@@ -569,25 +635,25 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	return Results{res}
 }
 
-func readAllUpToMax(ctx context.Context, r io.Reader, maxBufferSize int64) ([]byte, error) {
-	var buf bytes.Buffer
+// failBeforeStart completes a command that failed before its process started: it runs the
+// cleanup, closes the progress log channel (if any) and reports the failure.
+func (c *OSCommand) failBeforeStart(ctx context.Context, res *Result, err error, logCh chan<- string) Results {
+	res.Error = err
+	res.ExitCode = -1
+	res.Status = ResultStatusError
 
-	n, err := io.CopyN(&buf, r, maxBufferSize+1)
-	if err != nil && err != io.EOF {
-		return nil, errors.Join(ErrFailedToReadBuffer, err)
+	if c.cleanup != nil {
+		c.cleanup(ctx)
 	}
 
-	if n > maxBufferSize {
-		ctxlog.Logger(ctx).Debug(
-			"buffer overflow in readAllUpToMax",
-			"bytesRead", n,
-			"maxBytes", maxBufferSize,
-		)
-
-		return buf.Bytes()[:maxBufferSize], ErrBufferOverflow
+	if logCh != nil {
+		close(logCh)
 	}
 
-	return buf.Bytes(), nil
+	ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
+		"", "Command failed: "+c.GetLabel())
+
+	return Results{res}
 }
 
 // waitForDrain stops what is left of the process group and waits for the output readers to finish.

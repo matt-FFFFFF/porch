@@ -7,13 +7,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"runtime"
+	"strings"
 	"time"
 
+	"github.com/matt-FFFFFF/porch/internal/outputpipe"
 	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 )
 
 // DefaultKillGracePeriod is the time between sending SIGTERM and SIGKILL when stopping a command.
 const DefaultKillGracePeriod = 10 * time.Second
+
+// DefaultLogTailSize is how many bytes of each output stream are kept in the result
+// when the full output goes to a log file.
+const DefaultLogTailSize = 64 * 1024
 
 var (
 	// ErrCancelled is the base error for commands that were stopped or not started because the run was cancelled.
@@ -38,28 +46,106 @@ type RunOptions struct {
 	FailFast bool
 	// MaxProcesses limits the number of OS processes running at once. Zero means no limit.
 	MaxProcesses int
+	// LogDir, when set, is the directory each command's output is written to, in full, as
+	// <LogDir>/<label path>.log. The result then keeps only the last LogTailSize bytes.
+	LogDir string
+	// LogTailSize is how many bytes of each output stream are kept in the result when output
+	// goes to a log file. Zero means DefaultLogTailSize.
+	LogTailSize int
+	// MaskEnv names environment variables whose values are masked in all output.
+	MaskEnv []string
+	// Masks holds the values masked in all output. WithRunOptions creates it when nil.
+	Masks *outputpipe.MaskRegistry
 
-	procSem chan struct{}
+	procSem  chan struct{}
+	logPaths *logPathClaims
 }
 
 type runOptionsKey struct{}
 
 // WithRunOptions returns a context that carries the run options.
 func WithRunOptions(ctx context.Context, o RunOptions) context.Context {
+	return context.WithValue(ctx, runOptionsKey{}, newRunOptions(o))
+}
+
+// newRunOptions prepares the run options for use.
+func newRunOptions(o RunOptions) *RunOptions {
 	if o.MaxProcesses > 0 {
 		o.procSem = make(chan struct{}, o.MaxProcesses)
 	}
 
-	return context.WithValue(ctx, runOptionsKey{}, &o)
+	if o.Masks == nil {
+		o.Masks = outputpipe.NewMaskRegistry()
+	}
+
+	// Register porch's own values of the masked variables before anything can log them.
+	for _, name := range o.MaskEnv {
+		o.Masks.Add(os.Getenv(name))
+	}
+
+	o.logPaths = newLogPathClaims()
+
+	return &o
 }
 
-// runOptionsFrom returns the run options from the context, or the defaults if none are set.
+// ensureRunOptions returns ctx with run options, adding defaults when it carries none, for
+// example when a runnable is run directly by a library caller or a test. Each such top-level
+// run gets its own options, so masks and log files are shared only within that run.
+func ensureRunOptions(ctx context.Context) context.Context {
+	if o, ok := ctx.Value(runOptionsKey{}).(*RunOptions); ok && o != nil {
+		return ctx
+	}
+
+	return context.WithValue(ctx, runOptionsKey{}, newRunOptions(RunOptions{}))
+}
+
+// runOptionsFrom returns the run options from the context, or new defaults if none are set.
 func runOptionsFrom(ctx context.Context) *RunOptions {
 	if o, ok := ctx.Value(runOptionsKey{}).(*RunOptions); ok && o != nil {
 		return o
 	}
 
-	return &RunOptions{}
+	return newRunOptions(RunOptions{})
+}
+
+const goosWindows = "windows"
+
+// envNameEqual reports whether two environment variable names are the same variable:
+// case-insensitively on Windows, exactly elsewhere.
+func envNameEqual(a, b string) bool {
+	if runtime.GOOS == goosWindows {
+		return strings.EqualFold(a, b)
+	}
+
+	return a == b
+}
+
+// maskEnv registers the values env sets for the masked variables, and returns a copy of env
+// with every masked value replaced, for logging.
+func (o *RunOptions) maskEnv(env map[string]string) map[string]string {
+	for _, name := range o.MaskEnv {
+		for k, v := range env {
+			if envNameEqual(k, name) {
+				o.Masks.Add(v)
+			}
+		}
+	}
+
+	masked := make(map[string]string, len(env))
+	for k, v := range env {
+		masked[k] = o.Masks.Mask(v)
+	}
+
+	return masked
+}
+
+// logTailSize returns the tail size, applying the default.
+func (o *RunOptions) logTailSize() int {
+	if o.LogTailSize <= 0 {
+		return DefaultLogTailSize
+	}
+
+	return o.LogTailSize
 }
 
 // killGracePeriod returns the grace period, applying the default.

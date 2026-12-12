@@ -139,6 +139,8 @@ func ParseForEachMode(mode string) (ForEachMode, error) {
 
 // Run implements the Runnable interface for ForEachCommand.
 func (f *ForEachCommand) Run(ctx context.Context) Results {
+	ctx = ensureRunOptions(ctx)
+
 	label := FullLabel(f)
 	logger := ctxlog.Logger(ctx).
 		With("label", label).

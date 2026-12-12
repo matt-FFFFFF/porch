@@ -61,6 +61,8 @@ workflow "build" {
 }
 ```
 
+A workflow can also set `mask = ["NAME", ...]`, the HCL form of the YAML `mask` list: the values of those environment variables are masked in all output (see [Output Control](../../output/#secret-masking)). The names from every workflow apply to the whole run.
+
 If a configuration has several workflows, they run one after another in order of their labels (`workflow "<label>"`).
 
 Run `porch config <command> --hcl` to print an HCL example for any command type.

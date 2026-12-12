@@ -49,7 +49,14 @@ func (c *Commander) CreateFromYaml(
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	return New(ctx, base, def.CommandLine, def.SuccessExitCodes, def.SkipExitCodes)
+	cmd, err := New(ctx, base, def.CommandLine, def.SuccessExitCodes, def.SkipExitCodes)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd.OutputFile = def.OutputFile
+
+	return cmd, nil
 }
 
 // CreateFromHcl creates a new runnable command from an HCL command block
@@ -65,7 +72,14 @@ func (c *Commander) CreateFromHcl(
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	return New(ctx, base, hclCommand.CommandLine, hclCommand.SuccessExitCodes, hclCommand.SkipExitCodes)
+	cmd, err := New(ctx, base, hclCommand.CommandLine, hclCommand.SuccessExitCodes, hclCommand.SkipExitCodes)
+	if err != nil {
+		return nil, err
+	}
+
+	cmd.OutputFile = hclCommand.OutputFile
+
+	return cmd, nil
 }
 
 // GetSchemaFields returns the schema fields for the shellcommand type.

@@ -70,11 +70,6 @@ func NewRunner(ctx context.Context) *Runner {
 	}
 }
 
-// GetReporter returns the progress reporter for this TUI runner.
-func (r *Runner) GetReporter() progress.Reporter {
-	return r.reporter
-}
-
 // Run starts the TUI and executes the given runnable with progress reporting.
 func (r *Runner) Run(ctx context.Context, runnable runbatch.Runnable) (runbatch.Results, error) {
 	r.mutex.Lock()
@@ -158,16 +153,4 @@ func (r *Runner) Run(ctx context.Context, runnable runbatch.Runnable) (runbatch.
 	}
 
 	return result, cmdError
-}
-
-// RunWithoutTUI runs a command with progress reporting but without the TUI.
-// This is useful for headless environments or when TUI is not desired.
-func RunWithoutTUI(
-	ctx context.Context, runnable runbatch.Runnable, reporter progress.Reporter,
-) runbatch.Results {
-	// Set the progress reporter on the runnable
-	runnable.SetProgressReporter(reporter)
-
-	// Run the command
-	return runnable.Run(ctx)
 }

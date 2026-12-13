@@ -21,6 +21,7 @@ import (
 	"github.com/matt-FFFFFF/porch/internal/config"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/matt-FFFFFF/porch/internal/tui"
 	"github.com/urfave/cli/v3"
@@ -48,6 +49,8 @@ const (
 	logDirFlag                  = "log-dir"
 	logTailSizeFlag             = "log-tail-size"
 	maskEnvFlag                 = "mask-env"
+	eventsFlag                  = "events"
+	jsonExt                     = ".json"
 )
 
 var (
@@ -80,7 +83,12 @@ to set HCL variables.
 Config file URLs use Hashicorp's go-getter syntax, which allows for fetching files from various sources.
 See https://github.com/hashicorp/go-getter.
 
-To save the results to a file, specify the output file name as an argument.
+To save the results to a file, use --out. A file name ending in .json gets the results as JSON;
+any other name gets porch's binary format, which "porch show" reads.
+
+To follow a run from another process, use --events with a file path or an open file descriptor
+number. porch writes one JSON object per line as commands start, finish and are skipped, and a
+final "run_finished" line.
 `,
 		Arguments: []cli.Argument{},
 		Flags: []cli.Flag{
@@ -94,8 +102,9 @@ To save the results to a file, specify the output file name as an argument.
 				OnlyOnce: false,
 			},
 			&cli.StringFlag{
-				Name:      outFlag,
-				Usage:     "Specify the output file name",
+				Name: outFlag,
+				Usage: "Save the results to this file. A name ending in .json saves JSON; any other name " +
+					"saves the binary format that 'porch show' reads",
 				TakesFile: true,
 				Value:     "",
 				OnlyOnce:  true,
@@ -181,6 +190,13 @@ To save the results to a file, specify the output file name as an argument.
 				Name: maskEnvFlag,
 				Usage: "Names of environment variables whose values are replaced with *** in all output: results, " +
 					"the TUI and log files. Separate names with commas or specify multiple times.",
+			},
+			&cli.StringFlag{
+				Name: eventsFlag,
+				Usage: "Write progress events as JSON Lines to this file, or to this open file descriptor " +
+					"if the value is a number, while the run is in progress",
+				TakesFile: true,
+				OnlyOnce:  true,
 			},
 			&cli.BoolFlag{
 				Name:        tuiFlag,
@@ -332,6 +348,22 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 
 	ctx = runbatch.WithRunOptions(ctx, runOpts)
 
+	var events *progress.JSONLReporter
+
+	if target := cmd.String(eventsFlag); target != "" {
+		w, closeEvents, err := openEvents(target)
+		if err != nil {
+			logger.Error(err.Error())
+			return cli.Exit(cliExitStr, 1)
+		}
+
+		defer closeEvents()
+
+		events = progress.NewJSONLReporter(w)
+	}
+
+	runStart := time.Now()
+
 	// Execute with TUI or regular mode based on flag
 	var res runbatch.Results
 
@@ -347,6 +379,9 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		tuiCtx := ctxlog.NewForTUI(ctx, buf)
 
 		runner := tui.NewRunner(tuiCtx)
+		if events != nil {
+			runner.AddReporter(events)
+		}
 
 		res, execErr = runner.Run(tuiCtx, topRunnable)
 
@@ -357,7 +392,20 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		}
 	default:
 		// Run in standard mode
+		if events != nil {
+			topRunnable.SetProgressReporter(events)
+		}
+
 		res = topRunnable.Run(ctx)
+	}
+
+	if events != nil {
+		events.RunFinished(res.OverallStatus().String(), time.Since(runStart))
+		events.Close()
+
+		if err := events.Err(); err != nil {
+			logger.Error(err.Error())
+		}
 	}
 
 	outFileName := cmd.String(outFlag)
@@ -370,7 +418,12 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 
 		defer f.Close() //nolint:errcheck
 
-		if err := res.WriteBinary(f); err != nil {
+		write := res.WriteBinary
+		if strings.EqualFold(filepath.Ext(outFileName), jsonExt) {
+			write = res.WriteJSON
+		}
+
+		if err := write(f); err != nil {
 			logger.Error(fmt.Sprintf("Failed to write results to file %s: %s", outFileName, err.Error()))
 			return cli.Exit(cliExitStr, 1)
 		}

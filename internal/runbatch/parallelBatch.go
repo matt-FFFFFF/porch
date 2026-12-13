@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/progress"
@@ -34,6 +35,7 @@ type ParallelBatch struct {
 // Run implements the Runnable interface for ParallelBatch.
 func (b *ParallelBatch) Run(ctx context.Context) Results {
 	ctx = ensureRunOptions(ctx)
+	start := time.Now()
 
 	label := FullLabel(b)
 	logger := ctxlog.Logger(ctx).
@@ -54,7 +56,7 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 
 	// Report that this batch is starting if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {
-		ReportBatchStarted(rep, b.Label, "parallel")
+		ReportBatchStarted(rep, b.Label, "parallel", b.GetType())
 	}
 
 	// Propagate reporter to child commands
@@ -129,6 +131,8 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 	if status != ResultStatusSuccess {
 		res[0].ExitCode = -1
 	}
+
+	res[0].markTimes(start)
 
 	// Report completion based on results if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {

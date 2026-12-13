@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
-	"github.com/matt-FFFFFF/porch/internal/progress"
 )
 
 var _ Runnable = (*ForEachCommand)(nil)
@@ -140,6 +139,7 @@ func ParseForEachMode(mode string) (ForEachMode, error) {
 // Run implements the Runnable interface for ForEachCommand.
 func (f *ForEachCommand) Run(ctx context.Context) Results {
 	ctx = ensureRunOptions(ctx)
+	start := time.Now()
 
 	label := FullLabel(f)
 	logger := ctxlog.Logger(ctx).
@@ -164,6 +164,7 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 	if ctx.Err() != nil {
 		result.Status, result.Error = stopStatus(ctx)
 		result.ExitCode = -1
+		result.markTimes(start)
 
 		ReportExecutionComplete(ctx, f.GetProgressReporter(), f.Label, Results{result}, "", "Stopped while listing items")
 
@@ -177,20 +178,7 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 				result.Status = ResultStatusSkipped
 				result.Error = fmt.Errorf("%w: %v", ErrSkipIntentional, err)
 
-				// Report skipped if we have a reporter
-				if rep := f.GetProgressReporter(); rep != nil {
-					rep.Report(progress.Event{
-						CommandPath: []string{f.Label},
-						Type:        progress.EventSkipped,
-						Message:     result.Error.Error(),
-						Timestamp:   time.Now(),
-						Data: progress.EventData{
-							ExitCode:   result.ExitCode,
-							Error:      result.Error,
-							OutputLine: result.Error.Error(),
-						},
-					})
-				}
+				ReportSkipped(f.GetProgressReporter(), result, result.Error.Error())
 
 				return Results{result}
 			}
@@ -200,20 +188,9 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		result.Error = fmt.Errorf("%w: %v", ErrItemsProviderFailed, err)
 		result.Status = ResultStatusError
 		result.ExitCode = -1
+		result.markTimes(start)
 
-		// Report failure if we have a reporter
-		if rep := f.GetProgressReporter(); rep != nil {
-			rep.Report(progress.Event{
-				CommandPath: []string{f.Label},
-				Type:        progress.EventFailed,
-				Message:     result.Error.Error(),
-				Timestamp:   time.Now(),
-				Data: progress.EventData{
-					ExitCode: result.ExitCode,
-					Error:    result.Error,
-				},
-			})
-		}
+		ReportExecutionComplete(ctx, f.GetProgressReporter(), f.Label, Results{result}, "", result.Error.Error())
 
 		return Results{result}
 	}
@@ -225,6 +202,8 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 	// Handle empty list
 	if len(items) == 0 {
 		// Not an error, just an empty list - return success
+		result.markTimes(start)
+
 		return Results{result}
 	}
 

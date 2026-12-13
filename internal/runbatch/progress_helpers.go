@@ -16,31 +16,54 @@ import (
 
 // ReportBatchStarted reports that a batch operation has started.
 // If reporter is nil, this is a no-op.
-func ReportBatchStarted(reporter progress.Reporter, label, batchType string) {
+func ReportBatchStarted(reporter progress.Reporter, label, batchType, runnableType string) {
 	if reporter == nil {
 		return
 	}
 
 	reporter.Report(progress.Event{
-		CommandPath: []string{label},
-		Type:        progress.EventStarted,
-		Message:     fmt.Sprintf("Starting %s batch", batchType),
-		Timestamp:   time.Now(),
+		CommandPath:  []string{label},
+		Type:         progress.EventStarted,
+		Message:      fmt.Sprintf("Starting %s batch", batchType),
+		Timestamp:    time.Now(),
+		RunnableType: runnableType,
 	})
 }
 
 // ReportCommandStarted reports that a command has started.
 // If reporter is nil, this is a no-op.
-func ReportCommandStarted(reporter progress.Reporter, label string) {
+func ReportCommandStarted(reporter progress.Reporter, label, runnableType string) {
 	if reporter == nil {
 		return
 	}
 
 	reporter.Report(progress.Event{
-		CommandPath: []string{label},
-		Type:        progress.EventStarted,
-		Message:     fmt.Sprintf("Starting %s", label),
-		Timestamp:   time.Now(),
+		CommandPath:  []string{label},
+		Type:         progress.EventStarted,
+		Message:      fmt.Sprintf("Starting %s", label),
+		Timestamp:    time.Now(),
+		RunnableType: runnableType,
+	})
+}
+
+// ReportSkipped reports that a command or batch was skipped, with the result recorded for it.
+// If reporter is nil, this is a no-op.
+func ReportSkipped(reporter progress.Reporter, r *Result, msg string) {
+	if reporter == nil {
+		return
+	}
+
+	reporter.Report(progress.Event{
+		CommandPath:  []string{r.Label},
+		Type:         progress.EventSkipped,
+		Message:      msg,
+		Timestamp:    time.Now(),
+		RunnableType: r.Type,
+		Data: progress.EventData{
+			ExitCode: r.ExitCode,
+			Error:    r.Error,
+			Status:   ResultStatusSkipped.String(),
+		},
 	})
 }
 
@@ -59,8 +82,21 @@ func ReportExecutionComplete(
 	logger := ctxlog.Logger(ctx)
 	commandPath := []string{label}
 
+	// The status, type and duration of the first result, which is the command or batch itself.
+	var (
+		status       string
+		runnableType string
+		duration     time.Duration
+	)
+
+	if len(results) > 0 {
+		status = results[0].Status.String()
+		runnableType = results[0].Type
+		duration = results[0].Duration
+	}
+
 	if len(results) > 0 && results[0].Status == ResultStatusCancelled {
-		ReportCancelled(reporter, label, results[0].Error)
+		reportCancelled(reporter, label, results[0].Error, runnableType, duration)
 
 		return
 	}
@@ -87,16 +123,24 @@ func ReportExecutionComplete(
 			"exitCode", exitCode,
 			"resultsLength", len(results))
 
+		if status == "" || !results[0].Status.IsFailure() {
+			// A child failed but the first result does not say so, or there is no result.
+			status = ResultStatusError.String()
+		}
+
 		reporter.Report(progress.Event{
-			CommandPath: commandPath,
-			Type:        progress.EventFailed,
-			Message:     failureMsg,
-			Timestamp:   time.Now(),
+			CommandPath:  commandPath,
+			Type:         progress.EventFailed,
+			Message:      failureMsg,
+			Timestamp:    time.Now(),
+			RunnableType: runnableType,
 			Data: progress.EventData{
 				ExitCode:   exitCode,
 				Error:      err,
 				IsStderr:   true,
 				OutputLine: outputline,
+				Status:     status,
+				Duration:   duration,
 			},
 		})
 
@@ -109,19 +153,22 @@ func ReportExecutionComplete(
 	}
 
 	reporter.Report(progress.Event{
-		CommandPath: commandPath,
-		Type:        progress.EventCompleted,
-		Message:     successMsg,
-		Timestamp:   time.Now(),
+		CommandPath:  commandPath,
+		Type:         progress.EventCompleted,
+		Message:      successMsg,
+		Timestamp:    time.Now(),
+		RunnableType: runnableType,
 		Data: progress.EventData{
 			ExitCode: exitCode,
+			Status:   status,
+			Duration: duration,
 		},
 	})
 }
 
-// ReportCancelled reports that a command or batch was cancelled.
+// reportCancelled reports that a command or batch was cancelled.
 // If reporter is nil, this is a no-op.
-func ReportCancelled(reporter progress.Reporter, label string, err error) {
+func reportCancelled(reporter progress.Reporter, label string, err error, runnableType string, d time.Duration) {
 	if reporter == nil {
 		return
 	}
@@ -132,14 +179,17 @@ func ReportCancelled(reporter progress.Reporter, label string, err error) {
 	}
 
 	reporter.Report(progress.Event{
-		CommandPath: []string{label},
-		Type:        progress.EventCancelled,
-		Message:     msg,
-		Timestamp:   time.Now(),
+		CommandPath:  []string{label},
+		Type:         progress.EventCancelled,
+		Message:      msg,
+		Timestamp:    time.Now(),
+		RunnableType: runnableType,
 		Data: progress.EventData{
 			ExitCode:   -1,
 			Error:      err,
 			OutputLine: msg,
+			Status:     ResultStatusCancelled.String(),
+			Duration:   d,
 		},
 	})
 }

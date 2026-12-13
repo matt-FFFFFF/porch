@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 )
@@ -68,6 +69,7 @@ type FunctionCommandReturn struct {
 
 // Run implements the Runnable interface for FunctionCommand.
 func (f *FunctionCommand) Run(ctx context.Context) Results {
+	start := time.Now()
 	fullLabel := FullLabel(f)
 	logger := ctxlog.Logger(ctx)
 	logger = logger.With("runnableType", "functionCommand").
@@ -85,13 +87,16 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 	if f.Func == nil {
 		logger.Debug("No function to run, returning success")
 
-		return Results{{
+		res := &Result{
 			Label:    f.Label,
 			ExitCode: 0,
 			Status:   ResultStatusSuccess,
 			Cwd:      f.GetCwd(),
 			Type:     f.GetType(),
-		}}
+		}
+		res.markTimes(start)
+
+		return Results{res}
 	}
 
 	// Buffered so the goroutine never blocks; it sends at most once. The channel is deliberately
@@ -105,7 +110,7 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 	rep := f.GetProgressReporter()
 
 	if rep != nil {
-		ReportCommandStarted(rep, f.GetLabel())
+		ReportCommandStarted(rep, f.GetLabel(), f.GetType())
 	}
 
 	// Run the function in a goroutine and handle potential panics
@@ -177,6 +182,7 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 		if fr.Err != nil && ctx.Err() != nil &&
 			(errors.Is(fr.Err, context.Canceled) || errors.Is(fr.Err, context.DeadlineExceeded)) {
 			res = stoppedResult(ctx, f)
+			res.markTimes(start)
 
 			ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res}, "",
 				fmt.Sprintf("Function command '%s' stopped", fullLabel))
@@ -203,12 +209,15 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 
 		res = stoppedResult(ctx, f)
 		res.Label = f.Label
+		res.markTimes(start)
 
 		ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res}, "",
 			fmt.Sprintf("Function command '%s' stopped", fullLabel))
 
 		return Results{res}
 	}
+
+	res.markTimes(start)
 
 	if rep != nil {
 		ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res},

@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"time"
 )
 
 const (
@@ -48,6 +49,10 @@ type gobResult struct {
 	Type      string       `json:"type,omitempty"`     // Exported version of Type
 	LogFile   string       `json:"log_file,omitempty"`
 	Truncated bool         `json:"truncated,omitempty"`
+	// Timing, added after the other fields. Results saved before they existed decode with zero times.
+	StartedAt  time.Time     `json:"started_at,omitzero"`
+	FinishedAt time.Time     `json:"finished_at,omitzero"`
+	Duration   time.Duration `json:"duration,omitempty"`
 }
 
 // Result represents the outcome of running a command or batch.
@@ -77,6 +82,20 @@ type Result struct {
 	LogFile string
 	// Truncated is true when StdOut or StdErr holds only part of the output.
 	Truncated bool
+	// StartedAt is when the command or batch started. It is zero if it never started,
+	// for example when it was skipped.
+	StartedAt time.Time
+	// FinishedAt is when the command or batch finished. It is zero if it never started.
+	FinishedAt time.Time
+	// Duration is how long the command or batch ran.
+	Duration time.Duration
+}
+
+// markTimes records that the command or batch started at start and has just finished.
+func (r *Result) markTimes(start time.Time) {
+	r.StartedAt = start
+	r.FinishedAt = time.Now()
+	r.Duration = r.FinishedAt.Sub(start)
 }
 
 // ResultStatus summarizes the status of a command or batch result.
@@ -141,6 +160,10 @@ func (r *Result) GobEncode() ([]byte, error) {
 		Type:      r.Type,
 		LogFile:   r.LogFile,
 		Truncated: r.Truncated,
+
+		StartedAt:  r.StartedAt,
+		FinishedAt: r.FinishedAt,
+		Duration:   r.Duration,
 	}
 
 	// Convert error to string
@@ -181,6 +204,9 @@ func (r *Result) GobDecode(data []byte) error {
 	r.Type = gr.Type
 	r.LogFile = gr.LogFile
 	r.Truncated = gr.Truncated
+	r.StartedAt = gr.StartedAt
+	r.FinishedAt = gr.FinishedAt
+	r.Duration = gr.Duration
 
 	// Convert error message back to error
 	if gr.HasError {
@@ -188,6 +214,31 @@ func (r *Result) GobDecode(data []byte) error {
 	}
 
 	return nil
+}
+
+// statusSeverity orders statuses from least to most severe, to find the overall status of several results.
+var statusSeverity = map[ResultStatus]int{
+	ResultStatusUnknown:   0,
+	ResultStatusSkipped:   1,
+	ResultStatusSuccess:   2, //nolint:mnd
+	ResultStatusWarning:   3, //nolint:mnd
+	ResultStatusCancelled: 4, //nolint:mnd
+	ResultStatusTimedOut:  5, //nolint:mnd
+	ResultStatusError:     6, //nolint:mnd
+}
+
+// OverallStatus returns the status of the run that produced the results: the status of the
+// single top-level result, or the most severe status of several.
+func (r Results) OverallStatus() ResultStatus {
+	overall := ResultStatusUnknown
+
+	for _, v := range r {
+		if statusSeverity[v.Status] > statusSeverity[overall] {
+			overall = v.Status
+		}
+	}
+
+	return overall
 }
 
 // HasError if any of the results in the hierarchy has an error or non-zero exit code.

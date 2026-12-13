@@ -229,6 +229,9 @@ porch run --file git:://github.com/yourusername/yourrepo/workflow.yaml --out res
 # Execute multiple workflows (in series)
 porch run --file workflow1.yaml --file workflow2.yaml --out results
 
+# Save the results as JSON and write progress events while running
+porch run --file workflow.yaml --out results.json --events events.jsonl
+
 # Execute an HCL configuration (all *.porch.hcl files in the directory)
 porch run --file ./ci --var environment=production
 ```
@@ -238,6 +241,8 @@ porch run --file ./ci --var environment=production
 - `--output-success-details`, `--success`: Include successful results in the output
 - `--no-output-stderr`, `--no-stderr`: Exclude stderr output in the results
 - `--output-stdout`, `--stdout`: Include stdout output in the results
+- `--out <file>`: Save the results; a name ending in `.json` saves JSON, anything else the binary format `porch show` reads
+- `--events <file|fd>`: Write JSON Lines progress events (`started`, `finished`, `skipped`, `run_finished`) to a file or an inherited file descriptor while the run is in progress
 - `--var name=value`: Set an HCL variable (repeatable)
 - `--var-file <file>`: Load HCL variables from a `.tfvars` or `.tfvars.json` file (repeatable)
 
@@ -253,10 +258,12 @@ Display the results of a previous workflow execution.
 
 ```bash
 porch show results
+porch show results --json   # print the results as JSON
 ```
 
 **Options:**
 
+- `--json`: Write the results as JSON instead of a tree
 - `--output-success-details`, `--success`: Include successful results in the output
 - `--no-output-stderr`, `--no-stderr`: Exclude stderr output in the results
 - `--output-stdout`, `--stdout`: Include stdout output in the results

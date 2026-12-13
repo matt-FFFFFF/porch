@@ -126,7 +126,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	// Report start and setup progress reporting if we have a reporter
 	if rep := c.GetProgressReporter(); rep != nil {
-		ReportCommandStarted(rep, c.GetLabel())
+		ReportCommandStarted(rep, c.GetLabel(), c.GetType())
 		logCh = c.setupProgressReporting(ctx)
 		tickerInterval = defaultProgressiveLogUpdateInterval
 	}
@@ -216,10 +216,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	rOut, wOut, err := os.Pipe()
 	if err != nil {
-		res.Error = errors.Join(ErrFailedToCreatePipe, err)
-		res.ExitCode = -1
-
-		return Results{res}
+		return c.failBeforeStart(ctx, res, errors.Join(ErrFailedToCreatePipe, err), logCh)
 	}
 
 	// Release every pipe end whichever way we return, including when the process fails to start.
@@ -229,10 +226,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	rErr, wErr, err := os.Pipe()
 	if err != nil {
-		res.Error = errors.Join(ErrFailedToCreatePipe, err)
-		res.ExitCode = -1
-
-		return Results{res}
+		return c.failBeforeStart(ctx, res, errors.Join(ErrFailedToCreatePipe, err), logCh)
 	}
 
 	defer rErr.Close() //nolint:errcheck
@@ -260,11 +254,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	logger.Info(fmt.Sprintf("Starting %s", fullLabel))
 
 	if err != nil {
-		res.Error = errors.Join(ErrCouldNotStartProcess, err)
-		res.ExitCode = -1
-		res.Status = ResultStatusError
-
-		return Results{res}
+		return c.failBeforeStart(ctx, res, errors.Join(ErrCouldNotStartProcess, err), logCh)
 	}
 
 	logger.Debug("process started", "pid", ps.Pid)
@@ -534,6 +524,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), graceful, rOut, rErr)
 	}
 
+	res.markTimes(startTime)
 	res.ExitCode = state.ExitCode()
 	res.Error = psErr
 	res.Status = ResultStatusUnknown

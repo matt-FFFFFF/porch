@@ -266,14 +266,81 @@ porch show results --stdout --success
 
 ### Results File Format
 
-Results are saved as [gob](https://pkg.go.dev/encoding/gob) files containing:
+By default, results are saved in porch's binary ([gob](https://pkg.go.dev/encoding/gob)) format, which `porch show` reads. A file name ending in `.json` saves JSON instead:
 
-- Command hierarchy
-- Exit codes
-- Execution duration
-- Stdout and stderr output
-- Environment variables
-- Working directories
+```bash
+porch run -f workflow.yaml --out results.json
+
+# Convert a saved binary results file to JSON
+porch show results --json
+```
+
+The JSON holds the overall status and the result tree:
+
+```json
+{
+  "status": "error",
+  "results": [
+    {
+      "label": "Build",
+      "path": ["Build"],
+      "type": "SerialBatch",
+      "status": "error",
+      "exitCode": -1,
+      "error": "result has children with errors",
+      "startedAt": "2026-12-13T08:59:44.72417Z",
+      "finishedAt": "2026-12-13T08:59:44.737961Z",
+      "durationMs": 13,
+      "cwd": ".",
+      "children": [
+        {
+          "label": "Unit tests",
+          "path": ["Build", "Unit tests"],
+          "type": "OSCommand",
+          "status": "error",
+          "exitCode": 1,
+          "startedAt": "2026-12-13T08:59:44.726008Z",
+          "finishedAt": "2026-12-13T08:59:44.731297Z",
+          "durationMs": 5,
+          "stderr": "FAIL\n",
+          "logFile": "logs/Build/Unit_tests.log"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `status` is one of `success`, `warning`, `error`, `timed-out`, `cancelled`, `skipped` or `unknown`.
+- `stdout` and `stderr` hold what the result keeps of each stream (see [Truncation](#truncation)). `truncated` is `true` when part of the output was removed.
+- `startedAt`, `finishedAt` (UTC) and `durationMs` are missing or zero for commands that never started, for example skipped ones. A command's time starts when its process starts, so time spent waiting for a `--max-processes` slot is not counted.
+
+## Progress Events
+
+To follow a run from another process, for example a headless run in a VM, use `--events` to write progress events as [JSON Lines](https://jsonlines.org/) while the run is in progress. Give it a file path, or the number of a file descriptor that porch inherits:
+
+```bash
+porch run -f workflow.yaml --events events.jsonl
+porch run -f workflow.yaml --events 3 3>&1 >/dev/null   # events on stdout
+```
+
+Each line is one JSON object. The field names and status values are the same as in the JSON results:
+
+```json
+{"event":"started","label":"Build/Unit tests","path":["Build","Unit tests"],"type":"OSCommand","time":"2026-12-13T08:59:44.731367Z"}
+{"event":"finished","label":"Build/Unit tests","path":["Build","Unit tests"],"type":"OSCommand","time":"2026-12-13T08:59:44.73787Z","status":"error","exitCode":1,"durationMs":5}
+{"event":"skipped","label":"Build/Package","path":["Build","Package"],"type":"OSCommand","time":"2026-12-13T08:59:44.737922Z","status":"skipped","error":"skip execution due to previous error"}
+{"event":"run_finished","time":"2026-12-13T08:59:44.737972Z","status":"error","durationMs":13}
+```
+
+| `event`        | Meaning                                                    | Extra fields                                    |
+| -------------- | ---------------------------------------------------------- | ----------------------------------------------- |
+| `started`      | A command or batch started                                 |                                                 |
+| `finished`     | It finished, failed, timed out or was cancelled            | `status`, `exitCode`, `durationMs`, `error`     |
+| `skipped`      | It was skipped and did not run                             | `status`, `error`                               |
+| `run_finished` | The run is over; always the last line                      | `status` (overall), `durationMs`                |
+
+`label` is the label path joined with `/`, and `path` the same path as an array, in case a label contains `/`. A command cancelled before it started has a `finished` event but no `started` event. porch writes each line with a single write, so a follower never sees a partial line. Writes are synchronous, so no event is lost, but a reader that doesn't keep up with a pipe slows the run down.
 
 ## Output Formats
 
@@ -397,7 +464,8 @@ NO_COLOR=1 PORCH_LOG_LEVEL=ERROR porch run -f workflow.yaml --out deploy-results
 | `--output-stdout`          | `--stdout`    | Include stdout in results               |
 | `--no-output-stderr`       | `--no-stderr` | Exclude stderr from results             |
 | `--output-success-details` | `--success`   | Include details for successful commands |
-| `--out <file>`             |               | Save results to file                    |
+| `--out <file>`             |               | Save results to file; JSON if the name ends in `.json` |
+| `--events <file\|fd>`      |               | Write progress events as JSON Lines while the run is in progress |
 | `--log-dir <dir>`          |               | Write each command's full output to a log file |
 | `--log-tail-size <bytes>`  |               | Bytes of each stream kept in results when logging to a file (default 65536) |
 | `--mask-env <names>`       |               | Mask the values of these environment variables in all output |

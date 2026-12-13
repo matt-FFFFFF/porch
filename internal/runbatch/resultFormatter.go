@@ -144,11 +144,17 @@ func writeResultWithIndent(w io.Writer, r *Result, indent string, options *Outpu
 		// Skip printing ErrResultChildrenHasError since it's redundant with the actual errors
 		if !errors.Is(r.Error, ErrResultChildrenHasError) {
 			errMsg := r.Error.Error()
+
+			heading := "➜ Error:"
+			if r.Status == ResultStatusSkipped {
+				heading = "➜ Reason:"
+			}
+
 			fmt.Fprintf( // nolint:errcheck
 				w,
 				"%s  %s %s%s\n",
 				indent,
-				color.ColorizeNoReset("➜ Error:", errColor),
+				color.ColorizeNoReset(heading, errColor),
 				errMsg,
 				color.ControlString(color.Reset),
 			)

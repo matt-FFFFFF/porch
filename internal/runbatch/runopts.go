@@ -59,6 +59,7 @@ type RunOptions struct {
 
 	procSem  chan struct{}
 	logPaths *logPathClaims
+	state    *runState
 }
 
 type runOptionsKey struct{}
@@ -84,6 +85,7 @@ func newRunOptions(o RunOptions) *RunOptions {
 	}
 
 	o.logPaths = newLogPathClaims()
+	o.state = &runState{}
 
 	return &o
 }

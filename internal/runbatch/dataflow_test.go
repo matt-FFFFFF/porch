@@ -1,0 +1,352 @@
+// Copyright (c) matt-FFFFFF 2025. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package runbatch
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestParseKeyValues(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		in      string
+		want    map[string]string
+		wantErr error
+	}{
+		{name: "empty", in: "", want: map[string]string{}},
+		{name: "simple", in: "a=1\nb=two=2\n", want: map[string]string{"a": "1", "b": "two=2"}},
+		{name: "empty value", in: "a=\n", want: map[string]string{"a": ""}},
+		{name: "blank lines and crlf", in: "\r\na=1\r\n\nb=2\r\n", want: map[string]string{"a": "1", "b": "2"}},
+		{name: "no trailing newline", in: "a=1", want: map[string]string{"a": "1"}},
+		{name: "later wins", in: "a=1\na=2\n", want: map[string]string{"a": "2"}},
+		{
+			name: "heredoc",
+			in:   "msg<<EOF\nline 1\nx=y\n\nline 3\nEOF\nb=2\n",
+			want: map[string]string{"msg": "line 1\nx=y\n\nline 3", "b": "2"},
+		},
+		{name: "heredoc empty", in: "a<<E\nE\n", want: map[string]string{"a": ""}},
+		{name: "heredoc unterminated", in: "a<<EOF\nvalue\n", wantErr: ErrDataFormat},
+		{name: "heredoc empty delimiter", in: "a<<\nx\n", wantErr: ErrDataFormat},
+		{name: "no separator", in: "just text\n", wantErr: ErrDataFormat},
+		{name: "bad name", in: "1a=1\n", wantErr: ErrDataName},
+		{name: "empty name", in: "=1\n", wantErr: ErrDataFormat},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := parseKeyValues([]byte(tc.in), envNameRe)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestParseKeyValues_OutputNamesMayHaveHyphens(t *testing.T) {
+	t.Parallel()
+
+	got, err := parseKeyValues([]byte("my-output=1\n"), outputNameRe)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"my-output": "1"}, got)
+
+	_, err = parseKeyValues([]byte("my-var=1\n"), envNameRe)
+	require.ErrorIs(t, err, ErrDataName)
+}
+
+func TestParseExports(t *testing.T) {
+	t.Parallel()
+
+	e, outs, err := parseExports("build", []byte("v=1\n"), []byte("A=b\n"), []byte("/x\n\n/y\n"))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"v": "1"}, outs)
+	assert.Equal(t, &Exports{
+		Env:     map[string]string{"A": "b"},
+		Path:    []string{"/x", "/y"},
+		Outputs: map[string]map[string]string{"build": {"v": "1"}},
+	}, e)
+
+	e, outs, err = parseExports("", []byte("v=1\n"), nil, nil)
+	require.NoError(t, err)
+	assert.Nil(t, e, "outputs of a command without an id can't be referred to")
+	assert.Equal(t, map[string]string{"v": "1"}, outs)
+
+	for _, reserved := range []string{"PATH", "PORCH_OUTPUT", "PORCH_ENV", "PORCH_PATH"} {
+		_, _, err = parseExports("", nil, []byte(reserved+"=x\n"), nil)
+		require.ErrorIs(t, err, ErrDataName, reserved)
+	}
+}
+
+func TestScopeWith(t *testing.T) {
+	t.Parallel()
+
+	s0 := &Scope{}
+	s1 := s0.With(&Exports{
+		Env:     map[string]string{"A": "1"},
+		Path:    []string{"/a", "/b"},
+		Outputs: map[string]map[string]string{"x": {"o": "1"}},
+	})
+	s2 := s1.With(&Exports{
+		Env:     map[string]string{"A": "2", "B": "1"},
+		Path:    []string{"/c"},
+		Outputs: map[string]map[string]string{"x": {"p": "2"}},
+	})
+
+	assert.Empty(t, s0.Env, "a scope is never changed")
+	assert.Equal(t, map[string]string{"A": "1"}, s1.Env, "a scope is never changed")
+	assert.Equal(t, map[string]string{"A": "2", "B": "1"}, s2.Env)
+	assert.Equal(t, []string{"/c", "/b", "/a"}, s2.Path, "the latest directory comes first")
+	assert.Equal(t, map[string]string{"o": "1", "p": "2"}, s2.Outputs["x"])
+	assert.Equal(t, map[string]string{"o": "1"}, s1.Outputs["x"])
+	assert.Same(t, s2, s2.With(nil))
+}
+
+func TestMergeExports(t *testing.T) {
+	t.Parallel()
+
+	assert.Nil(t, mergeExports(nil, &Exports{}))
+
+	got := mergeExports(
+		&Exports{Env: map[string]string{"A": "1"}, Path: []string{"/a"}},
+		nil,
+		&Exports{
+			Env:     map[string]string{"A": "2"},
+			Path:    []string{"/b"},
+			Outputs: map[string]map[string]string{"x": {"o": "1"}},
+		},
+	)
+	assert.Equal(t, &Exports{
+		Env:     map[string]string{"A": "2"},
+		Path:    []string{"/a", "/b"},
+		Outputs: map[string]map[string]string{"x": {"o": "1"}},
+	}, got)
+}
+
+func TestBuildEnv(t *testing.T) {
+	t.Parallel()
+
+	got := buildEnv(
+		[]string{"PATH=/usr/bin", "A=base", "B=base"},
+		[]string{"/new2", "/new1"},
+		map[string]string{"A": "scope"},
+		map[string]string{"B": "cmd"},
+	)
+	sep := string(os.PathListSeparator)
+	assert.Equal(t, []string{"PATH=/new2" + sep + "/new1" + sep + "/usr/bin", "A=scope", "B=cmd"}, got)
+}
+
+func TestBoundedBuffer(t *testing.T) {
+	t.Parallel()
+
+	b := &boundedBuffer{limit: 4}
+	n, err := b.Write([]byte("abc"))
+	require.NoError(t, err)
+	assert.Equal(t, 3, n)
+
+	n, err = b.Write([]byte("def"))
+	require.NoError(t, err)
+	assert.Equal(t, 3, n, "a write never fails, so the pipe keeps draining")
+
+	got, overflow := b.bytes()
+	assert.True(t, overflow)
+	assert.True(t, bytes.Equal([]byte("abcd"), got))
+}
+
+// ifCmd is a function command with an if expression.
+func ifCmd(t *testing.T, tl *timeline, name, expr string, opts ...nodeOpt) *FunctionCommand {
+	t.Helper()
+
+	f := tl.node(name, 0, opts...)
+	require.NoError(t, f.SetIf(expr))
+
+	return f
+}
+
+func TestIf_SkippedWithReason(t *testing.T) {
+	t.Parallel()
+
+	tl := newTimeline()
+	serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
+	serial.Commands = []Runnable{
+		ifCmd(t, tl, "skipped", "env.PORCH_TEST_UNSET == 'yes'"),
+		ifCmd(t, tl, "runs", "!exists('no-such-file')"),
+		tl.node("after", 0),
+	}
+
+	for _, c := range serial.Commands {
+		c.SetParent(serial)
+	}
+
+	res, events := runWithEvents(t, serial)
+
+	require.Equal(t, ResultStatusSuccess, res[0].Status)
+
+	skipped := resultByLabel(t, res[0].Children, "skipped")
+	assert.Equal(t, ResultStatusSkipped, skipped.Status)
+	require.ErrorIs(t, skipped.Error, ErrConditionFalse)
+	assert.Contains(t, skipped.Error.Error(), "env.PORCH_TEST_UNSET == 'yes'")
+	assert.False(t, tl.ran("skipped"))
+	assert.True(t, tl.ran("runs"))
+	assert.True(t, tl.ran("after"), "a command skipped by if does not skip the rest of the batch")
+
+	// Events
+	require.Equal(t, []string{"skipped"}, eventNames(events["serial/skipped"]))
+	assert.Contains(t, events["serial/skipped"][0].Error, "evaluated to false")
+
+	// JSON results
+	var jr *JSONResult
+
+	for _, c := range res.ToJSON().Results[0].Children {
+		if c.Label == "skipped" {
+			jr = c
+		}
+	}
+
+	require.NotNil(t, jr)
+	assert.Equal(t, "skipped", jr.Status)
+	assert.Contains(t, jr.Error, "evaluated to false")
+
+	// Tree text
+	var buf bytes.Buffer
+	require.NoError(t, res.WriteTextWithOptions(&buf, &OutputOptions{}))
+	assert.Contains(t, buf.String(), "Reason:")
+	assert.Contains(t, buf.String(), "evaluated to false")
+}
+
+func TestIf_EvalErrorFails(t *testing.T) {
+	t.Parallel()
+
+	tl := newTimeline()
+	serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
+	serial.Commands = []Runnable{ifCmd(t, tl, "bad", "int(env.X) > 1")}
+	serial.Commands[0].SetParent(serial)
+
+	res := serial.Run(context.Background())
+	assert.Equal(t, ResultStatusError, res[0].Children[0].Status)
+	assert.False(t, tl.ran("bad"))
+}
+
+func TestIf_StatusFunctionsSeeTheWholeRun(t *testing.T) {
+	t.Parallel()
+
+	tl := newTimeline()
+
+	failing := &SerialBatch{BaseCommand: NewBaseCommand("failing", "", RunOnAlways, nil, nil)}
+	failing.Commands = []Runnable{tl.node("fails", 0, withErr(errGraphTestFailure))}
+
+	cleanup := &SerialBatch{BaseCommand: NewBaseCommand("cleanup", "", RunOnAlways, nil, nil)}
+	cleanup.Commands = []Runnable{
+		ifCmd(t, tl, "on-failure", "failure()"),
+		ifCmd(t, tl, "on-success", "success()"),
+		ifCmd(t, tl, "always", "always()"),
+	}
+
+	top := &ParallelBatch{BaseCommand: NewBaseCommand("top", "", RunOnAlways, nil, nil)}
+	top.Commands = []Runnable{failing}
+
+	// The cleanup batch runs after the failing one, in a different batch.
+	outer := &SerialBatch{BaseCommand: NewBaseCommand("outer", "", RunOnAlways, nil, nil)}
+	outer.Commands = []Runnable{top, cleanup}
+
+	for _, b := range []*SerialBatch{failing, cleanup} {
+		for _, c := range b.Commands {
+			c.SetParent(b)
+		}
+	}
+
+	failing.SetParent(top)
+	top.SetParent(outer)
+	cleanup.SetParent(outer)
+
+	// The cleanup batch would be skipped after the failure by runs_on_condition: success,
+	// so run it on always.
+	cleanup.RunsOnCondition = RunOnAlways
+
+	outer.Run(context.Background())
+
+	assert.True(t, tl.ran("on-failure"), "failure() sees a failure elsewhere in the run")
+	assert.False(t, tl.ran("on-success"))
+	assert.True(t, tl.ran("always"))
+}
+
+func TestIf_StatusFunctionReplacesRunsOnCondition(t *testing.T) {
+	t.Parallel()
+
+	tl := newTimeline()
+	serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
+	serial.Commands = []Runnable{
+		tl.node("fails", 0, withErr(errGraphTestFailure)),
+		tl.node("default", 0),
+		ifCmd(t, tl, "plain-if", "true"),
+		ifCmd(t, tl, "cleanup", "failure()"),
+	}
+
+	for _, c := range serial.Commands {
+		c.SetParent(serial)
+	}
+
+	serial.Run(context.Background())
+
+	assert.False(t, tl.ran("default"))
+	assert.True(t, tl.ran("cleanup"), "an if calling failure() replaces runs_on_condition: success")
+	assert.False(t, tl.ran("plain-if"), "an if without a status function also needs runs_on_condition")
+}
+
+func TestIf_ParallelChildren(t *testing.T) {
+	t.Parallel()
+
+	tl := newTimeline()
+	par := &ParallelBatch{BaseCommand: NewBaseCommand("par", "", RunOnAlways, nil, nil)}
+	par.Commands = []Runnable{ifCmd(t, tl, "no", "false"), ifCmd(t, tl, "yes", "true")}
+
+	for _, c := range par.Commands {
+		c.SetParent(par)
+	}
+
+	res := par.Run(context.Background())
+	assert.Equal(t, ResultStatusSuccess, res[0].Status)
+	assert.Equal(t, ResultStatusSkipped, resultByLabel(t, res[0].Children, "no").Status)
+	assert.True(t, tl.ran("yes"))
+}
+
+func TestIf_GraphDependentsOfSkipped(t *testing.T) {
+	t.Parallel()
+
+	tl := newTimeline()
+	g := newGraph("g",
+		ifCmd(t, tl, "a", "false"),
+		tl.node("b", 0, withDeps("a")),
+		ifCmd(t, tl, "c", "always()", withDeps("a")),
+	)
+
+	res := g.Run(context.Background())
+	assert.Equal(t, ResultStatusSkipped, resultByLabel(t, res[0].Children, "b").Status,
+		"dependents of a skipped command are skipped")
+	assert.True(t, tl.ran("c"), "unless their if calls a status function")
+}
+
+func TestCloneKeepsIf(t *testing.T) {
+	t.Parallel()
+
+	tl := newTimeline()
+	f := ifCmd(t, tl, "a", "false")
+	c, ok := cloneRunnable(f).(*FunctionCommand)
+	require.True(t, ok)
+	require.NotNil(t, c.GetIf())
+	assert.Equal(t, "false", c.GetIf().String())
+}

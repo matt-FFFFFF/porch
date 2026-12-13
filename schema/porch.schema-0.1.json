@@ -50,6 +50,10 @@
                       "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
                       "type": "string"
                     },
+                    "if": {
+                      "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                      "type": "string"
+                    },
                     "runs_on_condition": {
                       "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
                       "type": "string"
@@ -74,14 +78,14 @@
                 },
                 {
                   "type": "object",
-                  "title": "Shell Command",
-                  "description": "Executes a shell command with configurable success and skip exit codes",
+                  "title": "Foreachdirectory Command",
+                  "description": "Executes commands in each directory found by traversing the filesystem.\nDirectories are found based on the specified depth and whether hidden directories are included.\nCommands are executed in parallel or serially based on the specified mode,\nand the working directory for each command can be set relative to the item being processed.\n\nSet \"working_directory_strategy: \\\"item_relative\\\"\" to run commands in the directory of each item.\n\nAdditionally, an environment variable named \"ITEM\" is set to the current item being processed.",
                   "properties": {
                     "type": {
-                      "default": "shell",
+                      "default": "foreachdirectory",
                       "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
                       "enum": [
-                        "shell"
+                        "foreachdirectory"
                       ],
                       "type": "string"
                     },
@@ -89,24 +93,44 @@
                       "description": "Descriptive name for the command",
                       "type": "string"
                     },
-                    "command_line": {
-                      "description": "The command to execute, can be a path or a command name",
+                    "command_group": {
+                      "description": "Reference to a named command group",
                       "type": "string"
                     },
                     "depends_on": {
                       "description": "Ids of sibling commands that must finish before this command starts. Only allowed for commands directly inside a 'graph' command, or at the top level. runs_on_condition is checked against the combined result of the dependencies",
                       "type": "array"
                     },
+                    "depth": {
+                      "description": "Directory traversal depth (0 for unlimited)",
+                      "type": "integer"
+                    },
                     "env": {
                       "description": "Environment variables to set for the command",
                       "type": "object"
+                    },
+                    "fail_fast": {
+                      "description": "In parallel mode, when a directory fails, cancel the directories still running or waiting (defaults to the --fail-fast flag)",
+                      "type": "boolean"
                     },
                     "id": {
                       "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
                       "type": "string"
                     },
-                    "output_file": {
-                      "description": "File to write the full stdout and stderr to. A relative path is resolved against --log-dir when set, otherwise against the directory porch runs in. Overrides the --log-dir file name",
+                    "if": {
+                      "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                      "type": "string"
+                    },
+                    "include_hidden": {
+                      "description": "Whether to include hidden directories in traversal",
+                      "type": "boolean"
+                    },
+                    "max_parallel": {
+                      "description": "In parallel mode, maximum number of directories to process at once (0 for no limit)",
+                      "type": "integer"
+                    },
+                    "mode": {
+                      "description": "Execution mode: 'parallel' or 'serial'",
                       "type": "string"
                     },
                     "runs_on_condition": {
@@ -117,12 +141,87 @@
                       "description": "Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)",
                       "type": "array"
                     },
-                    "skip_exit_codes": {
-                      "description": "Exit codes that indicate skip remaining tasks, defaults to empty",
+                    "skip_on_not_exist": {
+                      "description": "Whether to skip directories that do not exist",
+                      "type": "boolean"
+                    },
+                    "timeout": {
+                      "description": "Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period",
+                      "type": "string"
+                    },
+                    "working_directory": {
+                      "description": "Directory in which the command should be executed",
+                      "type": "string"
+                    },
+                    "working_directory_strategy": {
+                      "description": "Strategy for setting working directory: 'none', 'item_relative', or 'item_absolute'",
+                      "type": "string"
+                    },
+                    "commands": {
+                      "description": "List of commands to execute in each directory",
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "name",
+                    "depth",
+                    "include_hidden",
+                    "mode",
+                    "working_directory_strategy"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "title": "Graph Command",
+                  "description": "Executes a list of commands as a dependency graph: each command starts as soon as the commands named in its depends_on have finished",
+                  "properties": {
+                    "type": {
+                      "default": "graph",
+                      "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
+                      "enum": [
+                        "graph"
+                      ],
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Descriptive name for the command",
+                      "type": "string"
+                    },
+                    "command_group": {
+                      "description": "Reference to a named command group",
+                      "type": "string"
+                    },
+                    "depends_on": {
+                      "description": "Ids of sibling commands that must finish before this command starts. Only allowed for commands directly inside a 'graph' command, or at the top level. runs_on_condition is checked against the combined result of the dependencies",
                       "type": "array"
                     },
-                    "success_exit_codes": {
-                      "description": "Exit codes that indicate success, defaults to 0",
+                    "env": {
+                      "description": "Environment variables to set for the command",
+                      "type": "object"
+                    },
+                    "fail_fast": {
+                      "description": "When a command fails, cancel the commands still running or waiting (defaults to the --fail-fast flag)",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
+                      "type": "string"
+                    },
+                    "if": {
+                      "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                      "type": "string"
+                    },
+                    "max_parallel": {
+                      "description": "Maximum number of commands to run at once (0 for no limit). Commands waiting for their dependencies do not count",
+                      "type": "integer"
+                    },
+                    "runs_on_condition": {
+                      "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
+                      "type": "string"
+                    },
+                    "runs_on_exit_codes": {
+                      "description": "Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)",
                       "type": "array"
                     },
                     "timeout": {
@@ -132,12 +231,86 @@
                     "working_directory": {
                       "description": "Directory in which the command should be executed",
                       "type": "string"
+                    },
+                    "commands": {
+                      "description": "List of commands to execute. Each starts as soon as the commands named in its depends_on have finished",
+                      "type": "array"
                     }
                   },
                   "required": [
                     "type",
-                    "name",
-                    "command_line"
+                    "name"
+                  ]
+                },
+                {
+                  "type": "object",
+                  "title": "Parallel Command",
+                  "description": "Executes a list of commands in parallel (simultaneously)",
+                  "properties": {
+                    "type": {
+                      "default": "parallel",
+                      "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
+                      "enum": [
+                        "parallel"
+                      ],
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Descriptive name for the command",
+                      "type": "string"
+                    },
+                    "command_group": {
+                      "description": "Reference to a named command group",
+                      "type": "string"
+                    },
+                    "depends_on": {
+                      "description": "Ids of sibling commands that must finish before this command starts. Only allowed for commands directly inside a 'graph' command, or at the top level. runs_on_condition is checked against the combined result of the dependencies",
+                      "type": "array"
+                    },
+                    "env": {
+                      "description": "Environment variables to set for the command",
+                      "type": "object"
+                    },
+                    "fail_fast": {
+                      "description": "When a command fails, cancel the commands still running or waiting (defaults to the --fail-fast flag)",
+                      "type": "boolean"
+                    },
+                    "id": {
+                      "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
+                      "type": "string"
+                    },
+                    "if": {
+                      "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                      "type": "string"
+                    },
+                    "max_parallel": {
+                      "description": "Maximum number of commands to run at once (0 for no limit)",
+                      "type": "integer"
+                    },
+                    "runs_on_condition": {
+                      "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
+                      "type": "string"
+                    },
+                    "runs_on_exit_codes": {
+                      "description": "Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)",
+                      "type": "array"
+                    },
+                    "timeout": {
+                      "description": "Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period",
+                      "type": "string"
+                    },
+                    "working_directory": {
+                      "description": "Directory in which the command should be executed",
+                      "type": "string"
+                    },
+                    "commands": {
+                      "description": "List of commands to execute in parallel",
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "name"
                   ]
                 },
                 {
@@ -167,6 +340,10 @@
                     },
                     "id": {
                       "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
+                      "type": "string"
+                    },
+                    "if": {
+                      "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
                       "type": "string"
                     },
                     "output_file": {
@@ -244,6 +421,10 @@
                       "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
                       "type": "string"
                     },
+                    "if": {
+                      "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                      "type": "string"
+                    },
                     "runs_on_condition": {
                       "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
                       "type": "string"
@@ -272,14 +453,14 @@
                 },
                 {
                   "type": "object",
-                  "title": "Parallel Command",
-                  "description": "Executes a list of commands in parallel (simultaneously)",
+                  "title": "Shell Command",
+                  "description": "Executes a shell command with configurable success and skip exit codes",
                   "properties": {
                     "type": {
-                      "default": "parallel",
+                      "default": "shell",
                       "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
                       "enum": [
-                        "parallel"
+                        "shell"
                       ],
                       "type": "string"
                     },
@@ -287,8 +468,8 @@
                       "description": "Descriptive name for the command",
                       "type": "string"
                     },
-                    "command_group": {
-                      "description": "Reference to a named command group",
+                    "command_line": {
+                      "description": "The command to execute, can be a path or a command name",
                       "type": "string"
                     },
                     "depends_on": {
@@ -299,162 +480,16 @@
                       "description": "Environment variables to set for the command",
                       "type": "object"
                     },
-                    "fail_fast": {
-                      "description": "When a command fails, cancel the commands still running or waiting (defaults to the --fail-fast flag)",
-                      "type": "boolean"
-                    },
                     "id": {
                       "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
                       "type": "string"
                     },
-                    "max_parallel": {
-                      "description": "Maximum number of commands to run at once (0 for no limit)",
-                      "type": "integer"
-                    },
-                    "runs_on_condition": {
-                      "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
+                    "if": {
+                      "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
                       "type": "string"
                     },
-                    "runs_on_exit_codes": {
-                      "description": "Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)",
-                      "type": "array"
-                    },
-                    "timeout": {
-                      "description": "Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period",
-                      "type": "string"
-                    },
-                    "working_directory": {
-                      "description": "Directory in which the command should be executed",
-                      "type": "string"
-                    },
-                    "commands": {
-                      "description": "List of commands to execute in parallel",
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "name"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "title": "Graph Command",
-                  "description": "Executes a list of commands as a dependency graph: each command starts as soon as the commands named in its depends_on have finished",
-                  "properties": {
-                    "type": {
-                      "default": "graph",
-                      "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
-                      "enum": [
-                        "graph"
-                      ],
-                      "type": "string"
-                    },
-                    "name": {
-                      "description": "Descriptive name for the command",
-                      "type": "string"
-                    },
-                    "command_group": {
-                      "description": "Reference to a named command group",
-                      "type": "string"
-                    },
-                    "depends_on": {
-                      "description": "Ids of sibling commands that must finish before this command starts. Only allowed for commands directly inside a 'graph' command, or at the top level. runs_on_condition is checked against the combined result of the dependencies",
-                      "type": "array"
-                    },
-                    "env": {
-                      "description": "Environment variables to set for the command",
-                      "type": "object"
-                    },
-                    "fail_fast": {
-                      "description": "When a command fails, cancel the commands still running or waiting (defaults to the --fail-fast flag)",
-                      "type": "boolean"
-                    },
-                    "id": {
-                      "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
-                      "type": "string"
-                    },
-                    "max_parallel": {
-                      "description": "Maximum number of commands to run at once (0 for no limit). Commands waiting for their dependencies do not count",
-                      "type": "integer"
-                    },
-                    "runs_on_condition": {
-                      "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
-                      "type": "string"
-                    },
-                    "runs_on_exit_codes": {
-                      "description": "Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)",
-                      "type": "array"
-                    },
-                    "timeout": {
-                      "description": "Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period",
-                      "type": "string"
-                    },
-                    "working_directory": {
-                      "description": "Directory in which the command should be executed",
-                      "type": "string"
-                    },
-                    "commands": {
-                      "description": "List of commands to execute. Each starts as soon as the commands named in its depends_on have finished",
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "name"
-                  ]
-                },
-                {
-                  "type": "object",
-                  "title": "Foreachdirectory Command",
-                  "description": "Executes commands in each directory found by traversing the filesystem.\nDirectories are found based on the specified depth and whether hidden directories are included.\nCommands are executed in parallel or serially based on the specified mode,\nand the working directory for each command can be set relative to the item being processed.\n\nSet \"working_directory_strategy: \\\"item_relative\\\"\" to run commands in the directory of each item.\n\nAdditionally, an environment variable named \"ITEM\" is set to the current item being processed.",
-                  "properties": {
-                    "type": {
-                      "default": "foreachdirectory",
-                      "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
-                      "enum": [
-                        "foreachdirectory"
-                      ],
-                      "type": "string"
-                    },
-                    "name": {
-                      "description": "Descriptive name for the command",
-                      "type": "string"
-                    },
-                    "command_group": {
-                      "description": "Reference to a named command group",
-                      "type": "string"
-                    },
-                    "depends_on": {
-                      "description": "Ids of sibling commands that must finish before this command starts. Only allowed for commands directly inside a 'graph' command, or at the top level. runs_on_condition is checked against the combined result of the dependencies",
-                      "type": "array"
-                    },
-                    "depth": {
-                      "description": "Directory traversal depth (0 for unlimited)",
-                      "type": "integer"
-                    },
-                    "env": {
-                      "description": "Environment variables to set for the command",
-                      "type": "object"
-                    },
-                    "fail_fast": {
-                      "description": "In parallel mode, when a directory fails, cancel the directories still running or waiting (defaults to the --fail-fast flag)",
-                      "type": "boolean"
-                    },
-                    "id": {
-                      "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
-                      "type": "string"
-                    },
-                    "include_hidden": {
-                      "description": "Whether to include hidden directories in traversal",
-                      "type": "boolean"
-                    },
-                    "max_parallel": {
-                      "description": "In parallel mode, maximum number of directories to process at once (0 for no limit)",
-                      "type": "integer"
-                    },
-                    "mode": {
-                      "description": "Execution mode: 'parallel' or 'serial'",
+                    "output_file": {
+                      "description": "File to write the full stdout and stderr to. A relative path is resolved against --log-dir when set, otherwise against the directory porch runs in. Overrides the --log-dir file name",
                       "type": "string"
                     },
                     "runs_on_condition": {
@@ -465,9 +500,13 @@
                       "description": "Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)",
                       "type": "array"
                     },
-                    "skip_on_not_exist": {
-                      "description": "Whether to skip directories that do not exist",
-                      "type": "boolean"
+                    "skip_exit_codes": {
+                      "description": "Exit codes that indicate skip remaining tasks, defaults to empty",
+                      "type": "array"
+                    },
+                    "success_exit_codes": {
+                      "description": "Exit codes that indicate success, defaults to 0",
+                      "type": "array"
                     },
                     "timeout": {
                       "description": "Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period",
@@ -476,23 +515,12 @@
                     "working_directory": {
                       "description": "Directory in which the command should be executed",
                       "type": "string"
-                    },
-                    "working_directory_strategy": {
-                      "description": "Strategy for setting working directory: 'none', 'item_relative', or 'item_absolute'",
-                      "type": "string"
-                    },
-                    "commands": {
-                      "description": "List of commands to execute in each directory",
-                      "type": "array"
                     }
                   },
                   "required": [
                     "type",
                     "name",
-                    "depth",
-                    "include_hidden",
-                    "mode",
-                    "working_directory_strategy"
+                    "command_line"
                   ]
                 }
               ]
@@ -522,23 +550,19 @@
         "anyOf": [
           {
             "type": "object",
-            "title": "Graph Command",
-            "description": "Executes a list of commands as a dependency graph: each command starts as soon as the commands named in its depends_on have finished",
+            "title": "Copycwdtotemp Command",
+            "description": "Copies the current working directory to a temporary directory. Future working directories will be set to the temporary directory.",
             "properties": {
               "type": {
-                "default": "graph",
+                "default": "copycwdtotemp",
                 "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
                 "enum": [
-                  "graph"
+                  "copycwdtotemp"
                 ],
                 "type": "string"
               },
               "name": {
                 "description": "Descriptive name for the command",
-                "type": "string"
-              },
-              "command_group": {
-                "description": "Reference to a named command group",
                 "type": "string"
               },
               "depends_on": {
@@ -549,17 +573,13 @@
                 "description": "Environment variables to set for the command",
                 "type": "object"
               },
-              "fail_fast": {
-                "description": "When a command fails, cancel the commands still running or waiting (defaults to the --fail-fast flag)",
-                "type": "boolean"
-              },
               "id": {
                 "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
                 "type": "string"
               },
-              "max_parallel": {
-                "description": "Maximum number of commands to run at once (0 for no limit). Commands waiting for their dependencies do not count",
-                "type": "integer"
+              "if": {
+                "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                "type": "string"
               },
               "runs_on_condition": {
                 "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
@@ -576,10 +596,6 @@
               "working_directory": {
                 "description": "Directory in which the command should be executed",
                 "type": "string"
-              },
-              "commands": {
-                "description": "List of commands to execute. Each starts as soon as the commands named in its depends_on have finished",
-                "type": "array"
               }
             },
             "required": [
@@ -626,6 +642,10 @@
               },
               "id": {
                 "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
+                "type": "string"
+              },
+              "if": {
+                "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
                 "type": "string"
               },
               "include_hidden": {
@@ -680,19 +700,23 @@
           },
           {
             "type": "object",
-            "title": "Copycwdtotemp Command",
-            "description": "Copies the current working directory to a temporary directory. Future working directories will be set to the temporary directory.",
+            "title": "Graph Command",
+            "description": "Executes a list of commands as a dependency graph: each command starts as soon as the commands named in its depends_on have finished",
             "properties": {
               "type": {
-                "default": "copycwdtotemp",
+                "default": "graph",
                 "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
                 "enum": [
-                  "copycwdtotemp"
+                  "graph"
                 ],
                 "type": "string"
               },
               "name": {
                 "description": "Descriptive name for the command",
+                "type": "string"
+              },
+              "command_group": {
+                "description": "Reference to a named command group",
                 "type": "string"
               },
               "depends_on": {
@@ -703,9 +727,21 @@
                 "description": "Environment variables to set for the command",
                 "type": "object"
               },
+              "fail_fast": {
+                "description": "When a command fails, cancel the commands still running or waiting (defaults to the --fail-fast flag)",
+                "type": "boolean"
+              },
               "id": {
                 "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
                 "type": "string"
+              },
+              "if": {
+                "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                "type": "string"
+              },
+              "max_parallel": {
+                "description": "Maximum number of commands to run at once (0 for no limit). Commands waiting for their dependencies do not count",
+                "type": "integer"
               },
               "runs_on_condition": {
                 "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
@@ -722,6 +758,10 @@
               "working_directory": {
                 "description": "Directory in which the command should be executed",
                 "type": "string"
+              },
+              "commands": {
+                "description": "List of commands to execute. Each starts as soon as the commands named in its depends_on have finished",
+                "type": "array"
               }
             },
             "required": [
@@ -731,14 +771,14 @@
           },
           {
             "type": "object",
-            "title": "Shell Command",
-            "description": "Executes a shell command with configurable success and skip exit codes",
+            "title": "Parallel Command",
+            "description": "Executes a list of commands in parallel (simultaneously)",
             "properties": {
               "type": {
-                "default": "shell",
+                "default": "parallel",
                 "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
                 "enum": [
-                  "shell"
+                  "parallel"
                 ],
                 "type": "string"
               },
@@ -746,8 +786,8 @@
                 "description": "Descriptive name for the command",
                 "type": "string"
               },
-              "command_line": {
-                "description": "The command to execute, can be a path or a command name",
+              "command_group": {
+                "description": "Reference to a named command group",
                 "type": "string"
               },
               "depends_on": {
@@ -758,13 +798,21 @@
                 "description": "Environment variables to set for the command",
                 "type": "object"
               },
+              "fail_fast": {
+                "description": "When a command fails, cancel the commands still running or waiting (defaults to the --fail-fast flag)",
+                "type": "boolean"
+              },
               "id": {
                 "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
                 "type": "string"
               },
-              "output_file": {
-                "description": "File to write the full stdout and stderr to. A relative path is resolved against --log-dir when set, otherwise against the directory porch runs in. Overrides the --log-dir file name",
+              "if": {
+                "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
                 "type": "string"
+              },
+              "max_parallel": {
+                "description": "Maximum number of commands to run at once (0 for no limit)",
+                "type": "integer"
               },
               "runs_on_condition": {
                 "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
@@ -774,14 +822,6 @@
                 "description": "Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)",
                 "type": "array"
               },
-              "skip_exit_codes": {
-                "description": "Exit codes that indicate skip remaining tasks, defaults to empty",
-                "type": "array"
-              },
-              "success_exit_codes": {
-                "description": "Exit codes that indicate success, defaults to 0",
-                "type": "array"
-              },
               "timeout": {
                 "description": "Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period",
                 "type": "string"
@@ -789,12 +829,15 @@
               "working_directory": {
                 "description": "Directory in which the command should be executed",
                 "type": "string"
+              },
+              "commands": {
+                "description": "List of commands to execute in parallel",
+                "type": "array"
               }
             },
             "required": [
               "type",
-              "name",
-              "command_line"
+              "name"
             ]
           },
           {
@@ -824,6 +867,10 @@
               },
               "id": {
                 "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
+                "type": "string"
+              },
+              "if": {
+                "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
                 "type": "string"
               },
               "output_file": {
@@ -901,6 +948,10 @@
                 "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
                 "type": "string"
               },
+              "if": {
+                "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                "type": "string"
+              },
               "runs_on_condition": {
                 "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
                 "type": "string"
@@ -929,14 +980,14 @@
           },
           {
             "type": "object",
-            "title": "Parallel Command",
-            "description": "Executes a list of commands in parallel (simultaneously)",
+            "title": "Shell Command",
+            "description": "Executes a shell command with configurable success and skip exit codes",
             "properties": {
               "type": {
-                "default": "parallel",
+                "default": "shell",
                 "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
                 "enum": [
-                  "parallel"
+                  "shell"
                 ],
                 "type": "string"
               },
@@ -944,8 +995,8 @@
                 "description": "Descriptive name for the command",
                 "type": "string"
               },
-              "command_group": {
-                "description": "Reference to a named command group",
+              "command_line": {
+                "description": "The command to execute, can be a path or a command name",
                 "type": "string"
               },
               "depends_on": {
@@ -956,17 +1007,17 @@
                 "description": "Environment variables to set for the command",
                 "type": "object"
               },
-              "fail_fast": {
-                "description": "When a command fails, cancel the commands still running or waiting (defaults to the --fail-fast flag)",
-                "type": "boolean"
-              },
               "id": {
                 "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
                 "type": "string"
               },
-              "max_parallel": {
-                "description": "Maximum number of commands to run at once (0 for no limit)",
-                "type": "integer"
+              "if": {
+                "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "File to write the full stdout and stderr to. A relative path is resolved against --log-dir when set, otherwise against the directory porch runs in. Overrides the --log-dir file name",
+                "type": "string"
               },
               "runs_on_condition": {
                 "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
@@ -976,6 +1027,14 @@
                 "description": "Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)",
                 "type": "array"
               },
+              "skip_exit_codes": {
+                "description": "Exit codes that indicate skip remaining tasks, defaults to empty",
+                "type": "array"
+              },
+              "success_exit_codes": {
+                "description": "Exit codes that indicate success, defaults to 0",
+                "type": "array"
+              },
               "timeout": {
                 "description": "Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period",
                 "type": "string"
@@ -983,15 +1042,12 @@
               "working_directory": {
                 "description": "Directory in which the command should be executed",
                 "type": "string"
-              },
-              "commands": {
-                "description": "List of commands to execute in parallel",
-                "type": "array"
               }
             },
             "required": [
               "type",
-              "name"
+              "name",
+              "command_line"
             ]
           }
         ]

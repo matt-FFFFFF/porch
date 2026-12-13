@@ -1,6 +1,6 @@
 +++
 title = "HCL Configuration"
-weight = 4
+weight = 5
 +++
 
 As well as YAML, Porch can read workflows written in HCL, the configuration language used by Terraform.

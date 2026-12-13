@@ -76,6 +76,7 @@ func cloneRunnable(r Runnable) Runnable {
 			MaxParallel: cmd.MaxParallel,
 			FailFast:    cmd.FailFast,
 			deps:        deps,
+			ancestors:   cmd.ancestors, // never changed once set
 		}
 
 		setParent(clonedCommands, clone)
@@ -125,6 +126,7 @@ func cloneBaseCommand(base *BaseCommand) *BaseCommand {
 		Timeout:         base.Timeout,
 		ID:              base.ID,
 		DependsOn:       slices.Clone(base.DependsOn),
+		ifProgram:       base.ifProgram, // never changed once compiled
 		// parent is intentionally not copied - it will be set later
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -58,6 +59,9 @@ type GraphBatch struct {
 	FailFast *bool
 	// deps holds, for each child, the indices of the children it depends on. It is set by Validate.
 	deps [][]int
+	// ancestors holds, for each child, the indices of all the children it depends on directly or
+	// through others, in definition order. It is set by Validate.
+	ancestors [][]int
 }
 
 // Validate checks the ids and dependencies of the children: ids must be unique, every
@@ -107,8 +111,46 @@ func (b *GraphBatch) Validate() error {
 	}
 
 	b.deps = deps
+	b.ancestors = ancestorsOf(deps)
 
 	return nil
+}
+
+// ancestorsOf returns, for each node, every node it depends on directly or transitively, in
+// ascending order. The graph must have no cycles.
+func ancestorsOf(deps [][]int) [][]int {
+	out := make([][]int, len(deps))
+	seen := make([]bool, len(deps))
+
+	var visit func(n int) []int
+
+	visit = func(n int) []int {
+		if seen[n] {
+			return out[n]
+		}
+
+		seen[n] = true
+
+		set := map[int]struct{}{}
+
+		for _, d := range deps[n] {
+			set[d] = struct{}{}
+
+			for _, a := range visit(d) {
+				set[a] = struct{}{}
+			}
+		}
+
+		out[n] = slices.Sorted(maps.Keys(set))
+
+		return out[n]
+	}
+
+	for n := range deps {
+		visit(n)
+	}
+
+	return out
 }
 
 // findCycle returns the nodes of a cycle in the graph, with the first node repeated at the end,
@@ -185,7 +227,7 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 		With("label", label).
 		With("runnableType", "GraphBatch")
 
-	if b.deps == nil {
+	if b.deps == nil || b.ancestors == nil {
 		if err := b.Validate(); err != nil {
 			res := Results{&Result{
 				Label:    b.Label,
@@ -262,7 +304,8 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 				}
 			}
 
-			childResults[i] = b.runChild(ctx, c, b.deps[i], done, childResults, sem, onFinish, logger)
+			childResults[i] = b.runChild(ctx, c, i, done, childResults, sem, onFinish, logger)
+			recordOutcome(ctx, childResults[i])
 		}(i, cmd)
 	}
 
@@ -284,6 +327,8 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 		res[0].ExitCode = -1
 	}
 
+	res[0].exports = mergeChildExports(childResults)
+
 	res[0].markTimes(start)
 
 	if rep := b.GetProgressReporter(); rep != nil {
@@ -299,13 +344,15 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 func (b *GraphBatch) runChild(
 	ctx context.Context,
 	c Runnable,
-	deps []int,
+	i int,
 	done []chan struct{},
 	childResults []Results,
 	sem chan struct{},
 	onFinish func(Results),
 	logger *slog.Logger,
 ) Results {
+	deps := b.deps[i]
+
 	for _, d := range deps {
 		select {
 		case <-done[d]:
@@ -320,31 +367,16 @@ func (b *GraphBatch) runChild(
 
 	prev := dependencyStatus(childResults, deps)
 
-	switch c.ShouldRun(prev) {
-	case ShouldRunActionSkip:
-		r := &Result{
-			Label:  c.GetLabel(),
-			Status: ResultStatusSkipped,
-			Error:  ErrSkipIntentional,
-			Cwd:    c.GetCwd(),
-			Type:   c.GetType(),
-		}
+	// The child sees what its dependencies, and theirs, exported: never what a command it does not
+	// depend on exported, even one that has finished.
+	ancestorExports := make([]*Exports, 0, len(b.ancestors[i]))
+	for _, a := range b.ancestors[i] {
+		ancestorExports = append(ancestorExports, exportsOf(childResults[a]))
+	}
 
-		ReportSkipped(c.GetProgressReporter(), r, "Command skipped intentionally")
+	ctx = withScope(ctx, scopeFrom(ctx).With(mergeExports(ancestorExports...)))
 
-		return Results{r}
-
-	case ShouldRunActionError:
-		r := &Result{
-			Label:  c.GetLabel(),
-			Status: ResultStatusSkipped,
-			Error:  ErrSkipOnError,
-			Cwd:    c.GetCwd(),
-			Type:   c.GetType(),
-		}
-
-		ReportSkipped(c.GetProgressReporter(), r, "Command skipped because of the result of its dependencies")
-
+	if r := checkRun(ctx, c, prev, true, "Command skipped because of the result of its dependencies"); r != nil {
 		return Results{r}
 	}
 
@@ -394,6 +426,11 @@ func dependencyStatus(childResults []Results, deps []int) CommandStatus {
 		}
 
 		r := childResults[d][0]
+
+		// A dependency that skipped itself counts as a success, so its dependents run.
+		if r.Status == ResultStatusSkipped && errors.Is(r.Error, ErrSelfSkipped) {
+			r = &Result{Status: ResultStatusSuccess}
+		}
 
 		if first == nil {
 			first = r

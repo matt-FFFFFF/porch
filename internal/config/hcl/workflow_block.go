@@ -150,6 +150,7 @@ type CommandBlock struct {
 	Timeout          string            `hcl:"timeout,optional"`
 	ID               string            `hcl:"id,optional"`
 	DependsOn        []string          `hcl:"depends_on,optional"`
+	If               string            `hcl:"if,optional"`
 
 	// Parallel and foreachdirectory (parallel mode) attributes
 	MaxParallel int   `hcl:"max_parallel,optional"`

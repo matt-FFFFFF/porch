@@ -53,6 +53,8 @@ type gobResult struct {
 	StartedAt  time.Time     `json:"started_at,omitzero"`
 	FinishedAt time.Time     `json:"finished_at,omitzero"`
 	Duration   time.Duration `json:"duration,omitempty"`
+	// Outputs, added after the timing fields.
+	Outputs map[string]string `json:"outputs,omitempty"`
 }
 
 // Result represents the outcome of running a command or batch.
@@ -74,6 +76,10 @@ type Result struct {
 	Children Results
 	// New working directory, if changed. Only processed by serial batches.
 	newCwd string
+	// exports holds what the command or batch passes on to the commands that run after it.
+	exports *Exports
+	// Outputs holds the outputs the command set through PORCH_OUTPUT.
+	Outputs map[string]string
 	// The working directory at the time of execution
 	Cwd string
 	// The type of the runnable that produced this result
@@ -164,6 +170,7 @@ func (r *Result) GobEncode() ([]byte, error) {
 		StartedAt:  r.StartedAt,
 		FinishedAt: r.FinishedAt,
 		Duration:   r.Duration,
+		Outputs:    r.Outputs,
 	}
 
 	// Convert error to string
@@ -207,6 +214,7 @@ func (r *Result) GobDecode(data []byte) error {
 	r.StartedAt = gr.StartedAt
 	r.FinishedAt = gr.FinishedAt
 	r.Duration = gr.Duration
+	r.Outputs = gr.Outputs
 
 	// Convert error message back to error
 	if gr.HasError {

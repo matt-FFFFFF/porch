@@ -70,6 +70,46 @@ commands:
     runs_on_exit_codes: [3, 4, 5] # Run on critical codes
 ```
 
+## If Expressions
+
+A command with an `if` field runs only when the expression is true. Otherwise it is recorded as **skipped**, with the expression as the reason, in the results tree, the JSON results and the progress events. A command skipped this way does not skip the rest of its batch.
+
+```yaml
+- type: "shell"
+  name: "Go tests"
+  if: "exists('go.mod') && env.SKIP_TESTS != 'true'"
+  command_line: "go test ./..."
+```
+
+Expressions use the [expr language](https://expr-lang.org/docs/language-definition) and can read:
+
+| Expression                     | Value                                                                                   |
+| ------------------------------ | --------------------------------------------------------------------------------------- |
+| `env.NAME`                     | An environment variable the command will see, or `""` when it is not set               |
+| `commands.<id>.outputs.<name>` | An output of an earlier command, or `""` (see [Passing Data]({{% relref "data-flow" %}})) |
+| `exists('path')`               | Whether a file or directory exists, relative to the command's working directory        |
+| `success()`                    | No command in the whole run has failed or been cancelled so far                         |
+| `failure()`                    | A command somewhere in the run has failed                                               |
+| `cancelled()`                  | A command in the run was cancelled, or porch was interrupted                            |
+| `always()`                     | Always true                                                                             |
+
+The expression may also be written as `§{{ ... }}`, as in GitHub Actions. An expression that can't be evaluated fails the command, and one with a syntax error is reported when the configuration is loaded.
+
+### How `if` and `runs_on_condition` combine
+
+- An `if` that calls `success()`, `failure()`, `cancelled()` or `always()` **replaces** `runs_on_condition`. Unlike `runs_on_condition`, those functions see the whole run, not just the previous command in the batch. That lets a cleanup step run "if anything in this run has failed so far":
+
+  ```yaml
+  - type: "shell"
+    name: "Collect logs"
+    if: "failure()"
+    command_line: "./collect-logs.sh"
+  ```
+
+- Any other `if` is checked after `runs_on_condition`, so both must allow the command to run.
+- In a `parallel` batch only `if` is checked, since there is no previous command.
+- In a `graph`, a command whose dependency was skipped is skipped too, unless its `if` calls a status function.
+
 ## Skip Controls
 
 Porch allows commands to intentionally skip remaining tasks in the current batch using **skip exit codes**. This is useful for optional steps or early termination scenarios.
@@ -131,6 +171,23 @@ commands:
     # Also skipped if feature flag is not set
 ```
 
+### Skipping Only the Current Command
+
+A command that exits with code **78** is recorded as skipped, but unlike `skip_exit_codes` the rest of its batch still runs, as if the command had not run. In a graph, the commands that depend on it run as if it had succeeded.
+
+```yaml
+- type: "shell"
+  name: "Publish docs"
+  command_line: |
+    if [ -z "$DOCS_TOKEN" ]; then
+      echo "No DOCS_TOKEN, skipping" >&2
+      exit 78
+    fi
+    ./publish-docs.sh
+```
+
+`success_exit_codes` and `skip_exit_codes` take precedence if they list 78.
+
 ## Success Exit Codes
 
 By default, only exit code `0` indicates success. You can customize this using `success_exit_codes`:
@@ -152,9 +209,10 @@ commands:
 
 When a command exits, Porch evaluates exit codes in this order:
 
-1. **Skip codes** (`skip_exit_codes`): If matched, skip remaining commands
-2. **Success codes** (`success_exit_codes`): If matched, continue normally
-3. **Default**: Any other exit code is treated as a failure
+1. **Success codes** (`success_exit_codes`): If matched, continue normally
+2. **Skip codes** (`skip_exit_codes`): If matched, skip remaining commands
+3. **Exit code 78**: Mark only this command as skipped
+4. **Default**: Any other exit code is treated as a failure
 
 ## Error Handling
 

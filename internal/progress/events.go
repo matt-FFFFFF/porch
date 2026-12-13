@@ -83,15 +83,6 @@ type Reporter interface {
 	Close()
 }
 
-// Listener receives progress events from commands.
-// TUI implementations and other monitoring systems implement this interface.
-type Listener interface {
-	// OnEvent is called when a progress event is received.
-	// Implementations should handle events quickly to avoid blocking
-	// the reporting goroutine.
-	OnEvent(event Event)
-}
-
 // NullReporter is a no-op implementation of Reporter.
 // Used when progress reporting is not needed.
 type NullReporter struct{}

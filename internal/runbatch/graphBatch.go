@@ -253,12 +253,16 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 			defer wg.Done()
 			defer close(done[i])
 
-			childResults[i] = b.runChild(ctx, c, b.deps[i], done, childResults, sem, logger)
-
-			if failFast && childResults[i].HasError() {
-				logger.Debug("child failed, cancelling remaining children (fail_fast)", "child", c.GetLabel())
-				cancel(ErrFailFast)
+			// onFinish runs while the child still holds its max_parallel slot, so with fail-fast
+			// no queued sibling can take the slot and start before the batch is cancelled.
+			onFinish := func(r Results) {
+				if failFast && r.HasError() {
+					logger.Debug("child failed, cancelling remaining children (fail_fast)", "child", c.GetLabel())
+					cancel(ErrFailFast)
+				}
 			}
+
+			childResults[i] = b.runChild(ctx, c, b.deps[i], done, childResults, sem, onFinish, logger)
 		}(i, cmd)
 	}
 
@@ -299,6 +303,7 @@ func (b *GraphBatch) runChild(
 	done []chan struct{},
 	childResults []Results,
 	sem chan struct{},
+	onFinish func(Results),
 	logger *slog.Logger,
 ) Results {
 	for _, d := range deps {
@@ -358,7 +363,10 @@ func (b *GraphBatch) runChild(
 
 	logger.Debug("dependencies finished, starting child", "child", c.GetLabel())
 
-	return c.Run(ctx)
+	r := c.Run(ctx)
+	onFinish(r)
+
+	return r
 }
 
 // notStarted builds and reports the result of a child that was stopped before it started.

@@ -471,3 +471,32 @@ func TestGraphBatch_SuccessfulDependencyKeepsExitCodeAndError(t *testing.T) {
 	assert.True(t, tl.ran("on-two"), "exit-codes sees the allowed exit code of its dependency")
 	assert.True(t, tl.ran("after-allowed"), "a success with an allowed nonzero exit code still counts as success")
 }
+
+// With max_parallel and fail-fast, a failing child cancels the batch before it gives up its slot,
+// so no queued sibling starts after the failure.
+func TestGraphBatch_FailFastWithMaxParallel(t *testing.T) {
+	failFast := true
+
+	for range 25 {
+		tl := newTimeline()
+		g := newGraph("graph",
+			tl.node("fail", 0, withErr(errGraphTestFailure)),
+			tl.node("b", 0),
+			tl.node("c", 0),
+			tl.node("d", 0),
+		)
+		g.MaxParallel = 1
+		g.FailFast = &failFast
+
+		res := g.Run(context.Background())
+		require.Equal(t, ResultStatusError, res[0].Status)
+
+		_, failEnd := tl.times("fail")
+
+		for _, name := range []string{"b", "c", "d"} {
+			if start, _ := tl.times(name); !start.IsZero() {
+				assert.True(t, start.Before(failEnd), "%s started after the failing command finished", name)
+			}
+		}
+	}
+}

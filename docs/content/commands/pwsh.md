@@ -18,6 +18,7 @@ The `pwsh` command executes PowerShell scripts with full environment control and
 - **`working_directory`**: Directory to execute the command in
 - **`env`**: Environment variables as key-value pairs
 - **`runs_on_condition`**: When to run (`success`, `error`, `always`, `exit-codes`)
+- **`if`**: Expression that must be true for the command to run, see [Flow Control]({{% relref "basics/flow-control" %}})
 - **`runs_on_exit_codes`**: Specific exit codes that trigger execution
 - **`success_exit_codes`**: Exit codes indicating success (defaults to `[0]`)
 - **`skip_exit_codes`**: Exit codes that skip remaining commands

@@ -1,0 +1,61 @@
+# Passing data between commands, and if expressions (macOS and Linux).
+# Run with: porch run -f examples/data-flow.yaml
+name: "Data flow"
+commands:
+  - type: "shell"
+    name: "Version"
+    id: "version"
+    command_line: |
+      echo "version=1.2.3" >> "$PORCH_OUTPUT"
+      {
+        echo "notes<<EOF"
+        echo "first line"
+        echo "second line"
+        echo "EOF"
+      } >> "$PORCH_OUTPUT"
+      echo "BUILD_MODE=release" >> "$PORCH_ENV"
+
+  - type: "graph"
+    name: "Build"
+    commands:
+      - type: "shell"
+        name: "Compile"
+        id: "compile"
+        env:
+          VERSION: "${{ commands.version.outputs.version }}"
+        command_line: |
+          echo "compiling $VERSION in $BUILD_MODE mode"
+          echo "artifact=app-$VERSION.tar.gz" >> "$PORCH_OUTPUT"
+
+      - type: "shell"
+        name: "Package"
+        depends_on: ["compile"]
+        env:
+          ARTIFACT: "${{ commands.compile.outputs.artifact }}"
+        command_line: echo "packaging $ARTIFACT"
+
+      - type: "shell"
+        name: "Lint"
+        if: "exists('go.mod')"
+        command_line: echo "linting"
+
+  - type: "shell"
+    name: "Publish docs"
+    command_line: |
+      if [ -z "$DOCS_TOKEN" ]; then
+        echo "No DOCS_TOKEN, skipping" >&2
+        exit 78
+      fi
+      echo "publishing"
+
+  - type: "shell"
+    name: "Release notes"
+    if: "commands.version.outputs.notes != ''"
+    env:
+      NOTES: "${{ commands.version.outputs.notes }}"
+    command_line: printf '%s\n' "$NOTES"
+
+  - type: "shell"
+    name: "Collect logs on failure"
+    if: "failure()"
+    command_line: echo "collecting logs"

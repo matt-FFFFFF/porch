@@ -58,6 +58,13 @@ type GraphBatch struct {
 	FailFast *bool
 	// deps holds, for each child, the indices of the children it depends on. It is set by Validate.
 	deps [][]int
+	// ancestors holds, for each child, the indices of all the children it depends on directly or
+	// through others, dependencies first (see order). It is set by Validate.
+	ancestors [][]int
+	// order lists the children dependencies first, ties broken by definition order. Exports are
+	// merged in this order, so a command's values replace those of the commands it depends on.
+	// It is set by Validate.
+	order []int
 }
 
 // Validate checks the ids and dependencies of the children: ids must be unique, every
@@ -107,8 +114,96 @@ func (b *GraphBatch) Validate() error {
 	}
 
 	b.deps = deps
+	b.order = topoOrder(deps)
+	b.ancestors = ancestorsOf(deps, b.order)
 
 	return nil
+}
+
+// topoOrder returns the nodes dependencies first; among nodes that are ready at the same time,
+// the lowest index comes first. The graph must have no cycles.
+func topoOrder(deps [][]int) []int {
+	pending := make([]int, len(deps))
+	dependents := make([][]int, len(deps))
+
+	for n, ds := range deps {
+		pending[n] = len(ds)
+		for _, d := range ds {
+			dependents[d] = append(dependents[d], n)
+		}
+	}
+
+	order := make([]int, 0, len(deps))
+	done := make([]bool, len(deps))
+
+	for len(order) < len(deps) {
+		next := -1
+
+		for n := range deps {
+			if !done[n] && pending[n] == 0 {
+				next = n
+
+				break
+			}
+		}
+
+		if next < 0 {
+			break // a cycle; Validate reports it before this is called
+		}
+
+		done[next] = true
+		order = append(order, next)
+
+		for _, m := range dependents[next] {
+			pending[m]--
+		}
+	}
+
+	return order
+}
+
+// ancestorsOf returns, for each node, every node it depends on directly or transitively, in the
+// given order. The graph must have no cycles.
+func ancestorsOf(deps [][]int, order []int) [][]int {
+	out := make([][]int, len(deps))
+	seen := make([]bool, len(deps))
+
+	var visit func(n int) []int
+
+	visit = func(n int) []int {
+		if seen[n] {
+			return out[n]
+		}
+
+		seen[n] = true
+
+		set := map[int]struct{}{}
+
+		for _, d := range deps[n] {
+			set[d] = struct{}{}
+
+			for _, a := range visit(d) {
+				set[a] = struct{}{}
+			}
+		}
+
+		anc := make([]int, 0, len(set))
+		for _, o := range order {
+			if _, ok := set[o]; ok {
+				anc = append(anc, o)
+			}
+		}
+
+		out[n] = anc
+
+		return out[n]
+	}
+
+	for n := range deps {
+		visit(n)
+	}
+
+	return out
 }
 
 // findCycle returns the nodes of a cycle in the graph, with the first node repeated at the end,
@@ -185,7 +280,7 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 		With("label", label).
 		With("runnableType", "GraphBatch")
 
-	if b.deps == nil {
+	if b.deps == nil || b.ancestors == nil || b.order == nil {
 		if err := b.Validate(); err != nil {
 			res := Results{&Result{
 				Label:    b.Label,
@@ -256,13 +351,18 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 			// onFinish runs while the child still holds its max_parallel slot, so with fail-fast
 			// no queued sibling can take the slot and start before the batch is cancelled.
 			onFinish := func(r Results) {
+				// Record the outcome before the slot is released, so the next command to take it
+				// sees this one in success() and failure().
+				recordOutcome(ctx, r)
+
 				if failFast && r.HasError() {
 					logger.Debug("child failed, cancelling remaining children (fail_fast)", "child", c.GetLabel())
 					cancel(ErrFailFast)
 				}
 			}
 
-			childResults[i] = b.runChild(ctx, c, b.deps[i], done, childResults, sem, onFinish, logger)
+			childResults[i] = b.runChild(ctx, c, i, done, childResults, sem, onFinish, logger)
+			recordOutcome(ctx, childResults[i])
 		}(i, cmd)
 	}
 
@@ -284,6 +384,13 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 		res[0].ExitCode = -1
 	}
 
+	ordered := make([]Results, len(b.order))
+	for k, n := range b.order {
+		ordered[k] = childResults[n]
+	}
+
+	res[0].exports = mergeChildExports(ordered)
+
 	res[0].markTimes(start)
 
 	if rep := b.GetProgressReporter(); rep != nil {
@@ -299,13 +406,15 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 func (b *GraphBatch) runChild(
 	ctx context.Context,
 	c Runnable,
-	deps []int,
+	i int,
 	done []chan struct{},
 	childResults []Results,
 	sem chan struct{},
 	onFinish func(Results),
 	logger *slog.Logger,
 ) Results {
+	deps := b.deps[i]
+
 	for _, d := range deps {
 		select {
 		case <-done[d]:
@@ -318,36 +427,8 @@ func (b *GraphBatch) runChild(
 		return b.notStarted(ctx, c, reason)
 	}
 
-	prev := dependencyStatus(childResults, deps)
-
-	switch c.ShouldRun(prev) {
-	case ShouldRunActionSkip:
-		r := &Result{
-			Label:  c.GetLabel(),
-			Status: ResultStatusSkipped,
-			Error:  ErrSkipIntentional,
-			Cwd:    c.GetCwd(),
-			Type:   c.GetType(),
-		}
-
-		ReportSkipped(c.GetProgressReporter(), r, "Command skipped intentionally")
-
-		return Results{r}
-
-	case ShouldRunActionError:
-		r := &Result{
-			Label:  c.GetLabel(),
-			Status: ResultStatusSkipped,
-			Error:  ErrSkipOnError,
-			Cwd:    c.GetCwd(),
-			Type:   c.GetType(),
-		}
-
-		ReportSkipped(c.GetProgressReporter(), r, "Command skipped because of the result of its dependencies")
-
-		return Results{r}
-	}
-
+	// Take a max_parallel slot before deciding whether to run, so a status function in the if
+	// expression sees the outcome of every command that ran before the slot was free.
 	if sem != nil {
 		select {
 		case sem <- struct{}{}:
@@ -359,6 +440,25 @@ func (b *GraphBatch) runChild(
 		if reason := notStartedReason(ctx); reason != nil {
 			return b.notStarted(ctx, c, reason)
 		}
+	}
+
+	prev := dependencyStatus(childResults, deps)
+
+	// The child sees what its dependencies, and theirs, exported: never what a command it does not
+	// depend on exported, even one that has finished.
+	ancestorExports := make([]*Exports, 0, len(b.ancestors[i]))
+	for _, a := range b.ancestors[i] {
+		ancestorExports = append(ancestorExports, exportsOf(childResults[a]))
+	}
+
+	ctx = withScope(ctx, scopeFrom(ctx).With(mergeExports(ancestorExports...)))
+
+	if r := checkRun(ctx, c, prev, true, "Command skipped because of the result of its dependencies"); r != nil {
+		// An if expression that could not be evaluated is a failure, so fail-fast applies.
+		res := Results{r}
+		onFinish(res)
+
+		return res
 	}
 
 	logger.Debug("dependencies finished, starting child", "child", c.GetLabel())
@@ -394,6 +494,11 @@ func dependencyStatus(childResults []Results, deps []int) CommandStatus {
 		}
 
 		r := childResults[d][0]
+
+		// A dependency that skipped itself counts as a success, so its dependents run.
+		if r.Status == ResultStatusSkipped && errors.Is(r.Error, ErrSelfSkipped) {
+			r = &Result{Status: ResultStatusSuccess}
+		}
 
 		if first == nil {
 			first = r

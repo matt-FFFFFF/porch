@@ -28,6 +28,11 @@ version = "0.54.0"
 backend = "go:golang.org/x/tools/cmd/deadcode"
 specifiers = ["0.54.0"]
 
+[[tools."go:golang.org/x/tools/gopls"]]
+version = "0.25.0"
+backend = "go:golang.org/x/tools/gopls"
+specifiers = ["0.25.0"]
+
 [[tools."go:golang.org/x/vuln/cmd/govulncheck"]]
 version = "1.10.0"
 backend = "go:golang.org/x/vuln/cmd/govulncheck"

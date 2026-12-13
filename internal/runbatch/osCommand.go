@@ -85,7 +85,7 @@ func (c *OSCommand) SetPrepare(fn PrepareFunc) {
 }
 
 // Run implements the Runnable interface for OSCommand.
-func (c *OSCommand) Run(ctx context.Context) Results {
+func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	ctx = ensureRunOptions(ctx)
 
 	fullLabel := FullLabel(c)
@@ -98,7 +98,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	// Register the command's values of the masked variables before anything can print or log them.
 	// porch's own values were registered when the run options were created.
-	envForLog := opts.maskEnv(c.Env)
+	opts.maskEnv(c.Env)
 
 	maskedArgs := make([]string, len(c.Args))
 	for i, a := range c.Args {
@@ -122,6 +122,18 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	}
 
 	defer release()
+
+	// Record the outcome in the run state before the process slot is released (deferred calls run
+	// last first), so a command that takes the slot next sees it in success() and failure().
+	defer func() { recordOutcome(ctx, results) }()
+
+	// An if that calls a status function is evaluated now that the command has a process slot,
+	// since the status of the run may have changed while it waited (see checkRun).
+	if opts.procSem != nil {
+		if r := statusIfAfterSlot(ctx, c); r != nil {
+			return Results{r}
+		}
+	}
 
 	timeout := c.Timeout
 	if timeout <= 0 {
@@ -174,11 +186,16 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		Type:     c.GetType(),
 	}
 
-	env := os.Environ()
+	// Expand placeholders in the command's env values, then layer porch's environment, what earlier
+	// commands exported, and the command's own env.
+	cmdEnv, env, err := expandCommandEnv(ctx, c.Env)
+	if err != nil {
+		return c.failBeforeStart(ctx, res, err, logCh)
+	}
 
-	for k, v := range c.Env {
+	envForLog := opts.maskEnv(cmdEnv)
+	for k := range cmdEnv {
 		logger.Debug("adding environment variable", "key", k, "value", envForLog[k])
-		env = append(env, fmt.Sprintf("%s=%s", k, v))
 	}
 
 	// The log file, if any, is created before the process starts, so a command whose output
@@ -262,6 +279,15 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		}
 	}
 
+	data, err := newDataPipes()
+	if err != nil {
+		return c.failBeforeStart(ctx, res, err, logCh)
+	}
+
+	defer data.closeAll()
+
+	env = buildEnv(env, nil, data.envVars())
+
 	execName := filepath.Base(c.Path)
 	args := slices.Concat([]string{execName}, runArgs)
 
@@ -272,7 +298,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	ps, err := os.StartProcess(c.Path, args, &os.ProcAttr{
 		Dir:   c.GetCwd(),
 		Env:   env,
-		Files: []*os.File{stdin, wOut, wErr},
+		Files: slices.Concat([]*os.File{stdin, wOut, wErr}, data.childFiles()),
 		Sys:   sysProcAttr(),
 	})
 
@@ -288,6 +314,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	}
 
 	logger.Debug("process started", "pid", ps.Pid)
+
+	data.start()
 
 	// Read stdout and stderr at the same time, so a command that writes a lot to one can't block
 	// on a full pipe. The pipelines never fail a write, so the pipes are always drained.
@@ -527,6 +555,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	go func() {
 		<-stdoutDone
 		<-stderrDone
+		data.finish(dataDrainGrace)
+		<-data.doneCh()
 		close(drained)
 	}()
 
@@ -543,7 +573,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 			killErr = stopCause(ctx)
 		}
 
-		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), graceful, rOut, rErr)
+		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), graceful,
+			slices.Concat([]*os.File{rOut, rErr}, data.readerFiles())...)
 	case <-signalbroker.Interrupted(ctx):
 		logger.Debug("interrupted while draining output, stopping remaining processes in group", "pid", ps.Pid)
 
@@ -551,7 +582,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 			killErr = ErrSignalReceived
 		}
 
-		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), graceful, rOut, rErr)
+		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), graceful,
+			slices.Concat([]*os.File{rOut, rErr}, data.readerFiles())...)
 	}
 
 	res.markTimes(startTime)
@@ -582,6 +614,12 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 		res.Error = ErrSkipIntentional
 		res.Status = ResultStatusSuccess
+	// The command marked itself as skipped. The rest of its batch still runs.
+	case res.ExitCode == SelfSkipExitCode && res.Error == nil:
+		logger.Debug("process exit code marks the command as skipped", "exitCode", res.ExitCode)
+
+		res.Error = ErrSelfSkipped
+		res.Status = ResultStatusSkipped
 	// Exit code is not successful or process error is not nil. Return error.
 	// A non-zero exit code does not generate an error, so this needs to be an OR.
 	case res.Error != nil || !slices.Contains(c.SuccessExitCodes, res.ExitCode):
@@ -593,6 +631,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 		res.Status = ResultStatusError
 	}
+
+	c.collectExports(res, data, opts)
 
 	res.StdOut = stdoutBuf.Bytes()
 	res.StdErr = stderrBuf.Bytes()
@@ -607,7 +647,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	if maskErr := errors.Join(stdoutPipe.Err(), stderrPipe.Err()); maskErr != nil {
 		res.Error = errors.Join(res.Error, maskErr)
 
-		if res.Status == ResultStatusSuccess {
+		if res.Status == ResultStatusSuccess || res.Status == ResultStatusSkipped {
 			res.Status = ResultStatusError
 			res.ExitCode = -1
 		}
@@ -629,7 +669,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		if logErr != nil {
 			res.Error = errors.Join(res.Error, fmt.Errorf("%w %s: %s", ErrLogWrite, res.LogFile, masks.Mask(logErr.Error())))
 
-			if res.Status == ResultStatusSuccess {
+			if res.Status == ResultStatusSuccess || res.Status == ResultStatusSkipped {
 				res.Status = ResultStatusError
 				res.ExitCode = -1
 			}
@@ -649,6 +689,36 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	}
 
 	return Results{res}
+}
+
+// collectExports parses what the command wrote to PORCH_OUTPUT, PORCH_ENV and PORCH_PATH into
+// the result. Malformed or oversized data fails a command that otherwise succeeded or skipped itself.
+func (c *OSCommand) collectExports(res *Result, data *dataPipes, opts *RunOptions) {
+	exports, outputs, err := data.exports(c.ID)
+	if err != nil {
+		// What the command wrote, such as a heredoc delimiter, may hold a masked value.
+		res.Error = errors.Join(res.Error, maskError(opts, err))
+
+		if res.Status == ResultStatusSuccess || res.Status == ResultStatusSkipped {
+			res.Status = ResultStatusError
+			res.ExitCode = -1
+		}
+
+		return
+	}
+
+	if exports != nil {
+		opts.maskEnv(exports.Env) // registers the values of masked variables
+	}
+
+	res.exports = exports
+
+	if len(outputs) > 0 {
+		res.Outputs = make(map[string]string, len(outputs))
+		for k, v := range outputs {
+			res.Outputs[k] = opts.Masks.Mask(v)
+		}
+	}
 }
 
 // failBeforeStart completes a command that failed before its process started: it runs the

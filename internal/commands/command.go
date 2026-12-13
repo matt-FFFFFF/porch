@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
+	"github.com/matt-FFFFFF/porch/internal/expression"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 )
 
@@ -38,6 +39,8 @@ var (
 	ErrDependsOnOutsideGraph = errors.New(
 		"depends_on is only allowed on commands directly inside a 'graph' command, or at the top level",
 	)
+	// ErrInvalidExpression is returned when an if expression or an env placeholder is invalid.
+	ErrInvalidExpression = errors.New("invalid expression")
 	// ErrInvalidMaxParallel is returned when max_parallel is negative.
 	ErrInvalidMaxParallel = errors.New("max_parallel must be zero (no limit) or a positive number")
 	// ErrFailedToCreateRunnable is returned when a runnable command cannot be created.
@@ -107,7 +110,27 @@ func (d *BaseDefinition) ToBaseCommand(
 
 	base.Timeout = timeout
 
+	if err := setConditions(base, d.Name, d.If, d.Env); err != nil {
+		return nil, errors.Join(ErrYamlUnmarshal, err)
+	}
+
 	return base, nil
+}
+
+// setConditions compiles the if expression onto base and checks the placeholders in env values,
+// so a mistake is reported when the configuration is loaded.
+func setConditions(base *runbatch.BaseCommand, name, ifExpr string, env map[string]string) error {
+	if err := base.SetIf(ifExpr); err != nil {
+		return fmt.Errorf("%w: command %q: if: %w", ErrInvalidExpression, name, err)
+	}
+
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		if err := expression.CheckPlaceholders(env[k]); err != nil {
+			return fmt.Errorf("%w: command %q: env %s: %w", ErrInvalidExpression, name, k, err)
+		}
+	}
+
+	return nil
 }
 
 // checkDependsOnParent returns ErrDependsOnOutsideGraph if dependsOn is set and the parent is not a graph batch.
@@ -187,6 +210,10 @@ func HclCommandToBaseCommand(
 	}
 
 	base.Timeout = timeout
+
+	if err := setConditions(base, hclCommand.Name, hclCommand.If, hclCommand.Env); err != nil {
+		return nil, errors.Join(ErrHclConfig, err)
+	}
 
 	return base, nil
 }

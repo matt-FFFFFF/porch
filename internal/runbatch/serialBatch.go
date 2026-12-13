@@ -62,6 +62,9 @@ func (b *SerialBatch) Run(ctx context.Context) Results {
 
 	results := make(Results, 0, len(b.Commands))
 	newCwd := ""
+	scope := scopeFrom(ctx)
+
+	var exports []*Exports
 
 	prevState := CommandStatus{
 		State:    ResultStatusSuccess,
@@ -100,43 +103,37 @@ OuterLoop:
 				"env", runOptionsFrom(ctx).maskEnv(b.Env))
 			cmd.InheritEnv(b.Env)
 
-			switch cmd.ShouldRun(prevState) {
-			case ShouldRunActionSkip:
-				r := &Result{
-					Label:  cmd.GetLabel(),
-					Status: ResultStatusSkipped,
-					Error:  ErrSkipIntentional,
-					Cwd:    cmd.GetCwd(),
-					Type:   cmd.GetType(),
+			childCtx := withScope(ctx, scope)
+
+			if r := checkRun(childCtx, cmd, prevState, true, "Command skipped due to previous error"); r != nil {
+				recordOutcome(ctx, Results{r})
+
+				// A skipped command leaves the previous state as it was; one whose if expression
+				// could not be evaluated failed, so the commands after it see the failure.
+				if r.Status != ResultStatusSkipped {
+					prevState = CommandStatus{State: r.Status, ExitCode: r.ExitCode, Err: r.Error}
 				}
-
-				ReportSkipped(cmd.GetProgressReporter(), r, "Command skipped intentionally")
-
-				results = append(results, r)
-
-				continue OuterLoop
-
-			case ShouldRunActionError:
-				r := &Result{
-					Label:  cmd.GetLabel(),
-					Status: ResultStatusSkipped,
-					Error:  ErrSkipOnError,
-					Cwd:    cmd.GetCwd(),
-					Type:   cmd.GetType(),
-				}
-
-				ReportSkipped(cmd.GetProgressReporter(), r, "Command skipped due to previous error")
 
 				results = append(results, r)
 
 				continue OuterLoop
 			}
 
-			childResults := cmd.Run(ctx)
+			childResults := cmd.Run(childCtx)
+			recordOutcome(ctx, childResults)
 
-			prevState.State = childResults[0].Status
-			prevState.ExitCode = childResults[0].ExitCode
-			prevState.Err = childResults[0].Error
+			// What the command exported is seen by the commands after it.
+			scope = scope.With(exportsOf(childResults))
+			exports = append(exports, exportsOf(childResults))
+
+			// A command that skipped itself leaves the previous state as it was, so the rest of the
+			// batch runs as if it had not run.
+			// The same goes for one whose if expression turned false while it waited for a process slot.
+			if !skippedWithoutRunning(childResults[0]) {
+				prevState.State = childResults[0].Status
+				prevState.ExitCode = childResults[0].ExitCode
+				prevState.Err = childResults[0].Error
+			}
 
 			newCwd = childResults[0].newCwd
 
@@ -170,6 +167,8 @@ OuterLoop:
 	if status != ResultStatusSuccess {
 		res[0].ExitCode = -1
 	}
+
+	res[0].exports = mergeExports(exports...)
 
 	res[0].markTimes(start)
 

@@ -101,6 +101,18 @@ func ReportExecutionComplete(
 		duration = results[0].Duration
 	}
 
+	// A command that skipped itself is reported as skipped, with the reason.
+	if len(results) > 0 && results[0].Status == ResultStatusSkipped {
+		msg := "Skipped"
+		if results[0].Error != nil {
+			msg = results[0].Error.Error()
+		}
+
+		ReportSkipped(reporter, results[0], msg)
+
+		return
+	}
+
 	if len(results) > 0 && results[0].Status == ResultStatusCancelled {
 		reportCancelled(reporter, label, results[0].Error, runnableType, duration)
 

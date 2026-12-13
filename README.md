@@ -130,7 +130,7 @@ Porch currently supports the following operating systems:
 
 - Linux
 - macOS
-- Windows
+- Windows (except passing data between commands through `PORCH_OUTPUT`, `PORCH_ENV` and `PORCH_PATH`, which needs macOS or Linux)
 
 ### Install from Go modules
 
@@ -688,7 +688,38 @@ All commands support conditional execution based on the results of previous comm
   command_line: "handle_warning.sh"
   runs_on_condition: "exit-codes"
   runs_on_exit_codes: [1, 2]           # Only run if previous command exited with code 1 or 2
+
+- type: "shell"
+  name: "Go tests"
+  if: "exists('go.mod') && env.SKIP_TESTS != 'true'"   # Skipped, with the reason, when false
+  command_line: "go test ./..."
+
+- type: "shell"
+  name: "Collect logs"
+  if: "failure()"                      # Runs if any command in the whole run has failed
+  command_line: "./collect-logs.sh"
 ```
+
+`if` expressions can read `env.NAME`, `commands.<id>.outputs.<name>`, `exists('path')` and the run status functions `success()`, `failure()`, `cancelled()` and `always()`. An `if` that calls a status function replaces `runs_on_condition`. A command that exits with code 78 is skipped without skipping the rest of its batch.
+
+### Passing Data Between Commands
+
+On macOS and Linux, a command can append to `$PORCH_OUTPUT`, `$PORCH_ENV` and `$PORCH_PATH`, as with `GITHUB_OUTPUT`, `GITHUB_ENV` and `GITHUB_PATH`. The commands that run after it (later in a serial batch, or dependents in a graph, but never parallel siblings) see the values:
+
+```yaml
+- type: "shell"
+  name: "Version"
+  id: "version"
+  command_line: echo "version=$(git describe --tags)" >> "$PORCH_OUTPUT"
+
+- type: "shell"
+  name: "Tag"
+  env:
+    VERSION: "${{ commands.version.outputs.version }}"   # placeholders are expanded in env values only
+  command_line: docker tag app:latest "app:$VERSION"
+```
+
+The variables name pipes, not files: they can only be appended to and nothing is written to disk. See the [data flow documentation](https://matt-ffffff.github.io/porch/basics/data-flow/) for the format, limits and PowerShell notes.
 
 ### Dependencies (`id` and `depends_on`)
 

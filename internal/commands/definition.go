@@ -21,6 +21,8 @@ type BaseDefinition struct {
 	ID string `yaml:"id,omitempty" docdesc:"Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on"` //nolint:lll
 	// DependsOn lists the ids of sibling commands that must finish before this one starts.
 	DependsOn []string `yaml:"depends_on,omitempty" docdesc:"Ids of sibling commands that must finish before this command starts. Only allowed for commands directly inside a 'graph' command, or at the top level. runs_on_condition is checked against the combined result of the dependencies"` //nolint:lll
+	// If is an expression; the command is skipped when it evaluates to false.
+	If string `yaml:"if,omitempty" docdesc:"Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition"` //nolint:lll
 	// Timeout is the maximum time the command or batch may run, as a Go duration (e.g. 45m).
 	Timeout string `yaml:"timeout,omitempty" docdesc:"Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period"` //nolint:lll
 }

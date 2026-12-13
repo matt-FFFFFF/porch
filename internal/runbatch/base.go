@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/matt-FFFFFF/porch/internal/expression"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 )
 
@@ -44,6 +45,8 @@ type BaseCommand struct {
 	// DependsOn lists the IDs of the sibling commands that must finish before this one starts.
 	// Only a GraphBatch honours it.
 	DependsOn []string
+	// ifProgram is the compiled if expression, see SetIf.
+	ifProgram *expression.Program
 	// The parent command or batch, if any
 	parent Runnable
 	// The working directory for the command,
@@ -104,6 +107,35 @@ func (c *BaseCommand) GetID() string {
 // GetDependsOn returns the IDs of the sibling commands this command depends on.
 func (c *BaseCommand) GetDependsOn() []string {
 	return c.DependsOn
+}
+
+// SetIf compiles and sets the if expression. The command is skipped when it evaluates to false.
+// An empty string removes it.
+func (c *BaseCommand) SetIf(src string) error {
+	if src == "" {
+		c.ifProgram = nil
+
+		return nil
+	}
+
+	p, err := expression.Compile(src)
+	if err != nil {
+		return err //nolint:wrapcheck // already describes the expression
+	}
+
+	c.ifProgram = p
+
+	return nil
+}
+
+// GetIf returns the compiled if expression, or nil.
+func (c *BaseCommand) GetIf() *expression.Program {
+	return c.ifProgram
+}
+
+// GetEnv returns the command's own environment variables, including those inherited from its batch.
+func (c *BaseCommand) GetEnv() map[string]string {
+	return c.Env
 }
 
 // GetParent returns the parent for this command or batch.

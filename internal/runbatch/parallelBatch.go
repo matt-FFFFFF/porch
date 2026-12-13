@@ -118,7 +118,22 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 				return
 			}
 
+			// Every child sees what was exported before the batch started, never what its siblings export.
+			if r := checkRun(ctx, c, CommandStatus{State: ResultStatusSuccess}, false, ""); r != nil {
+				recordOutcome(ctx, Results{r})
+
+				childResults[i] = Results{r}
+
+				// An if expression that could not be evaluated is a failure, so fail-fast applies.
+				if failFast && childResults[i].HasError() {
+					cancel(ErrFailFast)
+				}
+
+				return
+			}
+
 			r := c.Run(ctx)
+			recordOutcome(ctx, r)
 			childResults[i] = r
 
 			if failFast && r.HasError() {
@@ -145,6 +160,8 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 	if status != ResultStatusSuccess {
 		res[0].ExitCode = -1
 	}
+
+	res[0].exports = mergeChildExports(childResults)
 
 	res[0].markTimes(start)
 

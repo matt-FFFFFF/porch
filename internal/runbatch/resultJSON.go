@@ -21,21 +21,22 @@ type JSONResults struct {
 // JSONResult is the JSON form of a Result. Its field names and status strings are the same as
 // those of the progress events, see progress.JSONEvent.
 type JSONResult struct {
-	Label      string        `json:"label"`
-	Path       []string      `json:"path"`
-	Type       string        `json:"type,omitempty"`
-	Status     string        `json:"status"`
-	ExitCode   int           `json:"exitCode"`
-	Error      string        `json:"error,omitempty"`
-	StartedAt  *time.Time    `json:"startedAt,omitempty"`
-	FinishedAt *time.Time    `json:"finishedAt,omitempty"`
-	DurationMs int64         `json:"durationMs"`
-	Cwd        string        `json:"cwd,omitempty"`
-	StdOut     string        `json:"stdout,omitempty"`
-	StdErr     string        `json:"stderr,omitempty"`
-	LogFile    string        `json:"logFile,omitempty"`
-	Truncated  bool          `json:"truncated,omitempty"`
-	Children   []*JSONResult `json:"children,omitempty"`
+	Label      string            `json:"label"`
+	Path       []string          `json:"path"`
+	Type       string            `json:"type,omitempty"`
+	Status     string            `json:"status"`
+	ExitCode   int               `json:"exitCode"`
+	Error      string            `json:"error,omitempty"`
+	StartedAt  *time.Time        `json:"startedAt,omitempty"`
+	FinishedAt *time.Time        `json:"finishedAt,omitempty"`
+	DurationMs int64             `json:"durationMs"`
+	Cwd        string            `json:"cwd,omitempty"`
+	StdOut     string            `json:"stdout,omitempty"`
+	StdErr     string            `json:"stderr,omitempty"`
+	LogFile    string            `json:"logFile,omitempty"`
+	Truncated  bool              `json:"truncated,omitempty"`
+	Outputs    map[string]string `json:"outputs,omitempty"`
+	Children   []*JSONResult     `json:"children,omitempty"`
 }
 
 // ToJSON converts the results to their JSON form.
@@ -76,6 +77,7 @@ func toJSONResults(results Results, parentPath []string) []*JSONResult {
 			StdErr:     string(r.StdErr),
 			LogFile:    r.LogFile,
 			Truncated:  r.Truncated,
+			Outputs:    r.Outputs,
 		}
 
 		if r.Error != nil {

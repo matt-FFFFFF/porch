@@ -181,10 +181,12 @@ func TestRun_EventsToStdout(t *testing.T) {
 	cmd.ErrWriter = stderr
 	cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
 
-	err := cmd.Run(ctx, []string{"run", "-f", cfg, "--events", "-"})
+	// --var is ignored for YAML, and the warning about it is logged before the run starts.
+	err := cmd.Run(ctx, []string{"run", "-f", cfg, "--events", "-", "--var", "unused=1"})
 	require.Error(t, err)
 
 	checkEvents(t, parseEvents(t, stdout.Bytes()))
+	assert.Contains(t, stderr.String(), "were ignored", "logs from before the run go to stderr")
 	assert.Contains(t, stderr.String(), "Some commands failed", "logs go to stderr")
 	assert.NotContains(t, stdout.String(), "✗", "the results tree is not shown")
 }
@@ -192,8 +194,20 @@ func TestRun_EventsToStdout(t *testing.T) {
 func TestRun_EventsToStdoutWithTUI(t *testing.T) {
 	t.Cleanup(func() { ctxlog.SetOutput(os.Stdout) })
 
-	_, err := runCommand(t, "-f", "./testdata/hcl", "--events", "-", "--tui")
-	require.Error(t, err)
+	for _, target := range []string{"-", "1", "01"} {
+		_, err := runCommand(t, "-f", "./testdata/hcl", "--events", target, "--tui")
+		require.Error(t, err, target)
+	}
+}
+
+func Test_eventsToStdout(t *testing.T) {
+	t.Parallel()
+
+	for target, want := range map[string]bool{
+		"-": true, "1": true, "01": true, "001": true, "2": false, "3": false, "events.jsonl": false, "1.jsonl": false,
+	} {
+		assert.Equal(t, want, eventsToStdout(target), target)
+	}
 }
 
 // TestRun_EventsWriteFailure checks that a run whose events could not be written fails,

@@ -22,9 +22,14 @@ var (
 // ErrEventsTarget is returned when the --events file or file descriptor cannot be used.
 var ErrEventsTarget = errors.New("cannot write progress events")
 
-// eventsToStdout reports whether the --events target is stdout: "-" or file descriptor 1.
+// eventsToStdout reports whether the --events target is stdout: "-", or file descriptor 1
+// written in any form openEvents accepts, such as "01".
 func eventsToStdout(target string) bool {
-	return target == "-" || target == "1"
+	if fd, err := strconv.ParseUint(target, 10, 0); err == nil {
+		return fd == 1
+	}
+
+	return target == "-"
 }
 
 // openEvents opens the target of the --events flag. A value made only of digits is an open file

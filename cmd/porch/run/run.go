@@ -243,6 +243,26 @@ and log messages go to stderr.
 
 func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	logger := ctxlog.Logger(ctx).With("command", cmd.Name)
+
+	// With the events on stdout, send logs to stderr before anything is logged.
+	eventsTarget := cmd.String(eventsFlag)
+	toStdout := eventsTarget != "" && eventsToStdout(eventsTarget)
+
+	if toStdout {
+		if cmd.Bool(tuiFlag) {
+			logger.Error(fmt.Sprintf("--%s %s cannot be used with --%s, which uses stdout", eventsFlag, eventsTarget, tuiFlag))
+			return cli.Exit(cliExitStr, 1)
+		}
+
+		// Logs, including any logged after this command returns, go to stderr.
+		errW := cmd.Root().ErrWriter
+		if errW == nil {
+			errW = os.Stderr
+		}
+
+		ctxlog.SetOutput(errW)
+	}
+
 	logger.Debug("Running run command")
 
 	if cmd.Int(parallelismFlag) > 0 {
@@ -354,26 +374,12 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 
 	var events *progress.JSONLReporter
 
-	target := cmd.String(eventsFlag)
-	toStdout := eventsToStdout(target)
-
 	switch {
-	case target == "":
-	case toStdout && cmd.Bool(tuiFlag):
-		logger.Error(fmt.Sprintf("--%s %s cannot be used with --%s, which uses stdout", eventsFlag, target, tuiFlag))
-		return cli.Exit(cliExitStr, 1)
+	case eventsTarget == "":
 	case toStdout:
-		// Keep stdout for the events: logs, including any logged after this command returns, go to stderr.
-		errW := cmd.Root().ErrWriter
-		if errW == nil {
-			errW = os.Stderr
-		}
-
-		ctxlog.SetOutput(errW)
-
 		events = progress.NewJSONLReporter(cmd.Writer)
 	default:
-		w, closeEvents, err := openEvents(target)
+		w, closeEvents, err := openEvents(eventsTarget)
 		if err != nil {
 			logger.Error(err.Error())
 			return cli.Exit(cliExitStr, 1)
@@ -415,10 +421,18 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		tuiCtx := ctxlog.NewForTUI(ctx, buf)
 
 		runner := tui.NewRunner(tuiCtx)
+		// The final results, set when the runnable finishes. Runner.Run can return provisional
+		// results before that when the run is cancelled.
+		var finalRes runbatch.Results
+
 		if events != nil {
 			runner.AddReporter(events)
 			// The run is over when the runnable finishes, not when the user closes the TUI.
-			runner.OnFinished(finishEvents)
+			runner.OnFinished(func(r runbatch.Results) {
+				finalRes = r
+
+				finishEvents(r)
+			})
 		}
 
 		res, execErr = runner.Run(tuiCtx, topRunnable)
@@ -433,6 +447,8 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		if events != nil {
 			select {
 			case <-runner.Done():
+				// Done is closed after the callback ran, so finalRes is set.
+				res = finalRes
 			case <-time.After(eventsDrainTimeout):
 			}
 		}

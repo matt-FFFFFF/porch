@@ -477,6 +477,21 @@ func TestIf_MasksSecretsInReasonsAndErrors(t *testing.T) {
 	require.ErrorIs(t, r.Error, ErrInterpolate)
 }
 
+func TestExpandCommandEnv_MasksValuesExpandedBeforeAnError(t *testing.T) {
+	t.Parallel()
+
+	ctx := WithRunOptions(context.Background(), RunOptions{MaskEnv: []string{"PORCH_TEST_SECRET"}})
+	ctx = withScope(ctx, &Scope{Outputs: map[string]map[string]string{"p": {"token": "the-secret"}}})
+
+	// PORCH_TEST_SECRET sorts before Z, so it is expanded before Z fails.
+	_, _, err := expandCommandEnv(ctx, map[string]string{
+		"PORCH_TEST_SECRET": "${{ commands.p.outputs.token }}",
+		"Z":                 "${{ int('the-secret') }}",
+	})
+	require.ErrorIs(t, err, ErrInterpolate)
+	assert.NotContains(t, err.Error(), "the-secret")
+}
+
 func TestIf_SeesProcessPath(t *testing.T) {
 	t.Parallel()
 

@@ -453,6 +453,9 @@ func expandCommandEnv(ctx context.Context, env map[string]string) (map[string]st
 	for _, k := range slices.Sorted(maps.Keys(env)) {
 		v, err := expression.Interpolate(env[k], inherited)
 		if err != nil {
+			// Register what was expanded so far first: the error may show one of those values.
+			opts.maskEnv(expanded)
+
 			return nil, nil, maskError(opts, fmt.Errorf("%w %s: %w", ErrInterpolate, k, err))
 		}
 

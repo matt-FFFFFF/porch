@@ -124,6 +124,11 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 
 				childResults[i] = Results{r}
 
+				// An if expression that could not be evaluated is a failure, so fail-fast applies.
+				if failFast && childResults[i].HasError() {
+					cancel(ErrFailFast)
+				}
+
 				return
 			}
 

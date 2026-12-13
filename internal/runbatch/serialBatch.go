@@ -109,6 +109,12 @@ OuterLoop:
 			if r := checkRun(childCtx, cmd, prevState, true, "Command skipped due to previous error"); r != nil {
 				recordOutcome(ctx, Results{r})
 
+				// A skipped command leaves the previous state as it was; one whose if expression
+				// could not be evaluated failed, so the commands after it see the failure.
+				if r.Status != ResultStatusSkipped {
+					prevState = CommandStatus{State: r.Status, ExitCode: r.ExitCode, Err: r.Error}
+				}
+
 				results = append(results, r)
 
 				continue OuterLoop
@@ -123,7 +129,7 @@ OuterLoop:
 
 			// A command that skipped itself leaves the previous state as it was, so the rest of the
 			// batch runs as if it had not run.
-			if !errors.Is(childResults[0].Error, ErrSelfSkipped) {
+			if childResults[0].Status != ResultStatusSkipped || !errors.Is(childResults[0].Error, ErrSelfSkipped) {
 				prevState.State = childResults[0].Status
 				prevState.ExitCode = childResults[0].ExitCode
 				prevState.Err = childResults[0].Error

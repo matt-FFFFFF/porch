@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -60,8 +59,12 @@ type GraphBatch struct {
 	// deps holds, for each child, the indices of the children it depends on. It is set by Validate.
 	deps [][]int
 	// ancestors holds, for each child, the indices of all the children it depends on directly or
-	// through others, in definition order. It is set by Validate.
+	// through others, dependencies first (see order). It is set by Validate.
 	ancestors [][]int
+	// order lists the children dependencies first, ties broken by definition order. Exports are
+	// merged in this order, so a command's values replace those of the commands it depends on.
+	// It is set by Validate.
+	order []int
 }
 
 // Validate checks the ids and dependencies of the children: ids must be unique, every
@@ -111,14 +114,57 @@ func (b *GraphBatch) Validate() error {
 	}
 
 	b.deps = deps
-	b.ancestors = ancestorsOf(deps)
+	b.order = topoOrder(deps)
+	b.ancestors = ancestorsOf(deps, b.order)
 
 	return nil
 }
 
-// ancestorsOf returns, for each node, every node it depends on directly or transitively, in
-// ascending order. The graph must have no cycles.
-func ancestorsOf(deps [][]int) [][]int {
+// topoOrder returns the nodes dependencies first; among nodes that are ready at the same time,
+// the lowest index comes first. The graph must have no cycles.
+func topoOrder(deps [][]int) []int {
+	pending := make([]int, len(deps))
+	dependents := make([][]int, len(deps))
+
+	for n, ds := range deps {
+		pending[n] = len(ds)
+		for _, d := range ds {
+			dependents[d] = append(dependents[d], n)
+		}
+	}
+
+	order := make([]int, 0, len(deps))
+	done := make([]bool, len(deps))
+
+	for len(order) < len(deps) {
+		next := -1
+
+		for n := range deps {
+			if !done[n] && pending[n] == 0 {
+				next = n
+
+				break
+			}
+		}
+
+		if next < 0 {
+			break // a cycle; Validate reports it before this is called
+		}
+
+		done[next] = true
+		order = append(order, next)
+
+		for _, m := range dependents[next] {
+			pending[m]--
+		}
+	}
+
+	return order
+}
+
+// ancestorsOf returns, for each node, every node it depends on directly or transitively, in the
+// given order. The graph must have no cycles.
+func ancestorsOf(deps [][]int, order []int) [][]int {
 	out := make([][]int, len(deps))
 	seen := make([]bool, len(deps))
 
@@ -141,7 +187,14 @@ func ancestorsOf(deps [][]int) [][]int {
 			}
 		}
 
-		out[n] = slices.Sorted(maps.Keys(set))
+		anc := make([]int, 0, len(set))
+		for _, o := range order {
+			if _, ok := set[o]; ok {
+				anc = append(anc, o)
+			}
+		}
+
+		out[n] = anc
 
 		return out[n]
 	}
@@ -227,7 +280,7 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 		With("label", label).
 		With("runnableType", "GraphBatch")
 
-	if b.deps == nil || b.ancestors == nil {
+	if b.deps == nil || b.ancestors == nil || b.order == nil {
 		if err := b.Validate(); err != nil {
 			res := Results{&Result{
 				Label:    b.Label,
@@ -327,7 +380,12 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 		res[0].ExitCode = -1
 	}
 
-	res[0].exports = mergeChildExports(childResults)
+	ordered := make([]Results, len(b.order))
+	for k, n := range b.order {
+		ordered[k] = childResults[n]
+	}
+
+	res[0].exports = mergeChildExports(ordered)
 
 	res[0].markTimes(start)
 
@@ -377,7 +435,11 @@ func (b *GraphBatch) runChild(
 	ctx = withScope(ctx, scopeFrom(ctx).With(mergeExports(ancestorExports...)))
 
 	if r := checkRun(ctx, c, prev, true, "Command skipped because of the result of its dependencies"); r != nil {
-		return Results{r}
+		// An if expression that could not be evaluated is a failure, so fail-fast applies.
+		res := Results{r}
+		onFinish(res)
+
+		return res
 	}
 
 	if sem != nil {

@@ -25,12 +25,6 @@ func idCmd(id, script string, deps ...string) *OSCommand {
 	return c
 }
 
-func setParents(parent Runnable, children []Runnable) {
-	for _, c := range children {
-		c.SetParent(parent)
-	}
-}
-
 func newSerial(label string, cmds ...Runnable) *SerialBatch {
 	b := &SerialBatch{BaseCommand: NewBaseCommand(label, "", RunOnAlways, nil, nil), Commands: cmds}
 	setParents(b, cmds)
@@ -117,6 +111,31 @@ func TestDataFlow_ParallelSiblingsIsolatedAndBubbleUp(t *testing.T) {
 	par := res[0].Children[0].Children[0]
 	assert.Equal(t, "[]", string(resultByLabel(t, par.Children, "b").StdOut), "a parallel sibling never sees the output")
 	assert.Equal(t, "[a]", string(res[0].Children[1].StdOut), "outputs bubble out of nested batches")
+}
+
+func TestDataFlow_GraphExportsDependenciesFirst(t *testing.T) {
+	// Defined B, A, C: B depends on A and C on B. B's value replaces A's for C and for the
+	// command after the graph, whatever the definition order.
+	b := idCmd("b", `echo "X=new" >> "$PORCH_ENV"`, "a")
+	a := idCmd("a", `echo "X=old" >> "$PORCH_ENV"`)
+	c := idCmd("c", `printf %s "$X"`, "b")
+	after := shCmd("after", `printf %s "$X"`)
+
+	res := newSerial("s", newGraph("g", b, a, c), after).Run(testCtx(t, RunOptions{}))
+
+	require.Equal(t, ResultStatusSuccess, res[0].Status)
+	assert.Equal(t, "new", string(resultByLabel(t, res[0].Children[0].Children, "c").StdOut))
+	assert.Equal(t, "new", string(res[0].Children[1].StdOut))
+}
+
+func TestSelfSkip_WithBadDataFails(t *testing.T) {
+	res := newSerial("s",
+		shCmd("bad", `echo "not valid" >> "$PORCH_OUTPUT"; exit 78`),
+		shCmd("after", "echo ran"),
+	).Run(testCtx(t, RunOptions{}))
+
+	assert.Equal(t, ResultStatusError, res[0].Children[0].Status)
+	assert.Equal(t, ResultStatusSkipped, res[0].Children[1].Status, "a failed self-skip is a failure for the next command")
 }
 
 func TestDataFlow_Errors(t *testing.T) {

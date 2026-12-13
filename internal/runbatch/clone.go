@@ -77,6 +77,7 @@ func cloneRunnable(r Runnable) Runnable {
 			FailFast:    cmd.FailFast,
 			deps:        deps,
 			ancestors:   cmd.ancestors, // never changed once set
+			order:       cmd.order,     // never changed once set
 		}
 
 		setParent(clonedCommands, clone)

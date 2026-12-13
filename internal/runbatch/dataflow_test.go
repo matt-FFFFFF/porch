@@ -8,6 +8,7 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -165,6 +166,12 @@ func TestBoundedBuffer(t *testing.T) {
 	got, overflow := b.bytes()
 	assert.True(t, overflow)
 	assert.True(t, bytes.Equal([]byte("abcd"), got))
+}
+
+func setParents(parent Runnable, children []Runnable) {
+	for _, c := range children {
+		c.SetParent(parent)
+	}
 }
 
 // ifCmd is a function command with an if expression.
@@ -338,6 +345,109 @@ func TestIf_GraphDependentsOfSkipped(t *testing.T) {
 	assert.Equal(t, ResultStatusSkipped, resultByLabel(t, res[0].Children, "b").Status,
 		"dependents of a skipped command are skipped")
 	assert.True(t, tl.ran("c"), "unless their if calls a status function")
+}
+
+func TestIf_EvalErrorUpdatesPreviousState(t *testing.T) {
+	t.Parallel()
+
+	tl := newTimeline()
+	serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
+	serial.Commands = []Runnable{
+		ifCmd(t, tl, "bad", "int(env.PORCH_TEST_UNSET) > 1"),
+		tl.node("default", 0),
+		tl.node("on-error", 0, withCondition(RunOnError)),
+	}
+
+	for _, c := range serial.Commands {
+		c.SetParent(serial)
+	}
+
+	serial.Run(context.Background())
+
+	assert.False(t, tl.ran("default"), "the failed if is the previous result")
+	assert.True(t, tl.ran("on-error"))
+}
+
+func TestIf_ConditionEnvMatchesProcessEnv(t *testing.T) {
+	t.Parallel()
+
+	// B expands env.A against the inherited environment, as the process env does, never
+	// against the command's own A, whatever the map iteration order.
+	for range 20 {
+		tl := newTimeline()
+		f := ifCmd(t, tl, "c", "env.B == 'base' && env.A == 'own'")
+		f.Env = map[string]string{"A": "own", "B": "${{ env.A }}"}
+
+		serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
+		serial.Commands = []Runnable{f}
+		f.SetParent(serial)
+
+		ctx := withScope(context.Background(), &Scope{Env: map[string]string{"A": "base"}})
+		serial.Run(ctx)
+
+		require.True(t, tl.ran("c"))
+	}
+}
+
+func TestIf_EnvInterpolationErrorFails(t *testing.T) {
+	t.Parallel()
+
+	tl := newTimeline()
+	f := ifCmd(t, tl, "c", "env.X == '1'")
+	f.Env = map[string]string{"X": "${{ int(env.PORCH_TEST_UNSET) }}"}
+
+	serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
+	serial.Commands = []Runnable{f}
+	f.SetParent(serial)
+
+	res := serial.Run(context.Background())
+	assert.Equal(t, ResultStatusError, res[0].Children[0].Status)
+	require.ErrorIs(t, res[0].Children[0].Error, ErrInterpolate)
+}
+
+func TestIf_EvalErrorTriggersFailFast(t *testing.T) {
+	t.Parallel()
+
+	failFast := true
+
+	t.Run("parallel", func(t *testing.T) {
+		t.Parallel()
+
+		tl := newTimeline()
+		par := &ParallelBatch{BaseCommand: NewBaseCommand("par", "", RunOnAlways, nil, nil), FailFast: &failFast}
+		par.Commands = []Runnable{ifCmd(t, tl, "bad", "int(env.PORCH_TEST_UNSET) > 1"), tl.node("slow", 5*time.Second)}
+		setParents(par, par.Commands)
+
+		start := time.Now()
+		res := par.Run(context.Background())
+
+		assert.Less(t, time.Since(start), 4*time.Second)
+		assert.Equal(t, ResultStatusCancelled, resultByLabel(t, res[0].Children, "slow").Status)
+	})
+
+	t.Run("graph", func(t *testing.T) {
+		t.Parallel()
+
+		tl := newTimeline()
+		g := newGraph("g", ifCmd(t, tl, "bad", "int(env.PORCH_TEST_UNSET) > 1"), tl.node("slow", 5*time.Second))
+		g.FailFast = &failFast
+
+		start := time.Now()
+		res := g.Run(context.Background())
+
+		assert.Less(t, time.Since(start), 4*time.Second)
+		assert.Equal(t, ResultStatusCancelled, resultByLabel(t, res[0].Children, "slow").Status)
+	})
+}
+
+func TestTopoOrderAndAncestors(t *testing.T) {
+	t.Parallel()
+
+	// 0 depends on 1, 2 depends on 0, 3 is independent.
+	deps := [][]int{{1}, nil, {0}, nil}
+	order := topoOrder(deps)
+	assert.Equal(t, []int{1, 0, 2, 3}, order)
+	assert.Equal(t, [][]int{{1}, {}, {1, 0}, {}}, ancestorsOf(deps, order))
 }
 
 func TestCloneKeepsIf(t *testing.T) {

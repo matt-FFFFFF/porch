@@ -7,8 +7,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 
 	"github.com/matt-FFFFFF/porch/internal/expression"
@@ -79,17 +81,22 @@ type conditional interface {
 	GetEnv() map[string]string
 }
 
-// conditionEnv returns what the if expression of cmd can read.
-func conditionEnv(ctx context.Context, cmd Runnable) expression.Env {
+// conditionEnv returns what the if expression of cmd can read. The command's env values are
+// expanded against the environment it inherits, as OSCommand.Run expands them, so the condition
+// sees the values the process would; an expansion error is returned.
+func conditionEnv(ctx context.Context, cmd Runnable) (expression.Env, error) {
 	scope := scopeFrom(ctx)
-	vars := envToMap(buildEnv(os.Environ(), scope.Path, scope.Env))
+	inherited := envToMap(buildEnv(os.Environ(), scope.Path, scope.Env))
+	base := expression.Env{Vars: inherited, Outputs: scope.Outputs}
 
-	base := expression.Env{Vars: vars, Outputs: scope.Outputs}
+	vars := maps.Clone(inherited)
 
 	if c, ok := cmd.(conditional); ok {
-		for k, v := range c.GetEnv() {
-			if expanded, err := expression.Interpolate(v, base); err == nil {
-				v = expanded
+		env := c.GetEnv()
+		for _, k := range slices.Sorted(maps.Keys(env)) {
+			v, err := expression.Interpolate(env[k], base)
+			if err != nil {
+				return expression.Env{}, fmt.Errorf("%w %s: %w", ErrInterpolate, k, err)
 			}
 
 			setEnvName(vars, k, v)
@@ -118,7 +125,7 @@ func conditionEnv(ctx context.Context, cmd Runnable) expression.Env {
 		Cancelled: func() bool {
 			return (st != nil && st.cancelled.Load()) || signalbroker.IsInterrupted(ctx)
 		},
-	}
+	}, nil
 }
 
 // checkRun decides whether cmd may start. It returns nil when it may, or the result to record
@@ -151,7 +158,13 @@ func checkRun(ctx context.Context, cmd Runnable, prev CommandStatus, checkRunsOn
 		return nil
 	}
 
-	ok, err := prog.Eval(conditionEnv(ctx, cmd))
+	env, err := conditionEnv(ctx, cmd)
+
+	ok := false
+	if err == nil {
+		ok, err = prog.Eval(env)
+	}
+
 	if err != nil {
 		r := &Result{
 			Label:    cmd.GetLabel(),

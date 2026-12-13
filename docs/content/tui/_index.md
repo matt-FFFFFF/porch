@@ -131,7 +131,7 @@ Commands → Reporter → Events → TUI Display
 ```
 
 1. **Commands**: Execute while emitting progress events
-2. **Reporter**: Thread-safe event routing via channels
+2. **Reporter**: Thread-safe event routing to the TUI as Bubble Tea messages
 3. **Events**: Structured event data (started, progress, output, completed, failed)
 4. **TUI Display**: Real-time tree view updates
 

@@ -100,23 +100,21 @@ Commands → Reporter → Events → TUI Display
 
 - `Event`: Core event structure with command path, type, and data
 - `Reporter`: Interface for sending events
-- `ChannelReporter`: Channel-based implementation for TUI
-- `NullReporter`: No-op implementation for standard mode
-- `TransparentReporter`: Pass-through for existing commands
+- `NullReporter`: No-op implementation
+- `JSONLReporter`: Writes started, finished and skipped events as JSON Lines
+- `MultiReporter`: Sends every event to several reporters
 
 #### TUI System (`internal/tui/`)
 
 - `Model`: Main TUI state and bubbletea model
 - `CommandNode`: Tree structure for command hierarchy
 - `Runner`: Orchestrates TUI and command execution
-- `TUIReporter`: Bridges progress events to TUI updates
+- `Reporter` (created by `NewTUIReporter`): Forwards progress events to the bubbletea program as messages
 
-#### Progressive Commands (`internal/runbatch/`)
+#### Command Reporters (`internal/runbatch/`)
 
-- `ProgressiveRunnable`: Interface for progress-aware commands
-- `ProgressiveOSCommand`: Shell commands with progress reporting
-- `ProgressiveSerialBatch`: Serial execution with progress
-- `ProgressiveParallelBatch`: Parallel execution with progress
+- `ChildReporter`: Prefixes command paths for nested commands
+- `TransparentReporter`: Passes events through unchanged, for intermediate commands such as `foreachdirectory`
 
 ## Testing
 

@@ -18,6 +18,8 @@ type Runner struct {
 	program  *tea.Program
 	reporter *Reporter
 	extra    []progress.Reporter
+	onDone   []func(runbatch.Results)
+	done     chan struct{}
 	mutex    sync.Mutex
 }
 
@@ -68,6 +70,7 @@ func NewRunner(ctx context.Context) *Runner {
 		model:    model,
 		program:  program,
 		reporter: reporter,
+		done:     make(chan struct{}),
 	}
 }
 
@@ -80,7 +83,23 @@ func (r *Runner) AddReporter(rep progress.Reporter) {
 	r.extra = append(r.extra, rep)
 }
 
+// OnFinished adds a function that is called with the results as soon as the runnable finishes,
+// before the user closes the TUI. It is called from another goroutine.
+func (r *Runner) OnFinished(fn func(runbatch.Results)) {
+	r.mutex.Lock()
+	defer r.mutex.Unlock()
+
+	r.onDone = append(r.onDone, fn)
+}
+
+// Done returns a channel that is closed when the runnable has finished. Run can return before
+// that, when the context is cancelled.
+func (r *Runner) Done() <-chan struct{} {
+	return r.done
+}
+
 // Run starts the TUI and executes the given runnable with progress reporting.
+// It must be called only once per Runner.
 func (r *Runner) Run(ctx context.Context, runnable runbatch.Runnable) (runbatch.Results, error) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
@@ -97,7 +116,10 @@ func (r *Runner) Run(ctx context.Context, runnable runbatch.Runnable) (runbatch.
 	}
 
 	// Start the command execution in a goroutine
+	onDone := r.onDone
+
 	go func() {
+		defer close(r.done)
 		defer close(resultChan)
 
 		// Set the progress reporter on the runnable
@@ -105,6 +127,11 @@ func (r *Runner) Run(ctx context.Context, runnable runbatch.Runnable) (runbatch.
 
 		// Run the command
 		result := runnable.Run(ctx)
+
+		for _, fn := range onDone {
+			fn(result)
+		}
+
 		resultChan <- result
 	}()
 

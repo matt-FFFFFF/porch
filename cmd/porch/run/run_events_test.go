@@ -7,16 +7,24 @@ package run
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
 
+	"github.com/matt-FFFFFF/porch/internal/commandregistry"
+	"github.com/matt-FFFFFF/porch/internal/commands"
+	"github.com/matt-FFFFFF/porch/internal/commands/serialcommand"
+	"github.com/matt-FFFFFF/porch/internal/commands/shellcommand"
+	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/urfave/cli/v3"
 )
 
 const eventsWorkflow = `name: Events
@@ -35,14 +43,18 @@ commands:
 func readEvents(t *testing.T, path string) []progress.JSONEvent {
 	t.Helper()
 
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 
-	defer f.Close()
+	return parseEvents(t, data)
+}
+
+func parseEvents(t *testing.T, data []byte) []progress.JSONEvent {
+	t.Helper()
 
 	var events []progress.JSONEvent
 
-	sc := bufio.NewScanner(f)
+	sc := bufio.NewScanner(bytes.NewReader(data))
 	for sc.Scan() {
 		var ev progress.JSONEvent
 		require.NoError(t, json.Unmarshal(sc.Bytes(), &ev), sc.Text())
@@ -147,4 +159,53 @@ func TestRun_EventsBadTarget(t *testing.T) {
 
 	_, err = runCommand(t, "-f", "./testdata/hcl", "--events", "987654")
 	require.Error(t, err)
+}
+
+// TestRun_EventsToStdout checks that with --events - stdout carries only the events, and the logs
+// and the results tree are not mixed in.
+func TestRun_EventsToStdout(t *testing.T) {
+	t.Cleanup(func() { ctxlog.SetOutput(os.Stdout) })
+
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "workflow.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte(eventsWorkflow), 0o600))
+
+	var factory commands.CommanderFactory = commandregistry.New(serialcommand.Register, shellcommand.Register)
+
+	ctx := ctxlog.New(context.Background(), ctxlog.DefaultLogger)
+	ctx = context.WithValue(ctx, commands.FactoryContextKey{}, factory)
+
+	stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+	cmd := NewRunCmd()
+	cmd.Writer = stdout
+	cmd.ErrWriter = stderr
+	cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+
+	err := cmd.Run(ctx, []string{"run", "-f", cfg, "--events", "-"})
+	require.Error(t, err)
+
+	checkEvents(t, parseEvents(t, stdout.Bytes()))
+	assert.Contains(t, stderr.String(), "Some commands failed", "logs go to stderr")
+	assert.NotContains(t, stdout.String(), "✗", "the results tree is not shown")
+}
+
+func TestRun_EventsToStdoutWithTUI(t *testing.T) {
+	t.Cleanup(func() { ctxlog.SetOutput(os.Stdout) })
+
+	_, err := runCommand(t, "-f", "./testdata/hcl", "--events", "-", "--tui")
+	require.Error(t, err)
+}
+
+// TestRun_EventsWriteFailure checks that a run whose events could not be written fails,
+// even when every command succeeds.
+func TestRun_EventsWriteFailure(t *testing.T) {
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	require.NoError(t, r.Close())
+
+	defer w.Close()
+
+	output, err := runCommand(t, "-f", "./testdata/hcl", "--events", strconv.Itoa(int(w.Fd())))
+	require.Error(t, err, output)
+	assert.Contains(t, output, "✓ HCL Test", "the results are still shown")
 }

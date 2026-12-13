@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Azure/golden"
@@ -50,6 +51,7 @@ const (
 	logTailSizeFlag             = "log-tail-size"
 	maskEnvFlag                 = "mask-env"
 	eventsFlag                  = "events"
+	eventsDrainTimeout          = 30 * time.Second
 	jsonExt                     = ".json"
 )
 
@@ -88,7 +90,8 @@ any other name gets porch's binary format, which "porch show" reads.
 
 To follow a run from another process, use --events with a file path or an open file descriptor
 number. porch writes one JSON object per line as commands start, finish and are skipped, and a
-final "run_finished" line.
+final "run_finished" line. With --events -, the events go to stdout instead of the results tree,
+and log messages go to stderr.
 `,
 		Arguments: []cli.Argument{},
 		Flags: []cli.Flag{
@@ -193,8 +196,9 @@ final "run_finished" line.
 			},
 			&cli.StringFlag{
 				Name: eventsFlag,
-				Usage: "Write progress events as JSON Lines to this file, or to this open file descriptor " +
-					"if the value is a number, while the run is in progress",
+				Usage: "Write progress events as JSON Lines while the run is in progress, to this file, " +
+					"to this open file descriptor if the value is a number, or to stdout if the value is - " +
+					"(the results tree is then not shown and logs go to stderr)",
 				TakesFile: true,
 				OnlyOnce:  true,
 			},
@@ -350,7 +354,25 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 
 	var events *progress.JSONLReporter
 
-	if target := cmd.String(eventsFlag); target != "" {
+	target := cmd.String(eventsFlag)
+	toStdout := eventsToStdout(target)
+
+	switch {
+	case target == "":
+	case toStdout && cmd.Bool(tuiFlag):
+		logger.Error(fmt.Sprintf("--%s %s cannot be used with --%s, which uses stdout", eventsFlag, target, tuiFlag))
+		return cli.Exit(cliExitStr, 1)
+	case toStdout:
+		// Keep stdout for the events: logs, including any logged after this command returns, go to stderr.
+		errW := cmd.Root().ErrWriter
+		if errW == nil {
+			errW = os.Stderr
+		}
+
+		ctxlog.SetOutput(errW)
+
+		events = progress.NewJSONLReporter(cmd.Writer)
+	default:
 		w, closeEvents, err := openEvents(target)
 		if err != nil {
 			logger.Error(err.Error())
@@ -363,6 +385,20 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	runStart := time.Now()
+
+	// finishEvents writes run_finished once, as soon as the run is over.
+	var finishOnce sync.Once
+
+	finishEvents := func(res runbatch.Results) {
+		if events == nil {
+			return
+		}
+
+		finishOnce.Do(func() {
+			events.RunFinished(res.OverallStatus().String(), time.Since(runStart))
+			events.Close()
+		})
+	}
 
 	// Execute with TUI or regular mode based on flag
 	var res runbatch.Results
@@ -381,6 +417,8 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		runner := tui.NewRunner(tuiCtx)
 		if events != nil {
 			runner.AddReporter(events)
+			// The run is over when the runnable finishes, not when the user closes the TUI.
+			runner.OnFinished(finishEvents)
 		}
 
 		res, execErr = runner.Run(tuiCtx, topRunnable)
@@ -389,6 +427,14 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 
 		if execErr != nil {
 			logger.Error(fmt.Sprintf("TUI execution error: %s", execErr.Error()), "error", execErr.Error())
+		}
+
+		// The TUI returns early when the run is cancelled; let the commands report how they stopped.
+		if events != nil {
+			select {
+			case <-runner.Done():
+			case <-time.After(eventsDrainTimeout):
+			}
 		}
 	default:
 		// Run in standard mode
@@ -399,13 +445,15 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		res = topRunnable.Run(ctx)
 	}
 
-	if events != nil {
-		events.RunFinished(res.OverallStatus().String(), time.Since(runStart))
-		events.Close()
+	finishEvents(res)
 
-		if err := events.Err(); err != nil {
-			logger.Error(err.Error())
-		}
+	var eventsErr error
+	if events != nil {
+		eventsErr = events.Err()
+	}
+
+	if eventsErr != nil {
+		logger.Error(eventsErr.Error())
 	}
 
 	outFileName := cmd.String(outFlag)
@@ -437,11 +485,17 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	opts.ShowSuccessDetails = cmd.Bool(outputSuccessDetailsFlag)
 	opts.ShowDetails = cmd.Bool(showDetailsFlag)
 
-	logger.Info("Displaying results...")
+	if !toStdout {
+		logger.Info("Displaying results...")
 
-	if err := res.WriteTextWithOptions(cmd.Writer, opts); err != nil {
-		logger.Error(fmt.Sprintf("Failed to write results: %s", err.Error()))
-		return cli.Exit(nil, 1)
+		if err := res.WriteTextWithOptions(cmd.Writer, opts); err != nil {
+			logger.Error(fmt.Sprintf("Failed to write results: %s", err.Error()))
+			return cli.Exit(nil, 1)
+		}
+	}
+
+	if eventsErr != nil {
+		return cli.Exit(cliExitStr, 1)
 	}
 
 	if res.HasError() {

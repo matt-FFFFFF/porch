@@ -242,7 +242,7 @@ porch run --file ./ci --var environment=production
 - `--no-output-stderr`, `--no-stderr`: Exclude stderr output in the results
 - `--output-stdout`, `--stdout`: Include stdout output in the results
 - `--out <file>`: Save the results; a name ending in `.json` saves JSON, anything else the binary format `porch show` reads
-- `--events <file|fd>`: Write JSON Lines progress events (`started`, `finished`, `skipped`, `run_finished`) to a file or an inherited file descriptor while the run is in progress
+- `--events <file|fd|->`: Write JSON Lines progress events (`started`, `finished`, `skipped`, `run_finished`) to a file, an inherited file descriptor, or stdout (`-`, which replaces the results tree and sends logs to stderr) while the run is in progress
 - `--var name=value`: Set an HCL variable (repeatable)
 - `--var-file <file>`: Load HCL variables from a `.tfvars` or `.tfvars.json` file (repeatable)
 

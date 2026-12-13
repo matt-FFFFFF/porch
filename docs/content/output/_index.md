@@ -317,12 +317,15 @@ The JSON holds the overall status and the result tree:
 
 ## Progress Events
 
-To follow a run from another process, for example a headless run in a VM, use `--events` to write progress events as [JSON Lines](https://jsonlines.org/) while the run is in progress. Give it a file path, or the number of a file descriptor that porch inherits:
+To follow a run from another process, for example a headless run in a VM, use `--events` to write progress events as [JSON Lines](https://jsonlines.org/) while the run is in progress. Give it a file path, `-` for stdout, or the number of a file descriptor that porch inherits:
 
 ```bash
-porch run -f workflow.yaml --events events.jsonl
-porch run -f workflow.yaml --events 3 3>&1 >/dev/null   # events on stdout
+porch run -f workflow.yaml --events events.jsonl   # results tree on stdout as usual
+porch run -f workflow.yaml --events - | my-follower  # events on stdout
+porch run -f workflow.yaml --events 3 3>events.jsonl
 ```
+
+With `--events -` (or `--events 1`), stdout carries only the events: the results tree is not shown, and log messages go to stderr. It can't be combined with `--tui`. The exit code still reports whether the run failed.
 
 Each line is one JSON object. The field names and status values are the same as in the JSON results:
 
@@ -340,7 +343,9 @@ Each line is one JSON object. The field names and status values are the same as 
 | `skipped`      | It was skipped and did not run                             | `status`, `error`                               |
 | `run_finished` | The run is over; always the last line                      | `status` (overall), `durationMs`                |
 
-`label` is the label path joined with `/`, and `path` the same path as an array, in case a label contains `/`. A command cancelled before it started has a `finished` event but no `started` event. porch writes each line with a single write, so a follower never sees a partial line. Writes are synchronous, so no event is lost, but a reader that doesn't keep up with a pipe slows the run down.
+`label` is the label path joined with `/`, and `path` the same path as an array, in case a label contains `/`. A command cancelled before it started has a `finished` event but no `started` event, and `durationMs` 0. porch writes each line with a single write, so a follower never sees a partial line. Writes are synchronous, so no event is lost, but a reader that doesn't keep up with a pipe slows the run down. If an event can't be written, porch exits with a nonzero code even when every command succeeded.
+
+With `--tui`, `run_finished` is written when the run ends, not when you close the TUI.
 
 ## Output Formats
 
@@ -465,7 +470,7 @@ NO_COLOR=1 PORCH_LOG_LEVEL=ERROR porch run -f workflow.yaml --out deploy-results
 | `--no-output-stderr`       | `--no-stderr` | Exclude stderr from results             |
 | `--output-success-details` | `--success`   | Include details for successful commands |
 | `--out <file>`             |               | Save results to file; JSON if the name ends in `.json` |
-| `--events <file\|fd>`      |               | Write progress events as JSON Lines while the run is in progress |
+| `--events <file\|fd\|->`   |               | Write progress events as JSON Lines while the run is in progress; `-` for stdout |
 | `--log-dir <dir>`          |               | Write each command's full output to a log file |
 | `--log-tail-size <bytes>`  |               | Bytes of each stream kept in results when logging to a file (default 65536) |
 | `--mask-env <names>`       |               | Mask the values of these environment variables in all output |

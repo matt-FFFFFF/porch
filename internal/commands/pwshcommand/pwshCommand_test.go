@@ -6,7 +6,6 @@ package pwshcommand
 import (
 	"context"
 	"errors"
-	"os"
 	"runtime"
 	"testing"
 
@@ -180,8 +179,15 @@ func TestNew_UnitTests(t *testing.T) {
 			require.True(t, ok, "expected command to be OSCommand")
 
 			// Verify command arguments
-			assert.Len(t, osCmd.Args, 6)
 			assert.Equal(t, "-File", osCmd.Args[4]) // Expecting -File argument for PowerShell script execution
+
+			if tc.definition.Script != "" {
+				// The inline script's file is only added when the command runs.
+				assert.Len(t, osCmd.Args, 5)
+			} else {
+				assert.Len(t, osCmd.Args, 6)
+				assert.Equal(t, tc.definition.ScriptFile, osCmd.Args[5])
+			}
 
 			// Verify success and skip exit codes
 			if tc.definition.SuccessExitCodes != nil {
@@ -204,60 +210,6 @@ func TestNew_UnitTests(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestNew_InlineScriptCreatesTemporaryFile(t *testing.T) {
-	ctx := context.Background()
-	ctx = ctxlog.New(ctx, ctxlog.DefaultLogger)
-
-	script := "Write-Host 'Hello from inline script'"
-	definition := &Definition{
-		BaseDefinition: commands.BaseDefinition{
-			Name: "test-inline-script",
-		},
-		Script: script,
-	}
-
-	parent := &runbatch.SerialBatch{
-		BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
-	}
-
-	base, err := definition.ToBaseCommand(ctx, parent)
-	require.NoError(t, err, "failed to convert definition to base command")
-
-	cmd, err := New(
-		ctx,
-		base,
-		definition.Script,
-		definition.ScriptFile,
-		definition.SuccessExitCodes,
-		definition.SkipExitCodes,
-	)
-
-	if err != nil && errors.Is(err, ErrCannotFindPwsh) {
-		t.Skip("pwsh not found in PATH, skipping test")
-		return
-	}
-
-	require.NoError(t, err)
-	require.NotNil(t, cmd)
-
-	osCmd, ok := cmd.(*runbatch.OSCommand)
-	require.True(t, ok)
-
-	// Verify that a script file was created
-	assert.NotEmpty(t, osCmd.Args[5], "script file path should be set")
-
-	// Verify the temporary file exists and contains our script
-	scriptFile := osCmd.Args[5]
-	assert.FileExists(t, scriptFile)
-
-	content, err := os.ReadFile(scriptFile)
-	require.NoError(t, err)
-	assert.Equal(t, script, string(content))
-
-	// Clean up the temporary file
-	os.Remove(scriptFile)
 }
 
 func TestNew_ExecutablePathSelection(t *testing.T) {

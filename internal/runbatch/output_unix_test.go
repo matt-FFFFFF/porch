@@ -8,6 +8,7 @@ package runbatch
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -124,20 +125,87 @@ func TestLogPathClaims_RelativeAndAbsoluteClash(t *testing.T) {
 	assert.Equal(t, strings.TrimSuffix(abs, ".log")+"-2.log", l.claim(abs))
 }
 
-func TestOSCommand_LogFileFailureRunsCleanup(t *testing.T) {
+func TestOSCommand_LogFileFailureDoesNotPrepare(t *testing.T) {
 	dir := t.TempDir()
 	blocker := filepath.Join(dir, "not-a-dir")
 	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
 
-	cleaned := false
+	prepared := false
 	cmd := shCmd("x", "true")
-	cmd.SetCleanup(func(context.Context) { cleaned = true })
+	cmd.SetPrepare(func(context.Context) ([]string, func(), error) {
+		prepared = true
+
+		return nil, nil, nil
+	})
 	cmd.SetProgressReporter(&recordingReporter{})
 
 	res := cmd.Run(testCtx(t, RunOptions{LogDir: blocker}))[0]
 
 	require.ErrorIs(t, res.Error, ErrLogFile)
+	assert.False(t, prepared, "a command that fails before its process starts needs no preparation")
+}
+
+func TestOSCommand_PrepareAddsArgsAndCleansUp(t *testing.T) {
+	cleaned := 0
+	cmd := shCmd("x", `echo "$0"`)
+	cmd.SetPrepare(func(context.Context) ([]string, func(), error) {
+		return []string{"prepared-arg"}, func() { cleaned++ }, nil
+	})
+
+	res := cmd.Run(testCtx(t, RunOptions{}))[0]
+
+	require.NoError(t, res.Error)
+	assert.Equal(t, "prepared-arg\n", string(res.StdOut))
+	assert.Equal(t, 1, cleaned)
+	assert.Equal(t, []string{"-c", `echo "$0"`}, cmd.Args, "prepared args must not be kept for the next run")
+}
+
+func TestOSCommand_PrepareCleanupRunsWhenStartFails(t *testing.T) {
+	cleaned := false
+	cmd := shCmd("x", "true")
+	cmd.Path = filepath.Join(t.TempDir(), "does-not-exist")
+	cmd.SetPrepare(func(context.Context) ([]string, func(), error) {
+		return nil, func() { cleaned = true }, nil
+	})
+
+	res := cmd.Run(testCtx(t, RunOptions{}))[0]
+
+	require.ErrorIs(t, res.Error, ErrCouldNotStartProcess)
 	assert.True(t, cleaned)
+}
+
+func TestOSCommand_PrepareErrorFailsCommand(t *testing.T) {
+	errBoom := errors.New("boom")
+	cleaned := false
+	cmd := shCmd("x", "true")
+	cmd.SetPrepare(func(context.Context) ([]string, func(), error) {
+		return nil, func() { cleaned = true }, errBoom
+	})
+
+	res := cmd.Run(testCtx(t, RunOptions{}))[0]
+
+	require.ErrorIs(t, res.Error, ErrPrepareFailed)
+	require.ErrorIs(t, res.Error, errBoom)
+	assert.Equal(t, ResultStatusError, res.Status)
+	assert.True(t, cleaned, "a cleanup returned with an error still runs")
+}
+
+func TestOSCommand_StoppedBeforeStartDoesNotPrepare(t *testing.T) {
+	prepared := false
+	cmd := shCmd("x", "true")
+	cmd.SetPrepare(func(context.Context) ([]string, func(), error) {
+		prepared = true
+
+		return nil, nil, nil
+	})
+
+	ctx, cancel := context.WithCancel(testCtx(t, RunOptions{}))
+	cancel()
+
+	res := cmd.Run(ctx)[0]
+
+	require.Error(t, res.Error)
+	assert.False(t, prepared)
 }
 
 func TestOSCommand_RunsWithoutOptionsDoNotShareMasks(t *testing.T) {

@@ -38,6 +38,8 @@ var _ Runnable = (*OSCommand)(nil)
 var (
 	// ErrLogWrite is returned when a command's output could not be written to its log file in full.
 	ErrLogWrite = errors.New("could not write output to log file")
+	// ErrPrepareFailed is returned when the command's run could not be prepared, see PrepareFunc.
+	ErrPrepareFailed = errors.New("could not prepare command")
 	// ErrCouldNotStartProcess is returned when the process could not be started.
 	ErrCouldNotStartProcess = errors.New("could not start process")
 	// ErrCouldNotKillProcess is returned when the process could not be killed.
@@ -57,22 +59,29 @@ var (
 // OSCommand represents a single command to be run in the batch.
 type OSCommand struct {
 	*BaseCommand
-	Args             []string                  // Arguments to the command, do not include the executable name itself.
-	Path             string                    // The command to run (e.g. executable full path).
-	SuccessExitCodes []int                     // Exit codes that indicate success, defaults to 0.
-	SkipExitCodes    []int                     // Exit codes that indicate skip remaining tasks, defaults to empty.
-	OutputFile       string                    // File to write the full output to, see logFilePath.
-	cleanup          func(ctx context.Context) // Cleanup function to run after the command finishes.
-	sigCh            chan os.Signal            // Channel to receive signals, allows mocking in test.
+	Args             []string       // Arguments to the command, do not include the executable name itself.
+	Path             string         // The command to run (e.g. executable full path).
+	SuccessExitCodes []int          // Exit codes that indicate success, defaults to 0.
+	SkipExitCodes    []int          // Exit codes that indicate skip remaining tasks, defaults to empty.
+	OutputFile       string         // File to write the full output to, see logFilePath.
+	prepare          PrepareFunc    // Called once per run, just before the process starts.
+	sigCh            chan os.Signal // Channel to receive signals, allows mocking in test.
 }
 
-// SetCleanup sets the cleanup function to be called after the command finishes.
-func (c *OSCommand) SetCleanup(fn func(ctx context.Context)) {
+// PrepareFunc sets up what a single run of an OSCommand needs, such as a temporary file.
+// It is called once per run, just before the process starts, so a command that is skipped or
+// stopped before it starts never calls it. It returns arguments to append to Args for this run,
+// and a cleanup function (may be nil) that is called when the run ends, whatever the outcome.
+type PrepareFunc func(ctx context.Context) (extraArgs []string, cleanup func(), err error)
+
+// SetPrepare sets the function that prepares each run of the command, see PrepareFunc.
+// It is kept when the command is cloned, so every clone prepares (and cleans up) its own run.
+func (c *OSCommand) SetPrepare(fn PrepareFunc) {
 	if c == nil {
 		return
 	}
 
-	c.cleanup = fn
+	c.prepare = fn
 }
 
 // Run implements the Runnable interface for OSCommand.
@@ -232,8 +241,23 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	defer rErr.Close() //nolint:errcheck
 	defer wErr.Close() //nolint:errcheck
 
+	runArgs := c.Args
+
+	if c.prepare != nil {
+		extraArgs, cleanup, err := c.prepare(ctx)
+		if cleanup != nil {
+			defer cleanup()
+		}
+
+		if err != nil {
+			return c.failBeforeStart(ctx, res, errors.Join(ErrPrepareFailed, err), logCh)
+		}
+
+		runArgs = slices.Concat(c.Args, extraArgs)
+	}
+
 	execName := filepath.Base(c.Path)
-	args := slices.Concat([]string{execName}, c.Args)
+	args := slices.Concat([]string{execName}, runArgs)
 
 	logger.Debug("starting process")
 
@@ -606,11 +630,6 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		}
 	}
 
-	if c.cleanup != nil {
-		logger.Debug("running cleanup function")
-		c.cleanup(ctx)
-	}
-
 	// Close the log channel if we created it
 	if logCh != nil {
 		close(logCh)
@@ -627,15 +646,11 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 }
 
 // failBeforeStart completes a command that failed before its process started: it runs the
-// cleanup, closes the progress log channel (if any) and reports the failure.
+// closes the progress log channel (if any) and reports the failure.
 func (c *OSCommand) failBeforeStart(ctx context.Context, res *Result, err error, logCh chan<- string) Results {
 	res.Error = err
 	res.ExitCode = -1
 	res.Status = ResultStatusError
-
-	if c.cleanup != nil {
-		c.cleanup(ctx)
-	}
 
 	if logCh != nil {
 		close(logCh)

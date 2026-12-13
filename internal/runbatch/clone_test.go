@@ -4,6 +4,7 @@
 package runbatch
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,6 +20,26 @@ func TestCloneRunnable_CopiesOutputFile(t *testing.T) {
 	clone, ok := cloneRunnable(orig).(*OSCommand)
 	require.True(t, ok)
 	assert.Equal(t, "out.log", clone.OutputFile)
+}
+
+func TestCloneRunnable_CopiesPrepare(t *testing.T) {
+	t.Parallel()
+
+	calls := 0
+	orig := &OSCommand{BaseCommand: NewBaseCommand("leaf", "", RunOnAlways, nil, nil)}
+	orig.SetPrepare(func(context.Context) ([]string, func(), error) {
+		calls++
+
+		return nil, nil, nil
+	})
+
+	clone, ok := cloneRunnable(orig).(*OSCommand)
+	require.True(t, ok)
+	require.NotNil(t, clone.prepare)
+
+	_, _, err := clone.prepare(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
 }
 
 func TestCloneRunnable_SetsParents(t *testing.T) {

@@ -82,7 +82,7 @@ commands:
 
 A command's `runs_on_condition` is checked as if its dependencies were the "previous command" of a serial batch:
 
-- If every dependency succeeded, the command sees success. A command with no dependencies always sees success.
+- If every dependency succeeded, the command sees success, with the exit code of its first dependency (in `depends_on` order), which `success_exit_codes` may allow to be nonzero. If one of them ended with a `skip_exit_codes` code, the command is skipped, as it would be after that command in a serial batch. A command with no dependencies always sees success with exit code 0.
 - Otherwise it sees the most severe result among its dependencies (error, then timed out, then cancelled, then warning, then skipped), with that dependency's exit code.
 
 So with the default `runs_on_condition: success`, a command is skipped when a dependency fails or is skipped, and the skip passes on to the commands that depend on it. `always` runs regardless, and `error` runs only when a dependency failed. A failure doesn't affect commands that don't depend on it.

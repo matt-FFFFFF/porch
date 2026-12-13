@@ -427,3 +427,47 @@ func TestCloneRunnable_GraphBatch(t *testing.T) {
 	c.deps[1][0] = 99
 	assert.Equal(t, 0, g.deps[1][0], "deps are deep copied")
 }
+
+// fixedResultCmd returns a fixed result, to stand in for an OS command whose exit code was
+// allowed by success_exit_codes or skip_exit_codes.
+type fixedResultCmd struct {
+	*BaseCommand
+	exitCode int
+	err      error
+}
+
+func (f *fixedResultCmd) Run(_ context.Context) Results {
+	return Results{&Result{Label: f.Label, Status: ResultStatusSuccess, ExitCode: f.exitCode, Error: f.err}}
+}
+
+func TestGraphBatch_SuccessfulDependencyKeepsExitCodeAndError(t *testing.T) {
+	tl := newTimeline()
+
+	skipper := &fixedResultCmd{BaseCommand: NewBaseCommand("skipper", "", RunOnSuccess, nil, nil), err: ErrSkipIntentional}
+	skipper.ID = "skipper"
+
+	allowed := &fixedResultCmd{BaseCommand: NewBaseCommand("allowed", "", RunOnSuccess, nil, nil), exitCode: 2}
+	allowed.ID = "allowed"
+
+	onTwo := tl.node("on-two", 0, withDeps("allowed"), withCondition(RunOnExitCodes))
+	onTwo.RunsOnExitCodes = []int{2}
+
+	g := newGraph("graph",
+		skipper,
+		allowed,
+		tl.node("after-skip", 0, withDeps("allowed", "skipper")),
+		onTwo,
+		tl.node("after-allowed", 0, withDeps("allowed")),
+	)
+
+	res := g.Run(context.Background())
+	require.Equal(t, ResultStatusSuccess, res[0].Status)
+
+	afterSkip := resultByLabel(t, res[0].Children, "after-skip")
+	assert.Equal(t, ResultStatusSkipped, afterSkip.Status, "an intentional skip skips its dependents")
+	require.ErrorIs(t, afterSkip.Error, ErrSkipIntentional)
+	assert.False(t, tl.ran("after-skip"))
+
+	assert.True(t, tl.ran("on-two"), "exit-codes sees the allowed exit code of its dependency")
+	assert.True(t, tl.ran("after-allowed"), "a success with an allowed nonzero exit code still counts as success")
+}

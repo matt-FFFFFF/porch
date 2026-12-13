@@ -371,10 +371,14 @@ func (b *GraphBatch) notStarted(ctx context.Context, c Runnable, reason error) R
 }
 
 // dependencyStatus combines the results of the given children into the status a dependent
-// command's RunsOnCondition is checked against: the most severe non-success result,
-// or success if every dependency succeeded (or there are none).
+// command's RunsOnCondition is checked against, as if they were the previous command of a serial batch:
+//   - the most severe non-success result, if any dependency did not succeed;
+//   - otherwise the first successful dependency, in depends_on order, that carries an error
+//     (an intentional skip from skip_exit_codes), so its dependents are skipped as they would be in a serial batch;
+//   - otherwise the first dependency, keeping its exit code (which success_exit_codes may allow to be nonzero);
+//   - success with exit code 0 when there are no dependencies.
 func dependencyStatus(childResults []Results, deps []int) CommandStatus {
-	var worst *Result
+	var worst, firstWithErr, first *Result
 
 	for _, d := range deps {
 		if len(childResults[d]) == 0 {
@@ -382,7 +386,16 @@ func dependencyStatus(childResults []Results, deps []int) CommandStatus {
 		}
 
 		r := childResults[d][0]
+
+		if first == nil {
+			first = r
+		}
+
 		if r.Status == ResultStatusSuccess {
+			if firstWithErr == nil && r.Error != nil {
+				firstWithErr = r
+			}
+
 			continue
 		}
 
@@ -391,11 +404,20 @@ func dependencyStatus(childResults []Results, deps []int) CommandStatus {
 		}
 	}
 
-	if worst == nil {
+	pick := worst
+	if pick == nil {
+		pick = firstWithErr
+	}
+
+	if pick == nil {
+		pick = first
+	}
+
+	if pick == nil {
 		return CommandStatus{State: ResultStatusSuccess}
 	}
 
-	return CommandStatus{State: worst.Status, ExitCode: worst.ExitCode, Err: worst.Error}
+	return CommandStatus{State: pick.Status, ExitCode: pick.ExitCode, Err: pick.Error}
 }
 
 // SetProgressReporter sets the progress reporter. It is passed to the children in Run.

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"iter"
 	"maps"
+	"slices"
 
 	"github.com/goccy/go-yaml"
 	"github.com/matt-FFFFFF/porch/internal/commands"
@@ -126,7 +127,14 @@ func (r *Registry) CreateRunnableFromHCL(
 
 // Iter returns an iterator over all registered command types and their commanders.
 func (r *Registry) Iter() iter.Seq2[string, commands.Commander] {
-	return maps.All(r.commands)
+	// Sorted by command type, so output built from it (such as the JSON schema) is the same every time.
+	return func(yield func(string, commands.Commander) bool) {
+		for _, name := range slices.Sorted(maps.Keys(r.commands)) {
+			if !yield(name, r.commands[name]) {
+				return
+			}
+		}
+	}
 }
 
 // ResolveCommandGroup resolves a command group by name to a list of command definitions.

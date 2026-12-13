@@ -399,8 +399,8 @@ func buildEnv(base []string, prependPath []string, layers ...map[string]string) 
 	}
 
 	for _, e := range base {
-		k, v, ok := strings.Cut(e, "=")
-		if !ok || k == "" {
+		k, v, ok := splitEnvEntry(e)
+		if !ok {
 			continue
 		}
 
@@ -494,12 +494,25 @@ func maskError(opts *RunOptions, err error) error {
 	return &maskedError{err: err, msg: msg}
 }
 
+// splitEnvEntry splits a KEY=VALUE environment entry. A key may start with "=": Windows keeps the
+// working directory of each drive in entries such as "=D:=D:\\sources", which must be passed on.
+func splitEnvEntry(e string) (string, string, bool) {
+	i := strings.Index(e[min(1, len(e)):], "=")
+	if i < 0 {
+		return "", "", false
+	}
+
+	i += min(1, len(e))
+
+	return e[:i], e[i+1:], true
+}
+
 // envToMap turns KEY=VALUE entries into a map; later entries win.
 func envToMap(env []string) map[string]string {
 	m := make(map[string]string, len(env))
 
 	for _, e := range env {
-		if k, v, ok := strings.Cut(e, "="); ok && k != "" {
+		if k, v, ok := splitEnvEntry(e); ok {
 			m[k] = v
 		}
 	}

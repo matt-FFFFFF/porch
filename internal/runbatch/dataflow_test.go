@@ -152,6 +152,14 @@ func TestBuildEnv(t *testing.T) {
 	assert.Equal(t, []string{"PATH=/new2" + sep + "/new1" + sep + "/usr/bin", "A=scope", "B=cmd"}, got)
 }
 
+func TestBuildEnv_KeepsDriveDirectoryEntries(t *testing.T) {
+	t.Parallel()
+
+	got := buildEnv([]string{"=D:=D:\\sources", "A=1", "=", "NOEQUALS"}, nil, map[string]string{"B": "2"})
+	assert.Equal(t, []string{"=D:=D:\\sources", "A=1", "B=2"}, got)
+	assert.Equal(t, map[string]string{"=D:": "D:\\sources", "A": "1", "B": "2"}, envToMap(got))
+}
+
 func TestBoundedBuffer(t *testing.T) {
 	t.Parallel()
 

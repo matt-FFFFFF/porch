@@ -254,6 +254,12 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		}
 
 		runArgs = slices.Concat(c.Args, extraArgs)
+
+		// The run may have been stopped while it was being prepared, so check again rather than
+		// start a process that would only be stopped straight away.
+		if reason := notStartedReason(ctx); reason != nil {
+			return c.stoppedBeforeStart(ctx, res, reason, logCh)
+		}
 	}
 
 	execName := filepath.Base(c.Path)
@@ -660,6 +666,25 @@ func (c *OSCommand) failBeforeStart(ctx context.Context, res *Result, err error,
 		"", "Command failed: "+c.GetLabel())
 
 	return Results{res}
+}
+
+// stoppedBeforeStart completes a command that was stopped (cancelled or timed out) after its
+// setup began but before its process started: it closes the progress log channel (if any) and
+// reports the stop.
+func (c *OSCommand) stoppedBeforeStart(ctx context.Context, res *Result, reason error, logCh chan<- string) Results {
+	stopped := stoppedResultFor(c, statusForStopCause(reason), reason)
+	stopped.LogFile = res.LogFile
+
+	ctxlog.Logger(ctx).Debug("command not started after a stop", "error", stopped.Error)
+
+	if logCh != nil {
+		close(logCh)
+	}
+
+	ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{stopped},
+		"", "Command stopped before it started")
+
+	return Results{stopped}
 }
 
 // waitForDrain stops what is left of the process group and waits for the output readers to finish.

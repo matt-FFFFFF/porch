@@ -190,6 +190,28 @@ func TestOSCommand_PrepareErrorFailsCommand(t *testing.T) {
 	assert.True(t, cleaned, "a cleanup returned with an error still runs")
 }
 
+func TestOSCommand_StoppedWhilePreparingDoesNotStart(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "started")
+	cleaned := false
+
+	ctx, cancel := context.WithCancelCause(testCtx(t, RunOptions{}))
+	defer cancel(nil)
+
+	cmd := shCmd("x", "touch "+marker)
+	cmd.SetPrepare(func(context.Context) ([]string, func(), error) {
+		cancel(ErrCancelled) // the run is stopped while it is being prepared
+
+		return nil, func() { cleaned = true }, nil
+	})
+
+	res := cmd.Run(ctx)[0]
+
+	require.ErrorIs(t, res.Error, ErrCancelled)
+	assert.Equal(t, ResultStatusCancelled, res.Status)
+	assert.NoFileExists(t, marker, "the process must not start after the run was stopped")
+	assert.True(t, cleaned)
+}
+
 func TestOSCommand_StoppedBeforeStartDoesNotPrepare(t *testing.T) {
 	prepared := false
 	cmd := shCmd("x", "true")

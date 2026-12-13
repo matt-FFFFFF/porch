@@ -96,8 +96,10 @@ func orFalse1(f func(string) bool) func(string) bool {
 
 // compileOptions are the options every expression is compiled with. The prototype env gives the
 // compiler the function signatures; members of env and commands are looked up at run time.
+// Optimization is off: it folds expressions such as true || failure() to true, which would hide
+// a call to a status function from UsesStatusFunc.
 func compileOptions() []expr.Option {
-	return []expr.Option{expr.Env(Env{}.toMap())}
+	return []expr.Option{expr.Env(Env{}.toMap()), expr.Optimize(false)}
 }
 
 // Program is a compiled if expression.
@@ -200,7 +202,7 @@ func forEachPlaceholder(s string, fn func(src string) (string, error)) (string, 
 		sb.WriteString(rest[:i])
 		rest = rest[i+len(placeholderOpen):]
 
-		end := strings.Index(rest, placeholderClose)
+		end := findClose(rest)
 		if end < 0 {
 			return "", fmt.Errorf("%w in %q", ErrUnterminated, s)
 		}
@@ -214,6 +216,39 @@ func forEachPlaceholder(s string, fn func(src string) (string, error)) (string, 
 
 		rest = rest[end+len(placeholderClose):]
 	}
+}
+
+// findClose returns the index of the }} that ends a placeholder whose expression starts s, or -1.
+// A }} inside a quoted string, or one that closes a map literal in the expression, does not count.
+func findClose(s string) int {
+	var (
+		quote byte
+		depth int
+	)
+
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+
+		switch {
+		case quote != 0:
+			switch ch {
+			case '\\':
+				i++ // skip the escaped character
+			case quote:
+				quote = 0
+			}
+		case ch == '\'' || ch == '"' || ch == '`':
+			quote = ch
+		case ch == '{':
+			depth++
+		case ch == '}' && depth > 0:
+			depth--
+		case ch == '}' && strings.HasPrefix(s[i:], placeholderClose):
+			return i
+		}
+	}
+
+	return -1
 }
 
 func compileValue(src string) (*vm.Program, error) {

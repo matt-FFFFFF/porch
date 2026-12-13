@@ -37,6 +37,7 @@ func TestCompileAndEval(t *testing.T) {
 		{name: "success", src: "success()", want: false, status: true},
 		{name: "always", src: "always()", want: true, status: true},
 		{name: "cancelled or env", src: "cancelled() || env.X == 'true'", want: true, status: true},
+		{name: "status call not folded away", src: "true || failure()", want: true, status: true},
 	}
 
 	for _, tc := range tests {
@@ -76,7 +77,12 @@ func TestInterpolate(t *testing.T) {
 		{in: "x-${{ env.A }}-${{commands.b.outputs.v}}-y", want: "x-a-1-y"},
 		{in: "${{ env.NONE }}", want: ""},
 		{in: "${{ commands.none.outputs.v }}", want: ""},
+		{in: "${{ env.A + '}}' }}", want: "a}}"},
+		{in: "${{ env.A + \"}}\" }}", want: "a}}"},
+		{in: "${{ {'k': 'v'}.k }}-x", want: "v-x"},
+		{in: "${{ 'it\\'s' }}", want: "it's"},
 		{in: "${{ env.A", wantErr: ErrUnterminated},
+		{in: "${{ env.A + '}}", wantErr: ErrUnterminated},
 		{in: "${{ env.A == }}", wantErr: ErrCompile},
 	}
 

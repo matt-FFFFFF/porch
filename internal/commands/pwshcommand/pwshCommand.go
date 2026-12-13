@@ -16,9 +16,9 @@ import (
 
 const (
 	// goOSWindows is the constant for Windows operating system.
-	goOSWindows         = "windows"
-	pwshExecName        = "pwsh"
-	osCommandArgsLength = 6 // Number of arguments for the PowerShell command
+	goOSWindows       = "windows"
+	pwshExecName      = "pwsh"
+	tempScriptPattern = "script-*.ps1"
 )
 
 var (
@@ -62,38 +62,60 @@ func New(_ context.Context,
 		SkipExitCodes:    skipExitCodes,
 	}
 
-	// If script is specified, write it to a temporary file and use that as the script file.
-	if script != "" {
-		tmpFile, err := os.CreateTemp("", "script-*.ps1")
-		if err != nil {
-			return nil, errors.Join(ErrCannotCreateTempFile, err)
-		}
-
-		defer tmpFile.Close() //nolint:errcheck
-
-		if _, err := tmpFile.Write([]byte(script)); err != nil {
-			return nil, errors.Join(ErrCannotWriteTempFile, err)
-		}
-
-		scriptFile = tmpFile.Name()
-
-		// Set the cleanup function to remove the temporary script file after execution
-		cmd.SetCleanup(func(ctx context.Context) {
-			ctxlog.Logger(ctx).Debug("cleaning up temporary script file", "file", scriptFile)
-			os.Remove(scriptFile) //nolint:errcheck
-		})
+	cmd.Args = []string{
+		"-NonInteractive",
+		"-NoProfile",
+		"-ExecutionPolicy",
+		"Bypass", // Bypass execution policy for the script, Windows only
+		"-File",
 	}
 
-	osCommmandArgs := make([]string, osCommandArgsLength)
+	if script == "" {
+		cmd.Args = append(cmd.Args, scriptFile)
 
-	osCommmandArgs[0] = "-NonInteractive"
-	osCommmandArgs[1] = "-NoProfile"
-	osCommmandArgs[2] = "-ExecutionPolicy"
-	osCommmandArgs[3] = "Bypass" // Bypass execution policy for the script, Windows only
-	osCommmandArgs[4] = "-File"
-	osCommmandArgs[5] = scriptFile
+		return cmd, nil
+	}
 
-	cmd.Args = osCommmandArgs
+	// An inline script is written to a temporary file when the command runs, not here, so
+	// building a config has no side effects. Each run (including each foreach clone) gets its
+	// own file, which is removed when that run ends, whatever the outcome.
+	cmd.SetPrepare(func(ctx context.Context) ([]string, func(), error) {
+		path, err := writeTempScript(script)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		cleanup := func() {
+			ctxlog.Logger(ctx).Debug("cleaning up temporary script file", "file", path)
+			os.Remove(path) //nolint:errcheck
+		}
+
+		return []string{path}, cleanup, nil
+	})
 
 	return cmd, nil
+}
+
+// writeTempScript writes script to a new temporary file and returns its path.
+// The file is removed again if it cannot be written in full.
+func writeTempScript(script string) (string, error) {
+	tmpFile, err := os.CreateTemp("", tempScriptPattern)
+	if err != nil {
+		return "", errors.Join(ErrCannotCreateTempFile, err)
+	}
+
+	path := tmpFile.Name()
+
+	_, err = tmpFile.WriteString(script)
+	if closeErr := tmpFile.Close(); err == nil {
+		err = closeErr
+	}
+
+	if err != nil {
+		os.Remove(path) //nolint:errcheck
+
+		return "", errors.Join(ErrCannotWriteTempFile, err)
+	}
+
+	return path, nil
 }

@@ -1,6 +1,6 @@
 +++
 title = "Copy to Temp Command"
-weight = 6
+weight = 7
 +++
 
 The `copycwdtotemp` command copies the current working directory to a temporary location for isolated execution. This is useful for testing, building, or any operations that should not affect the source directory.

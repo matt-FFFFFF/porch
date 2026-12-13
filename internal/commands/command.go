@@ -34,6 +34,10 @@ var (
 	)
 	// ErrInvalidTimeout is returned when a timeout is not a valid positive Go duration.
 	ErrInvalidTimeout = errors.New("invalid timeout, must be a positive Go duration such as '30s' or '45m'")
+	// ErrDependsOnOutsideGraph is returned when depends_on is set on a command whose parent is not a graph.
+	ErrDependsOnOutsideGraph = errors.New(
+		"depends_on is only allowed on commands directly inside a 'graph' command, or at the top level",
+	)
 	// ErrInvalidMaxParallel is returned when max_parallel is negative.
 	ErrInvalidMaxParallel = errors.New("max_parallel must be zero (no limit) or a positive number")
 	// ErrFailedToCreateRunnable is returned when a runnable command cannot be created.
@@ -82,6 +86,10 @@ func (d *BaseDefinition) ToBaseCommand(
 		return nil, errors.Join(ErrYamlUnmarshal, err)
 	}
 
+	if err := checkDependsOnParent(d.Name, d.DependsOn, parent); err != nil {
+		return nil, err
+	}
+
 	base := runbatch.NewBaseCommand(
 		d.Name,
 		d.WorkingDirectory,
@@ -89,6 +97,8 @@ func (d *BaseDefinition) ToBaseCommand(
 		slices.Clone(d.RunsOnExitCodes),
 		maps.Clone(d.Env))
 	base.SetParent(parent)
+	base.ID = d.ID
+	base.DependsOn = slices.Clone(d.DependsOn)
 
 	timeout, err := ParseTimeout(d.Timeout)
 	if err != nil {
@@ -98,6 +108,19 @@ func (d *BaseDefinition) ToBaseCommand(
 	base.Timeout = timeout
 
 	return base, nil
+}
+
+// checkDependsOnParent returns ErrDependsOnOutsideGraph if dependsOn is set and the parent is not a graph batch.
+func checkDependsOnParent(name string, dependsOn []string, parent runbatch.Runnable) error {
+	if len(dependsOn) == 0 {
+		return nil
+	}
+
+	if _, ok := parent.(*runbatch.GraphBatch); ok {
+		return nil
+	}
+
+	return fmt.Errorf("%w: command %q is inside %q", ErrDependsOnOutsideGraph, name, parent.GetLabel())
 }
 
 // ParseTimeout parses a timeout field. An empty string means no timeout.
@@ -142,6 +165,10 @@ func HclCommandToBaseCommand(
 		return nil, errors.Join(ErrHclConfig, err)
 	}
 
+	if err := checkDependsOnParent(hclCommand.Name, hclCommand.DependsOn, parent); err != nil {
+		return nil, err
+	}
+
 	base := runbatch.NewBaseCommand(
 		hclCommand.Name,
 		hclCommand.WorkingDirectory,
@@ -151,6 +178,8 @@ func HclCommandToBaseCommand(
 	)
 
 	base.SetParent(parent)
+	base.ID = hclCommand.ID
+	base.DependsOn = slices.Clone(hclCommand.DependsOn)
 
 	timeout, err := ParseTimeout(hclCommand.Timeout)
 	if err != nil {

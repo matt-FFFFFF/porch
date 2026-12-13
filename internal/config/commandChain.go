@@ -93,16 +93,9 @@ func buildFromDefinition(
 
 	runnables := make([]runbatch.Runnable, 0, len(def.Commands))
 
-	// Wrap in a serial batch with the definition's metadata
-	topLevelCommand := &runbatch.SerialBatch{
-		BaseCommand: runbatch.NewBaseCommand(
-			def.Name,
-			".",
-			runbatch.RunOnAlways,
-			nil,
-			nil,
-		),
-	}
+	// Wrap in a batch with the definition's metadata: a graph when any top-level command
+	// uses depends_on, otherwise a serial batch.
+	topLevelCommand := newTopLevelBatch(def.Name, yamlCommandsUseDependsOn(def.Commands))
 
 	for i, cmd := range def.Commands {
 		// Check for context cancellation during command processing
@@ -127,10 +120,60 @@ func buildFromDefinition(
 		runnables = append(runnables, runnable)
 	}
 
-	// Assign the runnables to the top-level command
-	topLevelCommand.Commands = runnables
+	if err := setTopLevelCommands(topLevelCommand, runnables); err != nil {
+		return nil, err
+	}
 
 	return topLevelCommand, nil
+}
+
+// newTopLevelBatch returns the batch that holds the top-level commands of a configuration or workflow:
+// a graph batch when graph is true, otherwise a serial batch.
+func newTopLevelBatch(label string, graph bool) runbatch.Runnable {
+	base := runbatch.NewBaseCommand(label, ".", runbatch.RunOnAlways, nil, nil)
+	if graph {
+		return &runbatch.GraphBatch{BaseCommand: base}
+	}
+
+	return &runbatch.SerialBatch{BaseCommand: base}
+}
+
+// setTopLevelCommands sets the children of a batch made by newTopLevelBatch,
+// and validates the dependencies of a graph.
+func setTopLevelCommands(batch runbatch.Runnable, children []runbatch.Runnable) error {
+	switch b := batch.(type) {
+	case *runbatch.GraphBatch:
+		b.Commands = children
+		if err := b.Validate(); err != nil {
+			return fmt.Errorf("%w: %w", ErrConfigBuild, err)
+		}
+	case *runbatch.SerialBatch:
+		b.Commands = children
+	}
+
+	return nil
+}
+
+// yamlCommandsUseDependsOn reports whether any of the YAML commands sets depends_on.
+func yamlCommandsUseDependsOn(cmds []any) bool {
+	for _, cmd := range cmds {
+		m, ok := cmd.(map[string]any)
+		if !ok {
+			continue
+		}
+
+		switch v := m["depends_on"].(type) {
+		case nil:
+		case []any:
+			if len(v) > 0 {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+
+	return false
 }
 
 // validateCommandGroups validates all command groups for circular dependencies.

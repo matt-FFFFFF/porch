@@ -224,6 +224,44 @@ commands:
     # Runs regardless of test results
 ```
 
+## Dependencies Between Commands
+
+Give a command an `id`, and list ids in another command's `depends_on`, to start that command as soon as the ones it needs have finished. This works:
+
+- inside a [`graph` command](../../commands/graph/), and
+- on the top-level `commands` of a configuration, or the commands of an HCL `workflow`.
+
+When no top-level command uses `depends_on`, the top level runs one command after another as before. When any of them does, the top level runs as a graph instead: commands without `depends_on` start at once, and the others start when their dependencies are done.
+
+```yaml
+name: "Jobs"
+commands:
+  - type: "serial"
+    name: "Job 1"
+    id: "job1"
+    depends_on: ["job3"] # starts when Job 3 is done
+    commands: [...]
+  - type: "serial"
+    name: "Job 2"
+    depends_on: ["job1", "job4"] # starts when Job 1 and Job 4 are done
+    commands: [...]
+  - type: "serial"
+    name: "Job 3" # starts at once
+    id: "job3"
+    commands: [...]
+  - type: "serial"
+    name: "Job 4" # starts at once
+    id: "job4"
+    commands: [...]
+```
+
+Two things change when the top level becomes a graph:
+
+- A failure only skips the commands that depend on it, where in a serial top level it skips every later command with the default `runs_on_condition`. The run still fails, and `--fail-fast` cancels everything else.
+- A command's `runs_on_condition` is checked against its dependencies rather than the command before it. See [How dependencies decide whether a command runs](../../commands/graph/#how-dependencies-decide-whether-a-command-runs).
+
+Porch checks ids and dependencies when it loads the configuration: duplicate ids, unknown ids and cycles are reported before anything runs.
+
 ## Timeouts
 
 Any command or batch can set `timeout`, as a Go duration. When it expires, porch stops the command (SIGTERM, then SIGKILL after the grace period), marks it **timed out** (⏱) and treats it as a failure, so `runs_on_condition: "error"` handlers still run:

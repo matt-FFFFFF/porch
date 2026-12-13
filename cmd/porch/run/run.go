@@ -79,7 +79,8 @@ YAML: pass the path or URL of a YAML file.
 
 HCL: pass a local directory, or the path or URL of a *.porch.hcl file. Every *.porch.hcl
 file in that directory is loaded as one configuration. Each workflow block becomes a
-serial batch; multiple workflows run in order of their labels. Use --var and --var-file
+serial batch (or a graph, when one of its commands uses depends_on); multiple workflows
+run in order of their labels. Use --var and --var-file
 to set HCL variables.
 
 Config file URLs use Hashicorp's go-getter syntax, which allows for fetching files from various sources.
@@ -163,7 +164,7 @@ and log messages go to stderr.
 			},
 			&cli.BoolFlag{
 				Name: failFastFlag,
-				Usage: "When a command in a parallel batch fails, cancel the other commands in that batch. " +
+				Usage: "When a command in a parallel or graph batch fails, cancel the other commands in that batch. " +
 					"A batch's own 'fail_fast' setting takes precedence.",
 				Value:       false,
 				DefaultText: "false",

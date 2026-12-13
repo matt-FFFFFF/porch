@@ -10,6 +10,7 @@ import (
 	"github.com/matt-FFFFFF/porch/internal/commandregistry"
 	"github.com/matt-FFFFFF/porch/internal/commands/copycwdtotemp"
 	"github.com/matt-FFFFFF/porch/internal/commands/foreachdirectory"
+	"github.com/matt-FFFFFF/porch/internal/commands/graphcommand"
 	"github.com/matt-FFFFFF/porch/internal/commands/parallelcommand"
 	"github.com/matt-FFFFFF/porch/internal/commands/serialcommand"
 	"github.com/matt-FFFFFF/porch/internal/commands/shellcommand"
@@ -22,6 +23,7 @@ import (
 var testRegistry = commandregistry.New(
 	serialcommand.Register,
 	parallelcommand.Register,
+	graphcommand.Register,
 	copycwdtotemp.Register,
 	foreachdirectory.Register,
 	shellcommand.Register,

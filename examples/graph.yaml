@@ -1,0 +1,26 @@
+# Run with: porch run -f examples/graph.yaml
+#
+# B needs A, C needs A and X, and X is independent and slow.
+# X runs alongside A, B starts as soon as A is done, and C waits for both.
+name: "Graph example"
+description: "Commands that start as soon as their dependencies are done"
+commands:
+  - type: "graph"
+    name: "Build graph"
+    commands:
+      - type: "shell"
+        name: "A"
+        id: "a"
+        command_line: "sleep 1 && echo A"
+      - type: "shell"
+        name: "X (slow)"
+        id: "x"
+        command_line: "sleep 3 && echo X"
+      - type: "shell"
+        name: "B"
+        depends_on: ["a"]
+        command_line: "echo B"
+      - type: "shell"
+        name: "C"
+        depends_on: ["a", "x"]
+        command_line: "echo C"

@@ -75,14 +75,14 @@ func TestJSONLReporter_Events(t *testing.T) {
 
 	assert.Equal(t, "finished", lines[3]["event"])
 	assert.Equal(t, "cancelled", lines[3]["status"])
-	assert.InDelta(t, 0, lines[3]["durationMs"], 0, "no started event, so no duration")
+	assert.InDelta(t, 0, lines[3]["durationMs"], 0, "never started, so no duration")
 
 	assert.Equal(t, "run_finished", lines[4]["event"])
 	assert.Equal(t, "error", lines[4]["status"])
 	assert.InDelta(t, 3000, lines[4]["durationMs"], 0)
 }
 
-func TestJSONLReporter_DurationFromStarted(t *testing.T) {
+func TestJSONLReporter_ZeroDurationIsKept(t *testing.T) {
 	t.Parallel()
 
 	buf := &bytes.Buffer{}
@@ -90,12 +90,12 @@ func TestJSONLReporter_DurationFromStarted(t *testing.T) {
 	t0 := time.Now()
 
 	r.Report(Event{CommandPath: []string{"x"}, Type: EventStarted, Timestamp: t0})
-	r.Report(Event{CommandPath: []string{"x"}, Type: EventCompleted, Timestamp: t0.Add(250 * time.Millisecond)})
+	r.Report(Event{CommandPath: []string{"x"}, Type: EventFailed, Timestamp: t0.Add(250 * time.Millisecond)})
 
 	lines := decodeLines(t, buf)
 	require.Len(t, lines, 2)
-	assert.Equal(t, "success", lines[1]["status"])
-	assert.InDelta(t, 250, lines[1]["durationMs"], 0)
+	assert.Equal(t, "error", lines[1]["status"])
+	assert.InDelta(t, 0, lines[1]["durationMs"], 0, "a result without timing is not given the time between events")
 	assert.InDelta(t, 0, lines[1]["exitCode"], 0, "exitCode is present on finished events even when zero")
 }
 

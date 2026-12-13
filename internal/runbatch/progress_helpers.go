@@ -33,6 +33,12 @@ func ReportBatchStarted(reporter progress.Reporter, label, batchType, runnableTy
 // ReportCommandStarted reports that a command has started.
 // If reporter is nil, this is a no-op.
 func ReportCommandStarted(reporter progress.Reporter, label, runnableType string) {
+	reportStartedAt(reporter, label, runnableType, time.Now())
+}
+
+// reportStartedAt reports that a command started at the given time.
+// If reporter is nil, this is a no-op.
+func reportStartedAt(reporter progress.Reporter, label, runnableType string, t time.Time) {
 	if reporter == nil {
 		return
 	}
@@ -41,7 +47,7 @@ func ReportCommandStarted(reporter progress.Reporter, label, runnableType string
 		CommandPath:  []string{label},
 		Type:         progress.EventStarted,
 		Message:      fmt.Sprintf("Starting %s", label),
-		Timestamp:    time.Now(),
+		Timestamp:    t,
 		RunnableType: runnableType,
 	})
 }

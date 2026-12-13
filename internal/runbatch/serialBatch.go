@@ -23,12 +23,22 @@ const (
 type SerialBatch struct {
 	*BaseCommand
 	Commands []Runnable // The commands or nested batches to run
+	// startedAt, if set, is used as the start time instead of when Run is called.
+	// A foreach sets it on the batch it generates, so the time spent listing items counts.
+	startedAt time.Time
+	// inheritedTimeout, if set, is treated as the batch's own timeout. A foreach sets it on the
+	// batch it generates, so the batch reports the foreach timeout as timed out.
+	inheritedTimeout error
 }
 
 // Run implements the Runnable interface for SerialBatch.
 func (b *SerialBatch) Run(ctx context.Context) Results {
 	ctx = ensureRunOptions(ctx)
-	start := time.Now()
+
+	start := b.startedAt
+	if start.IsZero() {
+		start = time.Now()
+	}
 
 	label := FullLabel(b)
 	logger := ctxlog.Logger(ctx).
@@ -37,6 +47,10 @@ func (b *SerialBatch) Run(ctx context.Context) Results {
 
 	ctx, cancelTimeout, ownTimeout := withTimeout(ctx, b.Timeout)
 	defer cancelTimeout()
+
+	if ownTimeout == nil {
+		ownTimeout = b.inheritedTimeout
+	}
 
 	// Report that this batch is starting if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {

@@ -51,18 +51,16 @@ type JSONEvent struct {
 // never sees part of a line once the write returns.
 // Writes are synchronous, so no event is lost; a slow writer slows the run down.
 type JSONLReporter struct {
-	mu      sync.Mutex
-	enc     *json.Encoder
-	started map[string]time.Time
-	closed  bool
-	err     error
+	mu     sync.Mutex
+	enc    *json.Encoder
+	closed bool
+	err    error
 }
 
 // NewJSONLReporter returns a reporter that writes JSON Lines events to w.
 func NewJSONLReporter(w io.Writer) *JSONLReporter {
 	return &JSONLReporter{
-		enc:     json.NewEncoder(w),
-		started: make(map[string]time.Time),
+		enc: json.NewEncoder(w),
 	}
 }
 
@@ -78,22 +76,6 @@ func (r *JSONLReporter) Report(event Event) {
 
 	if r.closed {
 		return
-	}
-
-	switch je.Event {
-	case JSONEventStarted:
-		r.started[je.Label] = event.Timestamp
-	case JSONEventFinished:
-		if je.DurationMs == nil {
-			ms := int64(0)
-			if start, ok := r.started[je.Label]; ok {
-				ms = event.Timestamp.Sub(start).Milliseconds()
-			}
-
-			je.DurationMs = &ms
-		}
-
-		delete(r.started, je.Label)
 	}
 
 	r.write(je)
@@ -192,13 +174,11 @@ func (r *JSONLReporter) toJSON(event Event) (JSONEvent, bool) {
 		}
 	}
 
+	// The duration is the result's own: zero for a command that never started.
 	exitCode := event.Data.ExitCode
+	ms := event.Data.Duration.Milliseconds()
 	je.ExitCode = &exitCode
-
-	if event.Data.Duration > 0 {
-		ms := event.Data.Duration.Milliseconds()
-		je.DurationMs = &ms
-	}
+	je.DurationMs = &ms
 
 	return je, true
 }

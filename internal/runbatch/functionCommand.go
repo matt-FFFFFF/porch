@@ -96,6 +96,11 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 		}
 		res.markTimes(start)
 
+		rep := f.GetProgressReporter()
+		reportStartedAt(rep, f.GetLabel(), f.GetType(), start)
+		ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res},
+			fmt.Sprintf("Function command '%s' completed", fullLabel), "")
+
 		return Results{res}
 	}
 

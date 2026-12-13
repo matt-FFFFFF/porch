@@ -166,6 +166,8 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		result.ExitCode = -1
 		result.markTimes(start)
 
+		reportStartedAt(f.GetProgressReporter(), f.Label, f.GetType(), start)
+
 		ReportExecutionComplete(ctx, f.GetProgressReporter(), f.Label, Results{result}, "", "Stopped while listing items")
 
 		return Results{result}
@@ -190,6 +192,7 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		result.ExitCode = -1
 		result.markTimes(start)
 
+		reportStartedAt(f.GetProgressReporter(), f.Label, f.GetType(), start)
 		ReportExecutionComplete(ctx, f.GetProgressReporter(), f.Label, Results{result}, "", result.Error.Error())
 
 		return Results{result}
@@ -203,6 +206,9 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 	if len(items) == 0 {
 		// Not an error, just an empty list - return success
 		result.markTimes(start)
+
+		reportStartedAt(f.GetProgressReporter(), f.Label, f.GetType(), start)
+		ReportExecutionComplete(ctx, f.GetProgressReporter(), f.Label, Results{result}, "No items to iterate over", "")
 
 		return Results{result}
 	}
@@ -266,16 +272,20 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 	case ForEachParallel:
 		base.Label = f.Label + " (parallel)"
 		run = &ParallelBatch{
-			BaseCommand: base,
-			Commands:    foreachCommands,
-			MaxParallel: f.MaxParallel,
-			FailFast:    f.FailFast,
+			BaseCommand:      base,
+			Commands:         foreachCommands,
+			MaxParallel:      f.MaxParallel,
+			FailFast:         f.FailFast,
+			startedAt:        start,
+			inheritedTimeout: ownTimeout,
 		}
 	case ForEachSerial:
 		base.Label = f.Label + " (serial)"
 		run = &SerialBatch{
-			BaseCommand: base,
-			Commands:    foreachCommands,
+			BaseCommand:      base,
+			Commands:         foreachCommands,
+			startedAt:        start,
+			inheritedTimeout: ownTimeout,
 		}
 	}
 
@@ -291,15 +301,9 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		run.SetProgressReporter(transparentReporter)
 	}
 
+	// The generated batch takes the foreach's start time and timeout, so its result and its
+	// completion event already include the time spent listing items and a foreach timeout.
 	results := run.Run(ctx)
-
-	// The generated batch doesn't know about the foreach timeout; report it on the result.
-	if ownTimeout != nil && len(results) > 0 && hasStopped(results[0].Children) &&
-		errors.Is(context.Cause(ctx), ownTimeout) {
-		results[0].Status = ResultStatusTimedOut
-		results[0].Error = ownTimeout
-		results[0].ExitCode = -1
-	}
 
 	// If any child has an error, set the error on the parent
 	if results.HasError() {

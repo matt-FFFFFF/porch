@@ -146,6 +146,42 @@ func TestSelfSkip_LaterFailureWins(t *testing.T) {
 	assert.Equal(t, ResultStatusError, res.Status)
 }
 
+func TestIf_RecheckedAfterWaitingForProcessSlot(t *testing.T) {
+	for range 5 {
+		a := shCmd("a", "sleep 0.2; exit 1")
+		b := shCmd("b", "echo ran")
+		require.NoError(t, b.SetIf("success()"))
+
+		after := shCmd("after", "echo after")
+		require.NoError(t, after.SetIf("always()"))
+
+		res := newSerial("s", newParallel("par", a, b), after).Run(testCtx(t, RunOptions{MaxProcesses: 1}))
+
+		par := res[0].Children[0]
+		ra, rb := resultByLabel(t, par.Children, "a"), resultByLabel(t, par.Children, "b")
+
+		// With one process slot, b either ran before a started, or saw a's failure and was skipped.
+		if rb.Status == ResultStatusSuccess {
+			assert.False(t, rb.FinishedAt.After(ra.StartedAt), "b ran after a failed")
+		} else {
+			assert.Equal(t, ResultStatusSkipped, rb.Status)
+			require.ErrorIs(t, rb.Error, ErrConditionFalse)
+		}
+
+		assert.Equal(t, ResultStatusSuccess, res[0].Children[1].Status)
+	}
+}
+
+func TestDataFlow_ParseErrorIsMasked(t *testing.T) {
+	c := shCmd("c", `printf 'x<<the-secret-delim\nvalue\n' >> "$PORCH_OUTPUT"`)
+	c.Env = map[string]string{"PORCH_TEST_SECRET": "the-secret-delim"}
+
+	res := c.Run(testCtx(t, RunOptions{MaskEnv: []string{"PORCH_TEST_SECRET"}}))[0]
+	assert.Equal(t, ResultStatusError, res.Status)
+	require.ErrorIs(t, res.Error, ErrDataFormat)
+	assert.NotContains(t, res.Error.Error(), "the-secret-delim")
+}
+
 func TestDataFlow_Errors(t *testing.T) {
 	tests := []struct {
 		name   string

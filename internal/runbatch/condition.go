@@ -153,6 +153,24 @@ func checkRun(ctx context.Context, cmd Runnable, prev CommandStatus, checkRunsOn
 		return nil
 	}
 
+	return evalIf(ctx, cmd, prog)
+}
+
+// recheckStatusIf evaluates again an if expression that calls a status function, for a command
+// that has waited for a process slot (--max-processes): commands that finished meanwhile may have
+// changed the status of the run. It returns nil when the command may still start.
+func recheckStatusIf(ctx context.Context, cmd Runnable) *Result {
+	c, ok := cmd.(conditional)
+	if !ok || c.GetIf() == nil || !c.GetIf().UsesStatusFunc() {
+		return nil
+	}
+
+	return evalIf(ctx, cmd, c.GetIf())
+}
+
+// evalIf evaluates the if expression of cmd. It returns nil when it is true, or the result to
+// record instead, which it has already reported.
+func evalIf(ctx context.Context, cmd Runnable, prog *expression.Program) *Result {
 	env, err := conditionEnv(ctx, cmd)
 
 	ok := false
@@ -185,6 +203,13 @@ func checkRun(ctx context.Context, cmd Runnable, prev CommandStatus, checkRunsOn
 	}
 
 	return nil
+}
+
+// skippedWithoutRunning reports whether r is a command that skipped itself (exit 78) or was skipped
+// by its if expression, which leave the previous state of a serial batch as it was.
+func skippedWithoutRunning(r *Result) bool {
+	return r.Status == ResultStatusSkipped &&
+		(errors.Is(r.Error, ErrSelfSkipped) || errors.Is(r.Error, ErrConditionFalse))
 }
 
 func skippedResult(cmd Runnable, err error) *Result {

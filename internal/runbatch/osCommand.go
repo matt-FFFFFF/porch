@@ -85,7 +85,7 @@ func (c *OSCommand) SetPrepare(fn PrepareFunc) {
 }
 
 // Run implements the Runnable interface for OSCommand.
-func (c *OSCommand) Run(ctx context.Context) Results {
+func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	ctx = ensureRunOptions(ctx)
 
 	fullLabel := FullLabel(c)
@@ -122,6 +122,17 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	}
 
 	defer release()
+
+	// Record the outcome in the run state before the process slot is released (deferred calls run
+	// last first), so a command that takes the slot next sees it in success() and failure().
+	defer func() { recordOutcome(ctx, results) }()
+
+	// The status of the run may have changed while this command waited for a process slot.
+	if opts.procSem != nil {
+		if r := recheckStatusIf(ctx, c); r != nil {
+			return Results{r}
+		}
+	}
 
 	timeout := c.Timeout
 	if timeout <= 0 {
@@ -684,7 +695,8 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 func (c *OSCommand) collectExports(res *Result, data *dataPipes, opts *RunOptions) {
 	exports, outputs, err := data.exports(c.ID)
 	if err != nil {
-		res.Error = errors.Join(res.Error, err)
+		// What the command wrote, such as a heredoc delimiter, may hold a masked value.
+		res.Error = errors.Join(res.Error, maskError(opts, err))
 
 		if res.Status == ResultStatusSuccess || res.Status == ResultStatusSkipped {
 			res.Status = ResultStatusError

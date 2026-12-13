@@ -5,7 +5,6 @@ package runbatch
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"time"
 
@@ -129,7 +128,8 @@ OuterLoop:
 
 			// A command that skipped itself leaves the previous state as it was, so the rest of the
 			// batch runs as if it had not run.
-			if childResults[0].Status != ResultStatusSkipped || !errors.Is(childResults[0].Error, ErrSelfSkipped) {
+			// The same goes for one whose if expression turned false while it waited for a process slot.
+			if !skippedWithoutRunning(childResults[0]) {
 				prevState.State = childResults[0].Status
 				prevState.ExitCode = childResults[0].ExitCode
 				prevState.Err = childResults[0].Error

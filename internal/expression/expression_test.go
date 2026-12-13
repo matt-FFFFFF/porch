@@ -81,6 +81,7 @@ func TestInterpolate(t *testing.T) {
 		{in: "${{ env.A + \"}}\" }}", want: "a}}"},
 		{in: "${{ {'k': 'v'}.k }}-x", want: "v-x"},
 		{in: "${{ 'it\\'s' }}", want: "it's"},
+		{in: "${{ `C:\\` }}", want: "C:\\"},
 		{in: "${{ env.A", wantErr: ErrUnterminated},
 		{in: "${{ env.A + '}}", wantErr: ErrUnterminated},
 		{in: "${{ env.A == }}", wantErr: ErrCompile},

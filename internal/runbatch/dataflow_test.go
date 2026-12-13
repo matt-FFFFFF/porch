@@ -160,6 +160,14 @@ func TestBuildEnv_KeepsDriveDirectoryEntries(t *testing.T) {
 	assert.Equal(t, map[string]string{"=D:": "D:\\sources", "A": "1", "B": "2"}, envToMap(got))
 }
 
+func TestExprVars(t *testing.T) {
+	t.Parallel()
+
+	vars := map[string]string{"Path": "/bin", "lower": "x"}
+	assert.Equal(t, vars, exprVars(vars, false))
+	assert.Equal(t, map[string]string{"Path": "/bin", "PATH": "/bin", "lower": "x", "LOWER": "x"}, exprVars(vars, true))
+}
+
 func TestBoundedBuffer(t *testing.T) {
 	t.Parallel()
 

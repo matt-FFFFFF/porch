@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync/atomic"
 
 	"github.com/matt-FFFFFF/porch/internal/expression"
@@ -96,7 +97,7 @@ func conditionEnv(ctx context.Context, cmd Runnable) (expression.Env, error) {
 		return expression.Env{}, err
 	}
 
-	vars := envToMap(procEnv)
+	vars := exprVars(envToMap(procEnv), runtime.GOOS == goosWindows)
 
 	st := runOptionsFrom(ctx).state
 	cwd := cmd.GetCwd()

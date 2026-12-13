@@ -447,7 +447,10 @@ func expandCommandEnv(ctx context.Context, env map[string]string) (map[string]st
 	opts.maskEnv(env)
 
 	scope := scopeFrom(ctx)
-	inherited := expression.Env{Vars: envToMap(buildEnv(os.Environ(), scope.Path, scope.Env)), Outputs: scope.Outputs}
+	inherited := expression.Env{
+		Vars:    exprVars(envToMap(buildEnv(os.Environ(), scope.Path, scope.Env)), runtime.GOOS == goosWindows),
+		Outputs: scope.Outputs,
+	}
 	expanded := make(map[string]string, len(env))
 
 	for _, k := range slices.Sorted(maps.Keys(env)) {
@@ -492,6 +495,24 @@ func maskError(opts *RunOptions, err error) error {
 	}
 
 	return &maskedError{err: err, msg: msg}
+}
+
+// exprVars returns the environment variables as expressions see them. Variable names are not case
+// sensitive on Windows, where PATH is usually spelt Path, so there each variable can also be read
+// by its upper-case name, such as env.PATH.
+func exprVars(vars map[string]string, windows bool) map[string]string {
+	if !windows {
+		return vars
+	}
+
+	out := maps.Clone(vars)
+	for k, v := range vars {
+		if _, ok := out[strings.ToUpper(k)]; !ok {
+			out[strings.ToUpper(k)] = v
+		}
+	}
+
+	return out
 }
 
 // splitEnvEntry splits a KEY=VALUE environment entry. A key may start with "=": Windows keeps the

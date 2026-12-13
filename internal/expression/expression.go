@@ -231,10 +231,10 @@ func findClose(s string) int {
 
 		switch {
 		case quote != 0:
-			switch ch {
-			case '\\':
-				i++ // skip the escaped character
-			case quote:
+			switch {
+			case ch == '\\' && quote != '`':
+				i++ // skip the escaped character; a backtick string is raw and has no escapes
+			case ch == quote:
 				quote = 0
 			}
 		case ch == '\'' || ch == '"' || ch == '`':

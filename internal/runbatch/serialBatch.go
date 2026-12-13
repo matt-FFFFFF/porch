@@ -23,11 +23,22 @@ const (
 type SerialBatch struct {
 	*BaseCommand
 	Commands []Runnable // The commands or nested batches to run
+	// startedAt, if set, is used as the start time instead of when Run is called.
+	// A foreach sets it on the batch it generates, so the time spent listing items counts.
+	startedAt time.Time
+	// inheritedTimeout, if set, is treated as the batch's own timeout. A foreach sets it on the
+	// batch it generates, so the batch reports the foreach timeout as timed out.
+	inheritedTimeout error
 }
 
 // Run implements the Runnable interface for SerialBatch.
 func (b *SerialBatch) Run(ctx context.Context) Results {
 	ctx = ensureRunOptions(ctx)
+
+	start := b.startedAt
+	if start.IsZero() {
+		start = time.Now()
+	}
 
 	label := FullLabel(b)
 	logger := ctxlog.Logger(ctx).
@@ -37,9 +48,13 @@ func (b *SerialBatch) Run(ctx context.Context) Results {
 	ctx, cancelTimeout, ownTimeout := withTimeout(ctx, b.Timeout)
 	defer cancelTimeout()
 
+	if ownTimeout == nil {
+		ownTimeout = b.inheritedTimeout
+	}
+
 	// Report that this batch is starting if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {
-		ReportBatchStarted(rep, b.Label, "serial")
+		ReportBatchStarted(rep, b.Label, "serial", b.GetType())
 	}
 
 	// Propagate reporter to child commands
@@ -87,50 +102,32 @@ OuterLoop:
 
 			switch cmd.ShouldRun(prevState) {
 			case ShouldRunActionSkip:
-				// Report skipped command if we have a reporter
-				if rep := cmd.GetProgressReporter(); rep != nil {
-					rep.Report(progress.Event{
-						CommandPath: []string{cmd.GetLabel()},
-						Type:        progress.EventSkipped,
-						Message:     "Command skipped intentionally",
-						Timestamp:   time.Now(),
-						Data: progress.EventData{
-							Error: ErrSkipIntentional,
-						},
-					})
-				}
-
-				results = append(results, &Result{
+				r := &Result{
 					Label:  cmd.GetLabel(),
 					Status: ResultStatusSkipped,
 					Error:  ErrSkipIntentional,
 					Cwd:    cmd.GetCwd(),
 					Type:   cmd.GetType(),
-				})
+				}
+
+				ReportSkipped(cmd.GetProgressReporter(), r, "Command skipped intentionally")
+
+				results = append(results, r)
 
 				continue OuterLoop
 
 			case ShouldRunActionError:
-				// Report skipped command due to error if we have a reporter
-				if rep := cmd.GetProgressReporter(); rep != nil {
-					rep.Report(progress.Event{
-						CommandPath: []string{cmd.GetLabel()},
-						Type:        progress.EventSkipped,
-						Message:     "Command skipped due to previous error",
-						Timestamp:   time.Now(),
-						Data: progress.EventData{
-							Error: ErrSkipOnError,
-						},
-					})
-				}
-
-				results = append(results, &Result{
+				r := &Result{
 					Label:  cmd.GetLabel(),
 					Status: ResultStatusSkipped,
 					Error:  ErrSkipOnError,
 					Cwd:    cmd.GetCwd(),
 					Type:   cmd.GetType(),
-				})
+				}
+
+				ReportSkipped(cmd.GetProgressReporter(), r, "Command skipped due to previous error")
+
+				results = append(results, r)
 
 				continue OuterLoop
 			}
@@ -173,6 +170,8 @@ OuterLoop:
 	if status != ResultStatusSuccess {
 		res[0].ExitCode = -1
 	}
+
+	res[0].markTimes(start)
 
 	// Report completion based on results if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {

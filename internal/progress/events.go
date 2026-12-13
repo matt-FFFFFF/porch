@@ -11,11 +11,12 @@ import (
 // Events are emitted throughout the command lifecycle to provide
 // real-time feedback for TUI and other monitoring systems.
 type Event struct {
-	CommandPath []string  // Hierarchical path to command (e.g., ["Build", "Quality Checks", "Unit Tests"])
-	Type        EventType // Event type indicating what happened
-	Message     string    // Human-readable status message
-	Timestamp   time.Time // When the event occurred
-	Data        EventData // Type-specific data
+	CommandPath  []string  // Hierarchical path to command (e.g., ["Build", "Quality Checks", "Unit Tests"])
+	Type         EventType // Event type indicating what happened
+	Message      string    // Human-readable status message
+	Timestamp    time.Time // When the event occurred
+	RunnableType string    // Type of the runnable the event is about, e.g. "SerialBatch"
+	Data         EventData // Type-specific data
 }
 
 // EventType represents the type of progress event.
@@ -62,9 +63,11 @@ type EventData struct {
 	OutputLine string // The actual output line
 	IsStderr   bool   // True if this is stderr output
 
-	// For EventCompleted/EventFailed
-	ExitCode int   // Command exit code
-	Error    error // Error if the command failed
+	// For EventCompleted/EventFailed/EventCancelled/EventSkipped
+	ExitCode int           // Command exit code
+	Error    error         // Error if the command failed
+	Status   string        // Status of the result, using the same strings as the results, e.g. "timed-out"
+	Duration time.Duration // How long the command or batch ran, zero if unknown
 
 	// For EventProgress
 	ProgressMessage string // Additional progress information

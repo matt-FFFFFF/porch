@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync"
 )
 
 const (
@@ -16,12 +17,41 @@ const (
 
 type loggerKey struct{}
 
+// switchWriter is a writer whose destination can be changed while loggers use it.
+type switchWriter struct {
+	mu sync.RWMutex
+	w  io.Writer
+}
+
+// Write implements io.Writer by writing to the current destination.
+func (s *switchWriter) Write(p []byte) (int, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	return s.w.Write(p) //nolint:wrapcheck
+}
+
+// output is where DefaultLogger, DebugLogger and JSONLogger write: stdout unless SetOutput changes it.
+var output = &switchWriter{w: os.Stdout}
+
+// SetOutput changes where DefaultLogger, DebugLogger and JSONLogger write, for example to keep
+// stdout free for machine-readable output. It returns the previous destination.
+func SetOutput(w io.Writer) io.Writer {
+	output.mu.Lock()
+	defer output.mu.Unlock()
+
+	prev := output.w
+	output.w = w
+
+	return prev
+}
+
 // DefaultLogger is a text logger with prettified output that is used if no logger is provided.
 var DefaultLogger = slog.New(NewPrettyHandler(&slog.HandlerOptions{
 	Level:     LevelVar,
 	AddSource: false,
 },
-	WithDestinationWriter(os.Stdout),
+	WithDestinationWriter(output),
 	WithAutoColour(),
 ))
 
@@ -31,12 +61,12 @@ var DebugLogger = slog.New(NewPrettyHandler(&slog.HandlerOptions{
 	Level:     LevelVar,
 	AddSource: true,
 },
-	WithDestinationWriter(os.Stdout),
+	WithDestinationWriter(output),
 	WithAutoColour(),
 ))
 
 // JSONLogger is a JSON logger that can be substituted for the default logger.
-var JSONLogger = slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
+var JSONLogger = slog.New(slog.NewJSONHandler(output, &slog.HandlerOptions{
 	Level: LevelVar,
 }))
 

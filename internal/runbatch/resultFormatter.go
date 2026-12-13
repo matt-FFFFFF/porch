@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/color"
 )
@@ -86,6 +87,10 @@ func writeResultWithIndent(w io.Writer, r *Result, indent string, options *Outpu
 		label,
 		color.ControlString(color.Reset),
 	)
+
+	if r.Duration > 0 {
+		fmt.Fprintf(w, " (%s)", formatDuration(r.Duration)) // nolint:errcheck
+	}
 
 	if options.ShowDetails && r.Type != "" {
 		fmt.Fprintf( // nolint:errcheck
@@ -191,6 +196,19 @@ func writeResultWithIndent(w io.Writer, r *Result, indent string, options *Outpu
 	}
 
 	return nil
+}
+
+// formatDuration formats a duration for the tree output: milliseconds under a second,
+// otherwise rounded to a tenth of a second, e.g. 350ms, 1.2s or 1m3.4s.
+func formatDuration(d time.Duration) string {
+	switch {
+	case d < time.Millisecond:
+		return "<1ms"
+	case d < time.Second:
+		return d.Round(time.Millisecond).String()
+	default:
+		return d.Round(100 * time.Millisecond).String() //nolint:mnd
+	}
 }
 
 // formatOutput formats multi-line output with proper indentation.

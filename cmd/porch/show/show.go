@@ -28,6 +28,7 @@ var (
 	noOutputStdErrFlag       = "no-output-stderr"
 	outputStdOutFlag         = "output-stdout"
 	outputSuccessDetailsFlag = "output-success-details"
+	jsonFlag                 = "json"
 )
 
 // ShowCmd is the command that shows the results of a batch of commands defined in a YAML file.
@@ -40,6 +41,12 @@ var ShowCmd = &cli.Command{
 		},
 	},
 	Flags: []cli.Flag{
+		&cli.BoolFlag{
+			Name:        jsonFlag,
+			Usage:       "Write the results as JSON instead of a tree",
+			DefaultText: "false",
+			Value:       false,
+		},
 		&cli.BoolFlag{
 			Name:        outputSuccessDetailsFlag,
 			Aliases:     []string{"success"},
@@ -79,6 +86,14 @@ func actionFunc(_ context.Context, cmd *cli.Command) error {
 	var results runbatch.Results
 	if err := gob.NewDecoder(file).Decode(&results); err != nil {
 		return cli.Exit(fmt.Sprintf("%s: %v", ErrDecodeResults.Error(), err), 1)
+	}
+
+	if cmd.Bool(jsonFlag) {
+		if err := results.WriteJSON(cmd.Writer); err != nil {
+			return cli.Exit(fmt.Sprintf("%s: %v", ErrWriteResults.Error(), err), 1)
+		}
+
+		return nil
 	}
 
 	opts := runbatch.DefaultOutputOptions()

@@ -33,7 +33,7 @@ type Definition struct {
 	// CommandGroup is a reference to a named command group
 	CommandGroup string `yaml:"command_group,omitempty" docdesc:"Reference to a named command group"`
 	// SkipOnNotExist specifies whether to skip directories that do not exist.
-	SkipOnNotExist bool `yaml:"skip_on_not_exist" docdesc:"Whether to skip directories that do not exist"`
+	SkipOnNotExist bool `yaml:"skip_on_not_exist,omitempty" docdesc:"Whether to skip directories that do not exist"`
 	// MaxParallel limits how many directories are processed at once in parallel mode.
 	MaxParallel int `yaml:"max_parallel,omitempty" docdesc:"In parallel mode, maximum number of directories to process at once (0 for no limit)"` //nolint:lll
 	// FailFast cancels the remaining directories when one fails, in parallel mode.

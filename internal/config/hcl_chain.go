@@ -136,9 +136,8 @@ func buildHclWorkflow(
 	wf *hcl.WorkflowBlock,
 	parent runbatch.Runnable,
 ) (runbatch.Runnable, error) {
-	batch := &runbatch.SerialBatch{
-		BaseCommand: runbatch.NewBaseCommand(wf.WorkflowName, ".", runbatch.RunOnAlways, nil, nil),
-	}
+	batch := newTopLevelBatch(wf.WorkflowName, hclCommandsUseDependsOn(wf.Commands))
+	children := make([]runbatch.Runnable, 0, len(wf.Commands))
 
 	if parent != nil {
 		batch.SetParent(parent)
@@ -162,12 +161,27 @@ func buildHclWorkflow(
 		}
 
 		runnable.SetParent(batch)
-		batch.Commands = append(batch.Commands, runnable)
+		children = append(children, runnable)
 	}
 
-	if len(batch.Commands) == 0 {
+	if len(children) == 0 {
 		return nil, fmt.Errorf("%w: workflow %q", ErrNoCommands, wf.WorkflowName)
 	}
 
+	if err := setTopLevelCommands(batch, children); err != nil {
+		return nil, fmt.Errorf("workflow %q: %w", wf.WorkflowName, err)
+	}
+
 	return batch, nil
+}
+
+// hclCommandsUseDependsOn reports whether any enabled command sets depends_on.
+func hclCommandsUseDependsOn(cmds []*hcl.CommandBlock) bool {
+	for _, cmd := range cmds {
+		if cmd.IsEnabled() && len(cmd.DependsOn) > 0 {
+			return true
+		}
+	}
+
+	return false
 }

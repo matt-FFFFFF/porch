@@ -1,6 +1,6 @@
 +++
 title = "ForEach Directory Command"
-weight = 5
+weight = 6
 +++
 
 The `foreachdirectory` command executes commands in each directory found by traversing the filesystem. This is particularly useful for monorepos or multi-module projects.

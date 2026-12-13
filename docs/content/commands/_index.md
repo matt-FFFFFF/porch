@@ -3,7 +3,7 @@ title = "Commands"
 weight = 2
 +++
 
-Porch provides six built-in command types for different execution patterns. Each command type serves a specific purpose and has its own configuration options.
+Porch provides seven built-in command types for different execution patterns. Each command type serves a specific purpose and has its own configuration options.
 
 ## Overview
 
@@ -13,6 +13,7 @@ Porch provides six built-in command types for different execution patterns. Each
 | [PowerShell](pwsh/)                    | Execute PowerShell scripts                   | Single         |
 | [Serial](serial/)                      | Run commands sequentially                    | Container      |
 | [Parallel](parallel/)                  | Run commands concurrently                    | Container      |
+| [Graph](graph/)                        | Run commands as a dependency graph           | Container      |
 | [ForEach Directory](foreachdirectory/) | Execute commands in multiple directories     | Container      |
 | [Copy to Temp](copycwdtotemp/)         | Copy working directory to temporary location | Utility        |
 
@@ -29,6 +30,7 @@ Container commands group and control the execution of other commands:
 
 - **[Serial](serial/)**: Execute commands one after another
 - **[Parallel](parallel/)**: Execute commands simultaneously
+- **[Graph](graph/)**: Start each command as soon as its dependencies have finished
 - **[ForEach Directory](foreachdirectory/)**: Execute commands for each directory found
 
 ## Utility Commands
@@ -47,6 +49,8 @@ All commands share these common attributes:
 - **`env`** (optional): Environment variables as key-value pairs
 - **`runs_on_condition`** (optional): When to run (`success`, `error`, `always`, `exit-codes`)
 - **`runs_on_exit_codes`** (optional): Specific exit codes that trigger execution
+- **`id`** (optional): Identifies the command, so commands in the same graph can depend on it
+- **`depends_on`** (optional): Ids of sibling commands that must finish first. Only allowed in a [graph](graph/) or at the top level
 - **`timeout`** (optional): Maximum time the command or batch may run, as a Go duration (e.g. `30s`, `45m`). See [Timeouts and Cancellation](../advanced/stopping-commands/)
 
 See individual command pages for type-specific attributes and detailed examples.

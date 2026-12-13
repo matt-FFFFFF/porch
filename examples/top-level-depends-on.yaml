@@ -1,0 +1,28 @@
+# Run with: porch run -f examples/top-level-depends-on.yaml
+#
+# When any top-level command uses depends_on, the top level runs as a graph:
+# Job 3 and Job 4 start at once, Job 1 waits for Job 3, and Job 2 waits for Job 1 and Job 4.
+# Without depends_on, top-level commands run one after another as before.
+name: "Top-level jobs"
+commands:
+  - type: "serial"
+    name: "Job 1"
+    id: "job1"
+    depends_on: ["job3"]
+    commands:
+      - { type: "shell", name: "Step", command_line: "sleep 1 && echo job 1" }
+  - type: "serial"
+    name: "Job 2"
+    depends_on: ["job1", "job4"]
+    commands:
+      - { type: "shell", name: "Step", command_line: "echo job 2" }
+  - type: "serial"
+    name: "Job 3"
+    id: "job3"
+    commands:
+      - { type: "shell", name: "Step", command_line: "sleep 1 && echo job 3" }
+  - type: "serial"
+    name: "Job 4"
+    id: "job4"
+    commands:
+      - { type: "shell", name: "Step", command_line: "sleep 2 && echo job 4" }

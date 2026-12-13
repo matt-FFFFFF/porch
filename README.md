@@ -392,7 +392,7 @@ command_groups:
 
 ## 🛠️ Available Commands
 
-porch supports five built-in command types for different execution patterns:
+porch supports seven built-in command types for different execution patterns:
 
 ### 1. Shell Commands (`shell`)
 
@@ -556,7 +556,35 @@ Execute independent commands concurrently for optimal performance. All commands 
       command_line: "govulncheck ./..."
 ```
 
-### 5. ForEach Directory Commands (`foreachdirectory`)
+### 5. Graph Commands (`graph`)
+
+Run commands as a dependency graph. Each command starts as soon as the sibling commands named in its `depends_on` have finished, so independent work overlaps.
+
+**Required Attributes:**
+
+- `type: "graph"`
+- `name`: Descriptive name for the command batch
+
+**Optional Attributes:**
+
+- The same as `parallel`: `working_directory`, `env`, `runs_on_condition`, `runs_on_exit_codes`, `commands` or `command_group`, `max_parallel`, `fail_fast` and `timeout`
+- On each child: `id`, and `depends_on` listing sibling ids
+
+A child's `runs_on_condition` is checked against the combined result of its dependencies, so by default a command is skipped when a dependency fails. Duplicate ids, unknown ids and cycles are reported when the configuration is loaded.
+
+**Example:** B needs A, C needs A and X, and X is independent and slow. X runs alongside A, B starts as soon as A is done, and C waits for both.
+
+```yaml
+- type: "graph"
+  name: "Build graph"
+  commands:
+    - { type: "shell", name: "A", id: "a", command_line: "make a" }
+    - { type: "shell", name: "X", id: "x", command_line: "make x" }
+    - { type: "shell", name: "B", depends_on: ["a"], command_line: "make b" }
+    - { type: "shell", name: "C", depends_on: ["a", "x"], command_line: "make c" }
+```
+
+### 6. ForEach Directory Commands (`foreachdirectory`)
 
 Execute commands in each directory found by traversing the filesystem. Useful for monorepos or multi-module projects.
 For each command, an environment variable called `ITEM` is set to the path of the current directory being processed.
@@ -603,7 +631,7 @@ For each command, an environment variable called `ITEM` is set to the path of th
       command_line: "go mod verify"
 ```
 
-### 6. Copy Current Working Directory to Temp (`copycwdtotemp`)
+### 7. Copy Current Working Directory to Temp (`copycwdtotemp`)
 
 A specialized command for working in temporary directories. Copies the current working directory to a temporary location for isolated execution.
 
@@ -661,6 +689,20 @@ All commands support conditional execution based on the results of previous comm
   runs_on_condition: "exit-codes"
   runs_on_exit_codes: [1, 2]           # Only run if previous command exited with code 1 or 2
 ```
+
+### Dependencies (`id` and `depends_on`)
+
+Inside a `graph` command, and on the top-level commands of a configuration or HCL workflow, a command can wait for specific siblings instead of the one before it:
+
+```yaml
+name: "Jobs"
+commands:
+  - { type: "serial", name: "Lint", id: "lint", commands: [...] }
+  - { type: "serial", name: "Build", id: "build", commands: [...] }
+  - { type: "serial", name: "Release", depends_on: ["lint", "build"], commands: [...] }
+```
+
+When no top-level command uses `depends_on`, the top level runs in order as before. When any does, it runs as a graph: Lint and Build start together, and Release starts once both are done.
 
 ### Environment Variables
 

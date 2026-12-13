@@ -55,6 +55,32 @@ func cloneRunnable(r Runnable) Runnable {
 		setParent(clonedCommands, clone)
 
 		return clone
+	case *GraphBatch:
+		clonedCommands := make([]Runnable, len(cmd.Commands))
+		for i, subCmd := range cmd.Commands {
+			clonedCommands[i] = cloneRunnable(subCmd)
+		}
+
+		// deps is nil until Validate has been called; the clone then validates on Run.
+		var deps [][]int
+		if cmd.deps != nil {
+			deps = make([][]int, len(cmd.deps))
+			for i, d := range cmd.deps {
+				deps[i] = slices.Clone(d)
+			}
+		}
+
+		clone := &GraphBatch{
+			BaseCommand: cloneBaseCommand(cmd.BaseCommand),
+			Commands:    clonedCommands,
+			MaxParallel: cmd.MaxParallel,
+			FailFast:    cmd.FailFast,
+			deps:        deps,
+		}
+
+		setParent(clonedCommands, clone)
+
+		return clone
 	case *ForEachCommand:
 		clonedCommands := make([]Runnable, len(cmd.Commands))
 		for i, subCmd := range cmd.Commands {
@@ -97,6 +123,8 @@ func cloneBaseCommand(base *BaseCommand) *BaseCommand {
 		RunsOnExitCodes: slices.Clone(base.RunsOnExitCodes),
 		Env:             maps.Clone(base.Env),
 		Timeout:         base.Timeout,
+		ID:              base.ID,
+		DependsOn:       slices.Clone(base.DependsOn),
 		// parent is intentionally not copied - it will be set later
 	}
 }

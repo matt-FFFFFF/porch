@@ -17,6 +17,9 @@ const (
 	workflowBlockName          = "workflow"
 )
 
+// commandDependsOnAttr is the command attribute that shares its name with golden's depends_on meta attribute.
+const commandDependsOnAttr = "depends_on"
+
 // ErrDecodeWorkflow is returned when a workflow block cannot be decoded.
 var ErrDecodeWorkflow = errors.New("failed to decode workflow block")
 
@@ -63,7 +66,7 @@ func (b *WorkflowBlock) Decode(hb *golden.HclBlock, evalContext *hcl.EvalContext
 	}
 
 	var body workflowBody
-	if diag := gohcl.DecodeBody(cleanBodyForDecode(expanded.Body), evalContext, &body); diag.HasErrors() {
+	if diag := gohcl.DecodeBody(cleanBodyForDecode(expanded.Body, true), evalContext, &body); diag.HasErrors() {
 		return errors.Join(ErrDecodeWorkflow, diag)
 	}
 
@@ -78,7 +81,10 @@ func (b *WorkflowBlock) Decode(hb *golden.HclBlock, evalContext *hcl.EvalContext
 
 // cleanBodyForDecode removes golden meta attributes and blocks (for_each, depends_on,
 // dynamic, precondition) so that they do not fail strict gohcl decoding.
-func cleanBodyForDecode(body *hclsyntax.Body) *hclsyntax.Body {
+//
+// The meta attributes belong to the workflow block itself (top is true). In nested command blocks
+// depends_on is a command attribute and is kept; for_each is still removed there.
+func cleanBodyForDecode(body *hclsyntax.Body, top bool) *hclsyntax.Body {
 	newBody := &hclsyntax.Body{
 		Attributes: make(hclsyntax.Attributes, len(body.Attributes)),
 		SrcRange:   body.SrcRange,
@@ -86,7 +92,7 @@ func cleanBodyForDecode(body *hclsyntax.Body) *hclsyntax.Body {
 	}
 
 	for name, attr := range body.Attributes {
-		if golden.MetaAttributeNames.Contains(name) {
+		if golden.MetaAttributeNames.Contains(name) && (top || name != commandDependsOnAttr) {
 			continue
 		}
 
@@ -99,7 +105,7 @@ func cleanBodyForDecode(body *hclsyntax.Body) *hclsyntax.Body {
 		}
 
 		clone := *nb
-		clone.Body = cleanBodyForDecode(nb.Body)
+		clone.Body = cleanBodyForDecode(nb.Body, false)
 		newBody.Blocks = append(newBody.Blocks, &clone)
 	}
 
@@ -142,6 +148,8 @@ type CommandBlock struct {
 	Enabled          *bool             `hcl:"enabled,optional"`
 	Env              map[string]string `hcl:"env,optional"`
 	Timeout          string            `hcl:"timeout,optional"`
+	ID               string            `hcl:"id,optional"`
+	DependsOn        []string          `hcl:"depends_on,optional"`
 
 	// Parallel and foreachdirectory (parallel mode) attributes
 	MaxParallel int   `hcl:"max_parallel,optional"`

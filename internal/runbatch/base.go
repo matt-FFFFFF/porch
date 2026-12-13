@@ -36,6 +36,14 @@ type BaseCommand struct {
 	Env map[string]string
 	// Timeout for the command or batch. Zero means no timeout.
 	Timeout time.Duration
+	// ID optionally identifies the command, so other commands in the same graph batch can depend on it.
+	// It is local to its graph: the same ID may appear in other graphs, in foreach copies and in
+	// command groups used more than once. Anything that needs a run-wide node ID must qualify it
+	// with the IDs or labels of the enclosing batches.
+	ID string
+	// DependsOn lists the IDs of the sibling commands that must finish before this one starts.
+	// Only a GraphBatch honours it.
+	DependsOn []string
 	// The parent command or batch, if any
 	parent Runnable
 	// The working directory for the command,
@@ -86,6 +94,16 @@ func (c *BaseCommand) GetLabel() string {
 	}
 
 	return c.Label
+}
+
+// GetID returns the optional ID of the command.
+func (c *BaseCommand) GetID() string {
+	return c.ID
+}
+
+// GetDependsOn returns the IDs of the sibling commands this command depends on.
+func (c *BaseCommand) GetDependsOn() []string {
+	return c.DependsOn
 }
 
 // GetParent returns the parent for this command or batch.

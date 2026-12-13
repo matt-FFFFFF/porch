@@ -285,3 +285,63 @@ func dummyFsWithFiles(fs afero.Fs, fileNames []string, contents []string) {
 		_ = afero.WriteFile(fs, fileNames[i], []byte(contents[i]), 0644)
 	}
 }
+
+func Test_workflowCommandIDAndDependsOn(t *testing.T) {
+	content := `
+locals {
+  jobs = ["one", "two"]
+}
+
+workflow "graph" {
+  name = "Graph"
+
+  command {
+    type         = "shell"
+    name         = "Setup"
+    id           = "setup"
+    command_line = "true"
+  }
+
+  command {
+    type       = "graph"
+    name       = "Jobs"
+    depends_on = ["setup"]
+
+    dynamic "command" {
+      for_each = local.jobs
+      content {
+        type         = "shell"
+        name         = command.value
+        id           = command.value
+        depends_on   = command.value == "two" ? ["one"] : []
+        command_line = "true"
+      }
+    }
+  }
+}
+`
+	fs := afero.NewMemMapFs()
+	dummyFsWithFiles(fs, []string{"test.porch.hcl"}, []string{content})
+	gostub.Stub(&FsFactory, func() afero.Fs {
+		return fs
+	})
+
+	config, err := BuildPorchConfig(context.Background(), "/", "", nil)
+	require.NoError(t, err)
+
+	plan, err := RunPorchPlan(config)
+	require.NoError(t, err)
+	require.Len(t, plan.Workflows, 1)
+
+	cmds := plan.Workflows[0].Commands
+	require.Len(t, cmds, 2)
+	assert.Equal(t, "setup", cmds[0].ID)
+	assert.Empty(t, cmds[0].DependsOn)
+	assert.Equal(t, []string{"setup"}, cmds[1].DependsOn)
+
+	require.Len(t, cmds[1].Commands, 2)
+	assert.Equal(t, "one", cmds[1].Commands[0].ID)
+	assert.Empty(t, cmds[1].Commands[0].DependsOn)
+	assert.Equal(t, "two", cmds[1].Commands[1].ID)
+	assert.Equal(t, []string{"one"}, cmds[1].Commands[1].DependsOn)
+}

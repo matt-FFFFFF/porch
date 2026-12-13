@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
@@ -157,6 +158,50 @@ func TestRun_CancelledInlineScriptLeavesNoTempFile(t *testing.T) {
 	res := cmd.Run(ctx)
 	require.Len(t, res, 1)
 	require.Error(t, res[0].Error)
+	assert.Empty(t, tempScripts(t, dir))
+}
+
+func TestRun_InlineScriptCancelledWhileRunningRemovesItsTempFile(t *testing.T) {
+	dir := isolateTempDir(t)
+
+	cmd := newInlineCommand(t, "long", "Start-Sleep -Seconds 30", runbatch.RunOnAlways)
+
+	ctx, cancel := context.WithCancel(testContext(t))
+	defer cancel()
+
+	go func() {
+		// Cancel once the script file exists, that is once the run has been prepared.
+		for {
+			if m, _ := filepath.Glob(filepath.Join(dir, tempScriptPattern)); len(m) > 0 {
+				break
+			}
+
+			if ctx.Err() != nil {
+				return
+			}
+
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		time.Sleep(200 * time.Millisecond) //nolint:mnd
+		cancel()
+	}()
+
+	res := cmd.Run(ctx)
+	require.Len(t, res, 1)
+	require.Error(t, res[0].Error, "the script was stopped before it finished")
+	assert.Empty(t, tempScripts(t, dir))
+}
+
+func TestRun_InlineScriptTimedOutRemovesItsTempFile(t *testing.T) {
+	dir := isolateTempDir(t)
+
+	cmd := newInlineCommand(t, "long", "Start-Sleep -Seconds 30", runbatch.RunOnAlways)
+	cmd.Timeout = time.Second
+
+	res := cmd.Run(testContext(t))
+	require.Len(t, res, 1)
+	assert.Equal(t, runbatch.ResultStatusTimedOut, res[0].Status)
 	assert.Empty(t, tempScripts(t, dir))
 }
 

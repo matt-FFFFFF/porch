@@ -17,7 +17,6 @@ import (
 
 	"github.com/matt-FFFFFF/porch/internal/color"
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
-	"github.com/matt-FFFFFF/porch/internal/expression"
 	"github.com/matt-FFFFFF/porch/internal/outputpipe"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/signalbroker"
@@ -177,27 +176,15 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 
 	// Expand placeholders in the command's env values, then layer porch's environment, what earlier
 	// commands exported, and the command's own env.
-	scope := scopeFrom(ctx)
-	exprEnv := expression.Env{Vars: envToMap(buildEnv(os.Environ(), scope.Path, scope.Env)), Outputs: scope.Outputs}
-	cmdEnv := make(map[string]string, len(c.Env))
-
-	for k, v := range c.Env {
-		expanded, err := expression.Interpolate(v, exprEnv)
-		if err != nil {
-			return c.failBeforeStart(ctx, res, fmt.Errorf("%w %s: %w", ErrInterpolate, k, err), logCh)
-		}
-
-		cmdEnv[k] = expanded
+	cmdEnv, env, err := expandCommandEnv(ctx, c.Env)
+	if err != nil {
+		return c.failBeforeStart(ctx, res, err, logCh)
 	}
 
-	// Register the expanded values of masked variables before anything can log them.
 	envForLog := opts.maskEnv(cmdEnv)
-
 	for k := range cmdEnv {
 		logger.Debug("adding environment variable", "key", k, "value", envForLog[k])
 	}
-
-	env := buildEnv(os.Environ(), scope.Path, scope.Env, cmdEnv)
 
 	// The log file, if any, is created before the process starts, so a command whose output
 	// can't be kept doesn't run.
@@ -648,7 +635,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 	if maskErr := errors.Join(stdoutPipe.Err(), stderrPipe.Err()); maskErr != nil {
 		res.Error = errors.Join(res.Error, maskErr)
 
-		if res.Status == ResultStatusSuccess {
+		if res.Status == ResultStatusSuccess || res.Status == ResultStatusSkipped {
 			res.Status = ResultStatusError
 			res.ExitCode = -1
 		}
@@ -670,7 +657,7 @@ func (c *OSCommand) Run(ctx context.Context) Results {
 		if logErr != nil {
 			res.Error = errors.Join(res.Error, fmt.Errorf("%w %s: %s", ErrLogWrite, res.LogFile, masks.Mask(logErr.Error())))
 
-			if res.Status == ResultStatusSuccess {
+			if res.Status == ResultStatusSuccess || res.Status == ResultStatusSkipped {
 				res.Status = ResultStatusError
 				res.ExitCode = -1
 			}

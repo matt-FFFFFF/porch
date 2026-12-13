@@ -138,6 +138,14 @@ func TestSelfSkip_WithBadDataFails(t *testing.T) {
 	assert.Equal(t, ResultStatusSkipped, res[0].Children[1].Status, "a failed self-skip is a failure for the next command")
 }
 
+func TestSelfSkip_LaterFailureWins(t *testing.T) {
+	// An ::add-mask:: line too long to register fails the command, even though it exited 78.
+	c := shCmd("c", `printf '::add-mask::%s\n' "$(head -c 70000 /dev/zero | tr '\0' a)"; exit 78`)
+
+	res := c.Run(testCtx(t, RunOptions{}))[0]
+	assert.Equal(t, ResultStatusError, res.Status)
+}
+
 func TestDataFlow_Errors(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -351,6 +351,10 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 			// onFinish runs while the child still holds its max_parallel slot, so with fail-fast
 			// no queued sibling can take the slot and start before the batch is cancelled.
 			onFinish := func(r Results) {
+				// Record the outcome before the slot is released, so the next command to take it
+				// sees this one in success() and failure().
+				recordOutcome(ctx, r)
+
 				if failFast && r.HasError() {
 					logger.Debug("child failed, cancelling remaining children (fail_fast)", "child", c.GetLabel())
 					cancel(ErrFailFast)
@@ -423,6 +427,21 @@ func (b *GraphBatch) runChild(
 		return b.notStarted(ctx, c, reason)
 	}
 
+	// Take a max_parallel slot before deciding whether to run, so a status function in the if
+	// expression sees the outcome of every command that ran before the slot was free.
+	if sem != nil {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		case <-ctx.Done():
+		case <-signalbroker.Interrupted(ctx):
+		}
+
+		if reason := notStartedReason(ctx); reason != nil {
+			return b.notStarted(ctx, c, reason)
+		}
+	}
+
 	prev := dependencyStatus(childResults, deps)
 
 	// The child sees what its dependencies, and theirs, exported: never what a command it does not
@@ -440,19 +459,6 @@ func (b *GraphBatch) runChild(
 		onFinish(res)
 
 		return res
-	}
-
-	if sem != nil {
-		select {
-		case sem <- struct{}{}:
-			defer func() { <-sem }()
-		case <-ctx.Done():
-		case <-signalbroker.Interrupted(ctx):
-		}
-
-		if reason := notStartedReason(ctx); reason != nil {
-			return b.notStarted(ctx, c, reason)
-		}
 	}
 
 	logger.Debug("dependencies finished, starting child", "child", c.GetLabel())

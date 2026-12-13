@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/matt-FFFFFF/porch/internal/expression"
 )
 
 // The environment variables that name where a command writes its outputs, exported environment
@@ -433,6 +435,60 @@ func buildEnv(base []string, prependPath []string, layers ...map[string]string) 
 	}
 
 	return out
+}
+
+// expandCommandEnv expands the placeholders in a command's env values against the environment it
+// inherits (porch's own and what earlier commands exported), in a fixed order. It returns the
+// expanded values and the environment the command's process gets, with PATH entries from earlier
+// commands in front. The values of masked variables are registered before anything can show them,
+// and a returned error is masked.
+func expandCommandEnv(ctx context.Context, env map[string]string) (map[string]string, []string, error) {
+	opts := runOptionsFrom(ctx)
+	opts.maskEnv(env)
+
+	scope := scopeFrom(ctx)
+	inherited := expression.Env{Vars: envToMap(buildEnv(os.Environ(), scope.Path, scope.Env)), Outputs: scope.Outputs}
+	expanded := make(map[string]string, len(env))
+
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		v, err := expression.Interpolate(env[k], inherited)
+		if err != nil {
+			return nil, nil, maskError(opts, fmt.Errorf("%w %s: %w", ErrInterpolate, k, err))
+		}
+
+		expanded[k] = v
+	}
+
+	opts.maskEnv(expanded)
+
+	return expanded, buildEnv(os.Environ(), scope.Path, scope.Env, expanded), nil
+}
+
+// maskedError is an error whose message has had masked values replaced. It keeps the original
+// error in its chain, so errors.Is still matches.
+type maskedError struct {
+	err error
+	msg string
+}
+
+// Error implements the error interface.
+func (e *maskedError) Error() string { return e.msg }
+
+// Unwrap returns the original error.
+func (e *maskedError) Unwrap() error { return e.err }
+
+// maskError returns err with the masked values in its message replaced.
+func maskError(opts *RunOptions, err error) error {
+	if err == nil {
+		return nil
+	}
+
+	msg := opts.Masks.Mask(err.Error())
+	if msg == err.Error() {
+		return err
+	}
+
+	return &maskedError{err: err, msg: msg}
 }
 
 // envToMap turns KEY=VALUE entries into a map; later entries win.

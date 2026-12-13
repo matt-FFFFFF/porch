@@ -7,10 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync/atomic"
 
 	"github.com/matt-FFFFFF/porch/internal/expression"
@@ -86,22 +84,19 @@ type conditional interface {
 // sees the values the process would; an expansion error is returned.
 func conditionEnv(ctx context.Context, cmd Runnable) (expression.Env, error) {
 	scope := scopeFrom(ctx)
-	inherited := envToMap(buildEnv(os.Environ(), scope.Path, scope.Env))
-	base := expression.Env{Vars: inherited, Outputs: scope.Outputs}
 
-	vars := maps.Clone(inherited)
-
+	var env map[string]string
 	if c, ok := cmd.(conditional); ok {
-		env := c.GetEnv()
-		for _, k := range slices.Sorted(maps.Keys(env)) {
-			v, err := expression.Interpolate(env[k], base)
-			if err != nil {
-				return expression.Env{}, fmt.Errorf("%w %s: %w", ErrInterpolate, k, err)
-			}
-
-			setEnvName(vars, k, v)
-		}
+		env = c.GetEnv()
 	}
+
+	// The same environment the command's process would get, PATH included.
+	_, procEnv, err := expandCommandEnv(ctx, env)
+	if err != nil {
+		return expression.Env{}, err
+	}
+
+	vars := envToMap(procEnv)
 
 	st := runOptionsFrom(ctx).state
 	cwd := cmd.GetCwd()
@@ -166,6 +161,9 @@ func checkRun(ctx context.Context, cmd Runnable, prev CommandStatus, checkRunsOn
 	}
 
 	if err != nil {
+		// The expression or a value in the error may hold a masked value.
+		err = maskError(runOptionsFrom(ctx), err)
+
 		r := &Result{
 			Label:    cmd.GetLabel(),
 			ExitCode: -1,
@@ -180,7 +178,7 @@ func checkRun(ctx context.Context, cmd Runnable, prev CommandStatus, checkRunsOn
 	}
 
 	if !ok {
-		r := skippedResult(cmd, &ConditionFalseError{Expr: prog.String()})
+		r := skippedResult(cmd, &ConditionFalseError{Expr: runOptionsFrom(ctx).Masks.Mask(prog.String())})
 		ReportSkipped(cmd.GetProgressReporter(), r, r.Error.Error())
 
 		return r

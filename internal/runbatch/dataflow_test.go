@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/matt-FFFFFF/porch/internal/expression"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -438,6 +439,80 @@ func TestIf_EvalErrorTriggersFailFast(t *testing.T) {
 		assert.Less(t, time.Since(start), 4*time.Second)
 		assert.Equal(t, ResultStatusCancelled, resultByLabel(t, res[0].Children, "slow").Status)
 	})
+}
+
+func TestIf_MasksSecretsInReasonsAndErrors(t *testing.T) {
+	t.Parallel()
+
+	ctx := WithRunOptions(context.Background(), RunOptions{MaskEnv: []string{"PORCH_TEST_SECRET"}})
+
+	run := func(t *testing.T, expr string, env map[string]string) *Result {
+		t.Helper()
+
+		tl := newTimeline()
+		f := ifCmd(t, tl, "c", expr)
+		f.Env = env
+
+		serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
+		serial.Commands = []Runnable{f}
+		f.SetParent(serial)
+
+		return serial.Run(ctx)[0].Children[0]
+	}
+
+	secret := map[string]string{"PORCH_TEST_SECRET": "the-secret"}
+
+	r := run(t, "int(env.PORCH_TEST_SECRET) > 1", secret)
+	assert.Equal(t, ResultStatusError, r.Status)
+	assert.NotContains(t, r.Error.Error(), "the-secret")
+	require.ErrorIs(t, r.Error, expression.ErrEval, "the error chain is kept")
+
+	r = run(t, "env.PORCH_TEST_SECRET == 'the-secret' && false", secret)
+	assert.Equal(t, ResultStatusSkipped, r.Status)
+	assert.NotContains(t, r.Error.Error(), "the-secret")
+
+	r = run(t, "true", map[string]string{"PORCH_TEST_SECRET": "the-secret", "X": "${{ int(env.PORCH_TEST_SECRET) }}"})
+	assert.Equal(t, ResultStatusError, r.Status)
+	assert.NotContains(t, r.Error.Error(), "the-secret")
+	require.ErrorIs(t, r.Error, ErrInterpolate)
+}
+
+func TestIf_SeesProcessPath(t *testing.T) {
+	t.Parallel()
+
+	sep := string(os.PathListSeparator)
+	tl := newTimeline()
+	f := ifCmd(t, tl, "c", "env.PATH == '/tools"+sep+"/usr/bin'")
+	f.Env = map[string]string{"PATH": "/usr/bin"}
+
+	serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
+	serial.Commands = []Runnable{f}
+	f.SetParent(serial)
+
+	serial.Run(withScope(context.Background(), &Scope{Path: []string{"/tools"}}))
+	assert.True(t, tl.ran("c"), "PATH entries from earlier commands go in front of the command's own PATH")
+}
+
+func TestIf_GraphChecksConditionAfterTakingSlot(t *testing.T) {
+	t.Parallel()
+
+	for range 10 {
+		tl := newTimeline()
+		g := newGraph("g",
+			tl.node("a", 50*time.Millisecond, withErr(errGraphTestFailure)),
+			ifCmd(t, tl, "b", "success()"),
+		)
+		g.MaxParallel = 1
+
+		g.Run(context.Background())
+
+		// With one slot, b either ran before a started, or saw a's failure and was skipped.
+		if tl.ran("b") {
+			_, bEnd := tl.times("b")
+			aStart, _ := tl.times("a")
+			assert.False(t, bEnd.After(aStart), "b ran after a failed")
+		}
+	}
 }
 
 func TestTopoOrderAndAncestors(t *testing.T) {

@@ -172,6 +172,36 @@ func TestIf_RecheckedAfterWaitingForProcessSlot(t *testing.T) {
 	}
 }
 
+func TestIf_StatusConditionWaitsForProcessSlot(t *testing.T) {
+	// checkRun leaves a status condition of an OS command to OSCommand.Run when processes are
+	// limited, even when it is false now.
+	cleanup := shCmd("cleanup", "echo cleanup")
+	require.NoError(t, cleanup.SetIf("failure()"))
+	newSerial("s", cleanup)
+
+	ctx := testCtx(t, RunOptions{MaxProcesses: 1})
+	assert.Nil(t, checkRun(ctx, cleanup, CommandStatus{State: ResultStatusSuccess}, true, ""))
+	assert.NotNil(t, checkRun(testCtx(t, RunOptions{}), cleanup, CommandStatus{State: ResultStatusSuccess}, true, ""),
+		"without a process limit it is evaluated straight away")
+
+	for range 5 {
+		a := shCmd("a", "sleep 0.2; exit 1")
+		c := shCmd("cleanup", "echo cleanup")
+		require.NoError(t, c.SetIf("failure()"))
+
+		res := newParallel("par", a, c).Run(testCtx(t, RunOptions{MaxProcesses: 1}))
+
+		ra, rc := resultByLabel(t, res[0].Children, "a"), resultByLabel(t, res[0].Children, "cleanup")
+
+		// With one slot, the cleanup either took it first and saw no failure, or ran after a failed.
+		if rc.Status == ResultStatusSuccess {
+			assert.False(t, rc.StartedAt.Before(ra.FinishedAt), "cleanup ran before a failed")
+		} else {
+			assert.Equal(t, ResultStatusSkipped, rc.Status)
+		}
+	}
+}
+
 func TestDataFlow_ParseErrorIsMasked(t *testing.T) {
 	c := shCmd("c", `printf 'x<<the-secret-delim\nvalue\n' >> "$PORCH_OUTPUT"`)
 	c.Env = map[string]string{"PORCH_TEST_SECRET": "the-secret-delim"}

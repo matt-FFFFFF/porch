@@ -153,13 +153,26 @@ func checkRun(ctx context.Context, cmd Runnable, prev CommandStatus, checkRunsOn
 		return nil
 	}
 
+	// An OS command may still wait for a process slot (--max-processes), and the status of the
+	// run can change meanwhile, so it evaluates a status function once it has the slot.
+	if prog.UsesStatusFunc() && waitsForProcessSlot(ctx, cmd) {
+		return nil
+	}
+
 	return evalIf(ctx, cmd, prog)
 }
 
-// recheckStatusIf evaluates again an if expression that calls a status function, for a command
-// that has waited for a process slot (--max-processes): commands that finished meanwhile may have
-// changed the status of the run. It returns nil when the command may still start.
-func recheckStatusIf(ctx context.Context, cmd Runnable) *Result {
+// waitsForProcessSlot reports whether cmd starts a process that may wait for a slot.
+func waitsForProcessSlot(ctx context.Context, cmd Runnable) bool {
+	_, isOS := cmd.(*OSCommand)
+
+	return isOS && runOptionsFrom(ctx).procSem != nil
+}
+
+// statusIfAfterSlot evaluates an if expression that calls a status function, for an OS command
+// that has taken a process slot (--max-processes); checkRun leaves it to this. It returns nil when
+// the command may start.
+func statusIfAfterSlot(ctx context.Context, cmd Runnable) *Result {
 	c, ok := cmd.(conditional)
 	if !ok || c.GetIf() == nil || !c.GetIf().UsesStatusFunc() {
 		return nil

@@ -127,9 +127,10 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	// last first), so a command that takes the slot next sees it in success() and failure().
 	defer func() { recordOutcome(ctx, results) }()
 
-	// The status of the run may have changed while this command waited for a process slot.
+	// An if that calls a status function is evaluated now that the command has a process slot,
+	// since the status of the run may have changed while it waited (see checkRun).
 	if opts.procSem != nil {
-		if r := recheckStatusIf(ctx, c); r != nil {
+		if r := statusIfAfterSlot(ctx, c); r != nil {
 			return Results{r}
 		}
 	}

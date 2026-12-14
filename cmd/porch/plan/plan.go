@@ -11,12 +11,19 @@ import (
 
 	"github.com/matt-FFFFFF/porch/cmd/porch/run"
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/matt-FFFFFF/porch/internal/plan"
+	"github.com/matt-FFFFFF/porch/internal/tui"
 	"github.com/urfave/cli/v3"
+	"golang.org/x/term"
 )
 
 const (
 	outFlag  = "out"
 	jsonFlag = "json"
+	tuiFlag  = "tui"
+
+	// printWidth is the width of the tree porch plan --tui prints when it does not write to a terminal.
+	printWidth = 100
 )
 
 // PlanCmd is the command that compiles a configuration into a plan and shows it.
@@ -39,6 +46,9 @@ What porch only knows once it runs is shown as (known after apply): values that 
 of earlier commands, the working directory after a copycwdtotemp command, and the commands that
 a foreachdirectory command runs for each directory.
 
+With --tui, browse the plan in the same tree porch run shows, with what each command runs. Press q
+to exit. When stdout is not a terminal, the tree is printed once instead.
+
 To run the plan later, save it with --out and run it with porch apply. The plan file is JSON. The
 values of masked variables are not written to it; porch apply reads them from the environment.
 
@@ -54,6 +64,10 @@ The configuration flags are those of porch run: -f, --var, --var-file and --conf
 			&cli.BoolFlag{
 				Name:  jsonFlag,
 				Usage: "Print the plan as JSON, as it is written by --out, instead of a tree",
+			},
+			&cli.BoolFlag{
+				Name:  tuiFlag,
+				Usage: "Browse the plan in the terminal user interface (TUI); printed once when stdout is not a terminal",
 			},
 		}),
 		Action: planAction,
@@ -86,6 +100,11 @@ func planAction(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	logger := ctxlog.Logger(ctx).With("command", cmd.Name)
+
+	if cmd.Bool(jsonFlag) && cmd.Bool(tuiFlag) {
+		logger.Error(fmt.Sprintf("--%s cannot be used with --%s", jsonFlag, tuiFlag))
+		return cli.Exit("", 1)
+	}
 
 	p, cleanup, err := run.CompileSources(ctx, cmd)
 	defer cleanup()
@@ -128,12 +147,36 @@ func planAction(ctx context.Context, cmd *cli.Command) error {
 		return nil
 	}
 
+	if cmd.Bool(tuiFlag) {
+		if err := showPlan(ctx, cmd, p); err != nil {
+			logger.Error(err.Error())
+			return cli.Exit("", 1)
+		}
+
+		return nil
+	}
+
 	if err := p.WriteText(cmd.Writer); err != nil {
 		logger.Error(err.Error())
 		return cli.Exit("", 1)
 	}
 
 	return nil
+}
+
+// showPlan shows the plan in the TUI when porch writes to a terminal, and prints its tree otherwise.
+// The values of masked variables are hidden, as in the text the plan command prints.
+func showPlan(ctx context.Context, cmd *cli.Command, p *plan.Plan) error {
+	w := cmd.Writer
+	if w == nil {
+		w = cmd.Root().Writer
+	}
+
+	if f, ok := w.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		return tui.ShowPlan(ctx, p, p.Hider()) //nolint:wrapcheck // the tui package wraps its errors
+	}
+
+	return tui.WritePlan(w, p, p.Hider(), printWidth) //nolint:wrapcheck // the tui package wraps its errors
 }
 
 func validateAction(ctx context.Context, cmd *cli.Command) error {

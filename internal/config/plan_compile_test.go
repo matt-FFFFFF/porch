@@ -161,6 +161,22 @@ commands:
 	assert.Empty(t, entries, "compiling created no files")
 }
 
+func TestCompileYAML_SecretIDInNestedGraph(t *testing.T) {
+	// Duplicate ids in a nested graph that hold a masked value are refused without quoting them.
+	_, err := config.CompileYAML(t.Context(), testRegistry, []byte(`
+name: x
+mask: [TOKEN]
+commands:
+  - type: graph
+    name: g
+    commands:
+      - {type: shell, id: s3cr3t-value, command_line: echo, env: {TOKEN: s3cr3t-value}}
+      - {type: shell, id: s3cr3t-value, command_line: echo}
+`))
+	require.ErrorIs(t, err, plan.ErrSecretInPlan)
+	assert.NotContains(t, err.Error(), "s3cr3t-value")
+}
+
 func TestCompileYAML_StaticIf(t *testing.T) {
 	p := compileYAML(t, `
 name: if

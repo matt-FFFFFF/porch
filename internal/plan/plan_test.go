@@ -474,6 +474,17 @@ func TestResolveEnvRefs_ValuesStayLiteral(t *testing.T) {
 	}
 }
 
+func TestFinalize_SecretSpanningIDs(t *testing.T) {
+	inner := shell("build", "b", "echo")
+	inner.Env = map[string]string{"TOKEN": "deploy/build"}
+
+	g := batch(TypeGraph, "g", inner)
+	g.LocalID = "deploy"
+
+	_, err := Finalize("masked", []string{"TOKEN"}, batch(TypeSerial, "root", g))
+	require.ErrorIs(t, err, ErrSecretInPlan)
+}
+
 func TestCombine(t *testing.T) {
 	a := samplePlan(t)
 	b := maskedPlan(t, "echo $TOKEN")

@@ -55,6 +55,11 @@ func Finalize(name string, maskEnv []string, root *Node) (*Plan, error) {
 
 	p.lookup()
 
+	// Again with the IDs assigned: a secret can span the ids of a batch and its command.
+	if err := p.CheckIDs(p.MaskEnv); err != nil {
+		return nil, err
+	}
+
 	return p, nil
 }
 
@@ -97,7 +102,7 @@ func checkIDSecrets(mask []string, nodes []*Node) error {
 	for _, n := range nodes {
 		for _, name := range slices.Sorted(maps.Keys(values)) {
 			for _, v := range values[name] {
-				if strings.Contains(n.LocalID, v) {
+				if strings.Contains(n.LocalID, v) || strings.Contains(n.ID, v) {
 					return fmt.Errorf("%w: the id of command %q contains the value of masked variable %s; use another id",
 						ErrSecretInPlan, hideSecrets(n.EffectiveLabel(), all), name)
 				}

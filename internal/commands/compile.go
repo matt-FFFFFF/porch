@@ -110,22 +110,6 @@ func afterChild(node, child *plan.Node, scope plan.Scope) plan.Scope {
 	return scope
 }
 
-// CheckGraph checks the ids and dependencies of the children of a graph node, see plan.CheckGraph.
-func CheckGraph(node *plan.Node) error {
-	kids := node.Kids()
-	ids := make([]string, len(kids))
-	deps := make([][]string, len(kids))
-	labels := make([]string, len(kids))
-
-	for i, k := range kids {
-		ids[i], deps[i], labels[i] = k.LocalID, k.DependsOn, k.EffectiveLabel()
-	}
-
-	_, err := plan.CheckGraph(node.EffectiveLabel(), ids, deps, labels)
-
-	return err //nolint:wrapcheck // names the graph
-}
-
 // buildFunc builds the runnable of one node, see CommanderFactory.Build.
 type buildFunc func(ctx context.Context, node plan.Node, children []runbatch.Runnable) (runbatch.Runnable, error)
 
@@ -272,9 +256,10 @@ func CreateRunnableHCL(
 func buildSingle(
 	ctx context.Context, c Commander, f CommanderFactory, node *plan.Node, scope plan.Scope,
 ) (runbatch.Runnable, error) {
+	// Graphs are validated here, by Finalize, after ids are checked for masked values.
 	p, err := plan.Finalize("", nil, node)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // already describes the batch
+		return nil, errors.Join(NewErrCommandCreate(node.Type), err)
 	}
 
 	if len(scope.LabelPath) > 0 {

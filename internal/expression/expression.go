@@ -142,12 +142,16 @@ func (p *Program) String() string {
 // no env, commands, $env, exists(), status function or clock (now(), date() with no arguments). A static
 // expression can be evaluated when the plan is made.
 func (p *Program) IsStatic() bool {
+	return !readsRun(p.program.Node())
+}
+
+// readsRun reports whether an expression reads something that is only known when the command runs.
+func readsRun(node ast.Node) bool {
 	// $env is expr's name for the whole environment the expression runs with.
 	v := &identFinder{names: append([]string{EnvKey, CommandsKey, FuncExists, "$env"}, statusFuncs...)}
-	node := p.program.Node()
 	ast.Walk(&node, v)
 
-	return !v.found
+	return v.found
 }
 
 type identFinder struct {
@@ -251,37 +255,48 @@ func forEachPlaceholder(s string, fn func(src string) (string, error)) (string, 
 	}
 }
 
-// Literals returns the literal text in s: each segment outside its placeholders, and each string
+// Literals returns the literal text in s: each segment outside its placeholders, each string
 // literal in their expressions, except member names such as the 'token' in
-// commands.x.outputs['token']. Placeholders may span lines. It returns an error for an unterminated
-// placeholder or an expression that does not parse.
-func Literals(s string) ([]string, error) {
-	var out []string
-
+// commands.x.outputs['token'], and the value of each placeholder that reads nothing from the run,
+// such as ${{ 12345678 }}. Placeholders may span lines. It returns an error for an unterminated
+// placeholder or an expression that does not parse. dynamic reports whether every placeholder
+// reads something from the run.
+func Literals(s string) (literals []string, dynamic bool, err error) {
+	dynamic = true
 	rest := s
 
 	for {
 		i := strings.Index(rest, placeholderOpen)
 		if i < 0 {
-			return append(out, rest), nil
+			return append(literals, rest), dynamic, nil
 		}
 
-		out = append(out, rest[:i])
+		literals = append(literals, rest[:i])
 		rest = rest[i+len(placeholderOpen):]
 
 		end := findClose(rest)
 		if end < 0 {
-			return nil, fmt.Errorf("%w in %q", ErrUnterminated, s)
+			return nil, false, fmt.Errorf("%w in %q", ErrUnterminated, s)
 		}
 
-		tree, err := parser.Parse(strings.TrimSpace(rest[:end]))
+		src := strings.TrimSpace(rest[:end])
+
+		tree, err := parser.Parse(src)
 		if err != nil {
-			return nil, fmt.Errorf("%w %q: %w", ErrCompile, rest[:end], err)
+			return nil, false, fmt.Errorf("%w %q: %w", ErrCompile, src, err)
 		}
 
-		v := &stringFinder{members: map[ast.Node]bool{}}
+		v := &stringFinder{}
 		ast.Walk(&tree.Node, v)
-		out = append(out, v.strings...)
+		literals = append(literals, v.strings...)
+
+		if !readsRun(tree.Node) {
+			dynamic = false
+
+			if out, err := Interpolate(placeholderOpen+src+placeholderClose, Env{}); err == nil {
+				literals = append(literals, out)
+			}
+		}
 
 		rest = rest[end+len(placeholderClose):]
 	}
@@ -289,7 +304,6 @@ func Literals(s string) ([]string, error) {
 
 // stringFinder collects the string literals of an expression that are not member names.
 type stringFinder struct {
-	members map[ast.Node]bool
 	strings []string
 }
 

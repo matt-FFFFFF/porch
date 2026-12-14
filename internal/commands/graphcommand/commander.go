@@ -63,10 +63,6 @@ func (c *Commander) CompileYAML(
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), commands.ErrFailedToCreateRunnable, err)
 	}
 
-	if err := commands.CheckGraph(node); err != nil {
-		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
-	}
-
 	return node, nil
 }
 
@@ -87,10 +83,6 @@ func (c *Commander) CompileHCL(
 
 	if err := commands.CompileHCLChildren(ctx, factory, node, hclCommand.Commands); err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), commands.ErrFailedToCreateRunnable, err)
-	}
-
-	if err := commands.CheckGraph(node); err != nil {
-		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
 	return node, nil

@@ -115,7 +115,7 @@ func maskedValuesIn(mask []string, envs []map[string]string) map[string][]string
 func secretParts(v string) []string {
 	parts := []string{v}
 	if expression.HasPlaceholder(v) {
-		if lits, err := expression.Literals(v); err == nil {
+		if lits, _, err := expression.Literals(v); err == nil {
 			parts = lits
 		}
 	}
@@ -138,7 +138,8 @@ func isRuntimeReference(v string) bool {
 		return false
 	}
 
-	if _, err := expression.Literals(v); err != nil {
+	// A placeholder that reads nothing from the run, such as ${{ 12345678 }}, is a literal.
+	if _, dynamic, err := expression.Literals(v); err != nil || !dynamic {
 		return false
 	}
 

@@ -54,7 +54,7 @@ commands:
 
 ## Lifetime
 
-A service runs until the batch it is in (`serial`, `parallel`, `graph`, or one item of a `foreachdirectory`) ends. At the top level, it runs until the run ends. Porch then stops it the same way it stops any command: **SIGTERM** to the service's process group, then **SIGKILL** after `--kill-grace-period` (default `10s`). See [Timeouts and Cancellation]({{% relref "advanced/stopping-commands" %}}).
+A service runs until the batch it is in (`serial`, `parallel`, `graph`, or one item of a `foreachdirectory`) ends. At the top level, it runs until the run ends. Porch then stops it the same way it stops any command: **SIGTERM** to every process the service started, then **SIGKILL** after `--kill-grace-period` (default `10s`). See [Timeouts and Cancellation]({{% relref "advanced/stopping-commands" %}}).
 
 To stop a service before later steps run, put it in a `serial` batch with the steps that need it:
 

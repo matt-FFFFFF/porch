@@ -23,6 +23,10 @@ url = "https://dl.google.com/go/go1.26.12.darwin-arm64.tar.gz"
 checksum = "sha256:2fe7122cfcb50fd1e41e804402900c9ff142bd00aa9e4ffaa0de4f0340b0b5e6"
 url = "https://dl.google.com/go/go1.26.12.darwin-amd64.tar.gz"
 
+[tools.go."platforms.windows-x64"]
+checksum = "sha256:9c7ccefaccc9865cc5493fb02f6eddc053d45acbc6e86f30ab6c400613d7fcf4"
+url = "https://dl.google.com/go/go1.26.12.windows-amd64.zip"
+
 [[tools."go:golang.org/x/tools/cmd/deadcode"]]
 version = "0.54.0"
 backend = "go:golang.org/x/tools/cmd/deadcode"

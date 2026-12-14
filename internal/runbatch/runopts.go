@@ -63,6 +63,8 @@ type RunOptions struct {
 	services *serviceScope
 	// allServices records every service in the run, see StopServices.
 	allServices *serviceRegistry
+	// trees records process trees with processes left in them after their command ended, see StopServices.
+	trees *procTreeRegistry
 }
 
 type runOptionsKey struct{}
@@ -91,6 +93,7 @@ func newRunOptions(o RunOptions) *RunOptions {
 	o.state = &runState{}
 	o.services = &serviceScope{}
 	o.allServices = &serviceRegistry{}
+	o.trees = &procTreeRegistry{}
 
 	return &o
 }

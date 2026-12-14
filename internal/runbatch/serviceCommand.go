@@ -187,7 +187,7 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 	return Results{res}
 }
 
-// start creates the service's log file and output pipes, and starts its process in its own process group.
+// start creates the service's log file and output pipes, and starts its process in its own process tree.
 func (c *ServiceCommand) start(
 	ctx context.Context, opts *RunOptions, env []string, res *Result,
 ) (*runningService, error) {
@@ -252,11 +252,13 @@ func (c *ServiceCommand) start(
 
 	stdin, closeStdin := childStdin()
 
-	ps, err := os.StartProcess(c.Path, slices.Concat([]string{filepath.Base(c.Path)}, c.Args), &os.ProcAttr{
-		Dir:   cwdFor(ctx, c),
-		Env:   env,
-		Files: []*os.File{stdin, wOut, wErr},
-		Sys:   sysProcAttr(),
+	ps, tree, err := startInTree(ctx, func(t *procTree) (*os.Process, error) {
+		return os.StartProcess(c.Path, slices.Concat([]string{filepath.Base(c.Path)}, c.Args), &os.ProcAttr{ //nolint:wrapcheck,lll
+			Dir:   cwdFor(ctx, c),
+			Env:   env,
+			Files: []*os.File{stdin, wOut, wErr},
+			Sys:   t.sysProcAttr(),
+		})
 	})
 
 	closeStdin()
@@ -276,6 +278,7 @@ func (c *ServiceCommand) start(
 	}
 
 	svc.ps = ps
+	svc.tree = tree
 	svc.startTime = time.Now()
 	svc.readers = []*os.File{rOut, rErr}
 
@@ -436,30 +439,59 @@ func (c *ServiceCommand) probe(ctx context.Context, env []string, opts *RunOptio
 	return runProbe(ctx, c.Ready, cwdFor(ctx, c), env, opts.Masks)
 }
 
-// runProbe runs one readiness check in its own process group and returns its exit code and the
+// runProbe runs one readiness check in its own process tree and returns its exit code and the
 // end of its (masked) output. A check that is stopped returns exit code -1.
 func runProbe(
 	ctx context.Context, r *ReadinessCheck, dir string, env []string, masks *outputpipe.MaskRegistry,
 ) (int, string, error) {
-	cmd := exec.CommandContext(ctx, r.Path, r.Args...)
-	cmd.Dir = dir
-	cmd.Env = env
-	cmd.SysProcAttr = sysProcAttr()
-
 	// Mask before truncating, so a secret cut by the tail boundary is still masked.
 	buf := outputpipe.NewHeadTailBuffer(0, probeOutputTail)
 	w := outputpipe.New(masks, buf)
-	cmd.Stdout = w // the same writer, so only one goroutine writes at a time
-	cmd.Stderr = w
-	cmd.Cancel = func() error { return killGroup(cmd.Process) }
-	cmd.WaitDelay = probeWaitDelay
 
-	err := cmd.Run()
+	var (
+		cmd  *exec.Cmd
+		tree *procTree
+	)
 
-	// The check has exited; stop anything it left running in its process group, such as a
-	// background child, which stopping the service would not reach.
-	if cmd.Process != nil {
-		_ = killGroup(cmd.Process)
+	// Cancel can be called as soon as the process has started, before startInTree has returned the
+	// tree, so it waits until then.
+	treeReady := make(chan struct{})
+	cancel := func() error {
+		<-treeReady
+
+		if tree == nil {
+			return nil
+		}
+
+		return tree.kill()
+	}
+
+	_, tree, err := startInTree(ctx, func(t *procTree) (*os.Process, error) {
+		cmd = exec.CommandContext(ctx, r.Path, r.Args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		cmd.SysProcAttr = t.sysProcAttr()
+		cmd.Stdout = w // the same writer, so only one goroutine writes at a time
+		cmd.Stderr = w
+		cmd.Cancel = cancel
+		cmd.WaitDelay = probeWaitDelay
+
+		if err := cmd.Start(); err != nil {
+			return nil, err //nolint:wrapcheck // reported as the last check's outcome
+		}
+
+		return cmd.Process, nil
+	})
+
+	close(treeReady)
+
+	if err == nil {
+		err = cmd.Wait()
+
+		// The check has exited; stop anything it left running in its tree, such as a
+		// background child, which stopping the service would not reach.
+		_ = tree.kill()
+		tree.release(runOptionsFrom(ctx).trees)
 	}
 
 	_ = w.Close()
@@ -489,6 +521,7 @@ type runningService struct {
 	masks     *outputpipe.MaskRegistry
 	grace     time.Duration
 	ps        *os.Process
+	tree      *procTree
 	startTime time.Time
 
 	exited     chan struct{} // closed once the process has been waited for
@@ -543,8 +576,8 @@ func (s *runningService) exitedError(when string) error {
 	return err
 }
 
-// stop stops the service and whatever is left in its process group, and waits for its output to end.
-// The group gets SIGTERM, then SIGKILL after the grace period; a force stop (second interrupt) kills it
+// stop stops the service and whatever is left in its process tree, and waits for its output to end.
+// The tree gets SIGTERM, then SIGKILL after the grace period; a force stop (second interrupt) kills it
 // straight away. Only the first call does anything.
 func (s *runningService) stop(ctx context.Context) {
 	s.stopOnce.Do(func() {
@@ -562,13 +595,13 @@ func (s *runningService) stop(ctx context.Context) {
 		s.stopping.Store(true)
 
 		if signalbroker.IsForceStopped(ctx) {
-			_ = killGroup(s.ps)
+			_ = s.tree.kill()
 		} else {
-			_ = terminateGroup(s.ps)
+			_ = s.tree.terminate()
 
 			if !s.waitGroupExit(signalbroker.ForceStopped(ctx), s.grace) {
 				logger.Debug("service still running after the grace period, killing it", "pid", s.ps.Pid)
-				_ = killGroup(s.ps)
+				_ = s.tree.kill()
 			}
 		}
 
@@ -603,11 +636,13 @@ func (s *runningService) stop(ctx context.Context) {
 			s.logErr = logErr
 		}
 
+		s.tree.release(runOptionsFrom(ctx).trees)
+
 		logger.Debug("service stopped", "pid", s.ps.Pid)
 	})
 }
 
-// waitGroupExit waits until the service has exited and nothing is left in its process group,
+// waitGroupExit waits until the service has exited and nothing is left in its process tree,
 // for at most d. It returns false on timeout or force stop.
 func (s *runningService) waitGroupExit(force <-chan struct{}, d time.Duration) bool {
 	timer := time.NewTimer(d)
@@ -620,7 +655,7 @@ func (s *runningService) waitGroupExit(force <-chan struct{}, d time.Duration) b
 	isExited := false
 
 	for {
-		if isExited && !groupAlive(s.ps) {
+		if isExited && !s.tree.alive() {
 			return true
 		}
 

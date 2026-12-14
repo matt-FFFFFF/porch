@@ -177,6 +177,10 @@ func StopServices(ctx context.Context) {
 
 	wg.Wait()
 
-	// A stopped service cancels its running check, which then kills the check's process group.
+	// A stopped service cancels its running check, which then kills the check's process tree.
 	o.allServices.probes.Wait()
+
+	// Porch is about to exit: release the process trees that commands left processes in. On Linux
+	// the processes keep running; on Windows closing the job stops them.
+	o.trees.releaseAll()
 }

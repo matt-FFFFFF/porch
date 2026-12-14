@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/color"
@@ -298,11 +299,13 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 
 	stdin, closeStdin := childStdin()
 
-	ps, err := os.StartProcess(c.Path, args, &os.ProcAttr{
-		Dir:   cwdFor(ctx, c),
-		Env:   env,
-		Files: slices.Concat([]*os.File{stdin, wOut, wErr}, data.childFiles()),
-		Sys:   sysProcAttr(),
+	ps, tree, err := startInTree(ctx, func(t *procTree) (*os.Process, error) {
+		return os.StartProcess(c.Path, args, &os.ProcAttr{ //nolint:wrapcheck // joined below
+			Dir:   cwdFor(ctx, c),
+			Env:   env,
+			Files: slices.Concat([]*os.File{stdin, wOut, wErr}, data.childFiles()),
+			Sys:   t.sysProcAttr(),
+		})
 	})
 
 	closeStdin()
@@ -317,6 +320,10 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	}
 
 	logger.Debug("process started", "pid", ps.Pid)
+
+	// Release the tree once everything below is done with it. Processes the command left running
+	// keep running.
+	defer tree.release(opts.trees)
 
 	data.start()
 
@@ -351,6 +358,9 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 
 	// Channel to signal watchdog to stop - prevents goroutine leak
 	done := make(chan struct{})
+
+	// The stop the watchdog starts on a timeout or cancellation; waited for before the tree is released.
+	var stopping sync.WaitGroup
 
 	// watchdog for process signals and context cancellation
 	ctxDone := ctx.Done()
@@ -440,7 +450,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 				default:
 				}
 
-				if sigErr := signalGroup(ps, s); sigErr != nil {
+				if sigErr := tree.signal(s); sigErr != nil {
 					logger.Debug("failed to send signal", "signal", s.String(), "error", sigErr)
 				}
 
@@ -462,7 +472,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 					default: // Channel full, that's fine
 					}
 
-					if killErr := killGroup(ps); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+					if killErr := tree.kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
 						logger.Error("process kill error", "pid", ps.Pid, "error", killErr)
 					}
 
@@ -480,7 +490,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 				default: // Channel full, that's fine
 				}
 
-				if sigErr := signalGroup(ps, s); sigErr != nil {
+				if sigErr := tree.signal(s); sigErr != nil {
 					logger.Debug("failed to send signal", "signal", s.String(), "error", sigErr)
 				}
 
@@ -494,7 +504,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 				default:
 				}
 
-				if killErr := killGroup(ps); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+				if killErr := tree.kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
 					logger.Error("process kill error", "pid", ps.Pid, "error", killErr)
 				}
 
@@ -510,7 +520,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 
 				// Stop in the background so signals are still handled during the grace period:
 				// a second interrupt forces the kill straight away.
-				go stopPs(ctx, ps, opts.killGracePeriod(), done)
+				stopping.Go(func() { stopPs(ctx, tree, opts.killGracePeriod(), done) })
 
 				ctxDone = nil
 			}
@@ -529,6 +539,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	// Signal watchdog to stop and wait for it, so it can't send on logCh after it is closed below.
 	close(done)
 	<-watchdogDone
+	stopping.Wait() // returns promptly: the stop ends once done is closed
 
 	// Check if the process was stopped due to a timeout, cancellation or signal (non-blocking).
 	// The watchdog sends the reason before it signals the process, so it is available by now.
@@ -538,9 +549,9 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	case killErr = <-killReason:
 		logger.Debug("received signal that process was killed", "reason", killErr)
 
-		// The process group leader has exited. Make sure nothing it started is left behind
-		// before draining the output, otherwise a remaining process would hold the pipes open.
-		if err := killGroup(ps); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		// The command has exited. Make sure nothing it started is left behind before draining
+		// the output, otherwise a remaining process would hold the pipes open.
+		if err := tree.kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			logger.Debug("failed to kill remaining processes in group", "pid", ps.Pid, "error", err)
 		}
 	default: // No kill reason, process completed naturally
@@ -552,7 +563,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	_ = wErr.Close()
 
 	// Wait for the output to be drained. A process the command left running in the background can
-	// keep the pipes open; if the command's deadline or cancellation fires meanwhile, stop the whole group.
+	// keep the pipes open; if the command's deadline or cancellation fires meanwhile, stop the whole tree.
 	drained := make(chan struct{})
 
 	go func() {
@@ -563,8 +574,8 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 		close(drained)
 	}()
 
-	// If the command was stopped, its group has already been killed above. Otherwise this is the
-	// first stop for whatever is left in the group, so it gets SIGTERM and the grace period first.
+	// If the command was stopped, its tree has already been killed above. Otherwise this is the
+	// first stop for whatever is left in the tree, so it gets SIGTERM and the grace period first.
 	graceful := killErr == nil
 
 	select {
@@ -576,7 +587,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 			killErr = stopCause(ctx)
 		}
 
-		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), graceful,
+		waitForDrain(ctx, tree, drained, opts.killGracePeriod(), graceful,
 			slices.Concat([]*os.File{rOut, rErr}, data.readerFiles())...)
 	case <-signalbroker.Interrupted(ctx):
 		logger.Debug("interrupted while draining output, stopping remaining processes in group", "pid", ps.Pid)
@@ -585,7 +596,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 			killErr = ErrSignalReceived
 		}
 
-		waitForDrain(ctx, ps, drained, opts.killGracePeriod(), graceful,
+		waitForDrain(ctx, tree, drained, opts.killGracePeriod(), graceful,
 			slices.Concat([]*os.File{rOut, rErr}, data.readerFiles())...)
 	}
 
@@ -760,15 +771,17 @@ func (c *OSCommand) stoppedBeforeStart(ctx context.Context, res *Result, reason 
 	return Results{stopped}
 }
 
-// waitForDrain stops what is left of the process group and waits for the output readers to finish.
-// When graceful, the group first gets SIGTERM and up to grace to exit before SIGKILL; otherwise
-// (the group was already sent a stop) it is killed straight away. A descendant that escaped the group
-// (or any descendant on Windows) can keep the pipes open, so after grace the read ends are closed;
-// output captured so far is kept. A force stop (second interrupt) skips the remaining waits.
+// waitForDrain stops what is left of the process tree and waits for the output readers to finish.
+// When graceful, the tree first gets SIGTERM and up to grace to exit before SIGKILL; otherwise
+// (the tree was already sent a stop) it is killed straight away. A descendant that escaped the
+// tree (possible when it is tracked by process group) can keep the pipes open, so after grace the
+// read ends are closed; output captured so far is kept. A force stop (second interrupt) skips the
+// remaining waits.
 func waitForDrain(
-	ctx context.Context, ps *os.Process, drained <-chan struct{}, grace time.Duration, graceful bool,
+	ctx context.Context, tree *procTree, drained <-chan struct{}, grace time.Duration, graceful bool,
 	readers ...*os.File,
 ) {
+	ps := tree.ps
 	logger := ctxlog.Logger(ctx)
 	force := signalbroker.ForceStopped(ctx)
 
@@ -790,23 +803,23 @@ func waitForDrain(
 	}
 
 	if graceful {
-		_ = terminateGroup(ps)
+		_ = tree.terminate()
 
-		// Output reaching EOF doesn't mean the group has exited: a process can close its output
+		// Output reaching EOF doesn't mean the tree has exited: a process can close its output
 		// in a SIGTERM handler and keep running. Wait for both, and escalate if either is left.
-		if waitStopped(drained, force, ps, grace) {
+		if waitStopped(drained, force, tree, grace) {
 			return
 		}
 
-		logger.Debug("grace period ended while draining output, killing remaining processes", "pid", ps.Pid)
-		_ = killGroup(ps)
+		logger.Debug("grace period ended while draining output, killing remaining processes", "pid", tree.ps.Pid)
+		_ = tree.kill()
 
 		// Give killed processes a moment to release the pipes, unless a force stop came in.
 		if !signalbroker.IsForceStopped(ctx) && wait(time.Second) {
 			return
 		}
 	} else {
-		_ = killGroup(ps)
+		_ = tree.kill()
 
 		if wait(grace) {
 			return
@@ -826,9 +839,9 @@ func waitForDrain(
 	}
 }
 
-// waitStopped waits until the output has drained and the process group has exited, for at most d.
+// waitStopped waits until the output has drained and the process tree has exited, for at most d.
 // It returns false on timeout or force stop.
-func waitStopped(drained <-chan struct{}, force <-chan struct{}, ps *os.Process, d time.Duration) bool {
+func waitStopped(drained <-chan struct{}, force <-chan struct{}, tree *procTree, d time.Duration) bool {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 
@@ -838,7 +851,7 @@ func waitStopped(drained <-chan struct{}, force <-chan struct{}, ps *os.Process,
 	isDrained := false
 
 	for {
-		if isDrained && !groupAlive(ps) {
+		if isDrained && !tree.alive() {
 			return true
 		}
 
@@ -855,15 +868,16 @@ func waitStopped(drained <-chan struct{}, force <-chan struct{}, ps *os.Process,
 	}
 }
 
-// groupPollInterval is how often waitStopped checks whether the process group has exited.
+// groupPollInterval is how often waitStopped checks whether the process tree has exited.
 const groupPollInterval = 25 * time.Millisecond
 
-// stopPs stops the process and its process group: it sends SIGTERM, waits for up to the
+// stopPs stops the process and its process tree: it sends SIGTERM, waits for up to the
 // grace period for the process to exit (signalled by exited being closed), then sends SIGKILL.
-func stopPs(ctx context.Context, ps *os.Process, grace time.Duration, exited <-chan struct{}) {
+func stopPs(ctx context.Context, tree *procTree, grace time.Duration, exited <-chan struct{}) {
 	logger := ctxlog.Logger(ctx)
+	ps := tree.ps
 
-	if err := terminateGroup(ps); err != nil {
+	if err := tree.terminate(); err != nil {
 		if errors.Is(err, os.ErrProcessDone) {
 			logger.Debug("process already done", "pid", ps.Pid)
 			return
@@ -884,7 +898,7 @@ func stopPs(ctx context.Context, ps *os.Process, grace time.Duration, exited <-c
 
 	logger.Debug("grace period expired, killing process", "pid", ps.Pid, "grace", grace)
 
-	if err := killGroup(ps); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	if err := tree.kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		logger.Error("process kill error", "pid", ps.Pid, "error", err)
 
 		return

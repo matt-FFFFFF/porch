@@ -171,6 +171,7 @@ commands:
   - {type: shell, name: env, command_line: echo, if: "env.X == 'a'"}
   - {type: shell, name: outputs, command_line: echo, if: "commands.yes.outputs.v != ''"}
   - {type: shell, name: clock, command_line: echo, if: "now() < date('2027-01-01')"}
+  - {type: shell, name: dollar env, command_line: echo, if: "'DEPLOY' in $env['env']"}
 `)
 
 	isTrue, isFalse := true, false
@@ -181,6 +182,7 @@ commands:
 	assert.Nil(t, node(t, p, "3").IfStatic, "env is known after apply")
 	assert.Nil(t, node(t, p, "4").IfStatic, "outputs are known after apply")
 	assert.Nil(t, node(t, p, "5").IfStatic, "the clock is read when the plan runs")
+	assert.Nil(t, node(t, p, "6").IfStatic, "$env is the run-time environment")
 }
 
 func TestCompileYAML_InvalidIfIsACompileError(t *testing.T) {

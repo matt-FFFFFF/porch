@@ -138,10 +138,11 @@ func (p *Program) String() string {
 }
 
 // IsStatic reports whether the expression reads nothing that is only known when the command runs:
-// no env, commands, exists(), status function or clock (now(), date() with no arguments). A static
+// no env, commands, $env, exists(), status function or clock (now(), date() with no arguments). A static
 // expression can be evaluated when the plan is made.
 func (p *Program) IsStatic() bool {
-	v := &identFinder{names: append([]string{EnvKey, CommandsKey, FuncExists}, statusFuncs...)}
+	// $env is expr's name for the whole environment the expression runs with.
+	v := &identFinder{names: append([]string{EnvKey, CommandsKey, FuncExists, "$env"}, statusFuncs...)}
 	node := p.program.Node()
 	ast.Walk(&node, v)
 

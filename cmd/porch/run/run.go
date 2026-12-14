@@ -18,10 +18,12 @@ import (
 
 	"github.com/Azure/golden"
 	"github.com/hashicorp/go-getter/v2"
+	"github.com/matt-FFFFFF/porch"
 	"github.com/matt-FFFFFF/porch/internal/commands"
 	"github.com/matt-FFFFFF/porch/internal/config"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/matt-FFFFFF/porch/internal/telemetry"
@@ -101,154 +103,202 @@ command and batch over OTLP/HTTP, joins the trace in TRACEPARENT if it is set, a
 for each command so the command's own spans nest under it.
 `,
 		Arguments: []cli.Argument{},
-		Flags: []cli.Flag{
-			&cli.StringSliceFlag{
-				Name:    fileFlag,
-				Aliases: []string{"f"},
-				Usage: "Specify the URL of the YAML configuration file, or the directory or *.porch.hcl file of an " +
-					"HCL configuration, to run. " +
-					"Supports Hashicorp's go-getter syntax for fetching files from various sources. " +
-					"Specify multiple times to run multiple files.",
-				OnlyOnce: false,
-			},
-			&cli.StringFlag{
-				Name: outFlag,
-				Usage: "Save the results to this file. A name ending in .json saves JSON; any other name " +
-					"saves the binary format that 'porch show' reads",
-				TakesFile: true,
-				Value:     "",
-				OnlyOnce:  true,
-			},
-			&cli.BoolFlag{
-				Name:        outputSuccessDetailsFlag,
-				Aliases:     []string{"success"},
-				Usage:       "Include successful results in the output",
-				TakesFile:   false,
-				DefaultText: "false",
-				Value:       false,
-				OnlyOnce:    true,
-			},
-			&cli.BoolFlag{
-				Name:        noOutputStdErrFlag,
-				Aliases:     []string{"no-stderr"},
-				Usage:       "Exclude stderr output in the results",
-				Value:       false,
-				DefaultText: "false",
-				TakesFile:   false,
-				OnlyOnce:    true,
-			},
-			&cli.BoolFlag{
-				Name:        outputStdOutFlag,
-				Aliases:     []string{"stdout"},
-				Usage:       "Include stdout output in the results",
-				TakesFile:   false,
-				DefaultText: "false",
-				Value:       false,
-				OnlyOnce:    true,
-			},
-			&cli.IntFlag{
-				Name:    parallelismFlag,
-				Aliases: []string{"p"},
-				Usage: "Set the number of OS threads porch's Go runtime uses (GOMAXPROCS). " +
-					"Defaults to the number of CPU cores available. " +
-					"This does not limit how many commands run at once; use --max-processes for that.",
-				Value: 0,
-			},
-			&cli.DurationFlag{
-				Name: commandTimeoutFlag,
-				Usage: "Default timeout for each command that does not set its own 'timeout', as a Go duration " +
-					"(e.g. 30m). When it expires the command is sent SIGTERM, then SIGKILL after the grace period. " +
-					"Defaults to no timeout.",
-				OnlyOnce: true,
-			},
-			&cli.DurationFlag{
-				Name: killGracePeriodFlag,
-				Usage: "Time to wait after sending SIGTERM to a command that is being stopped " +
-					"(timeout or fail-fast) before sending SIGKILL.",
-				Value:    runbatch.DefaultKillGracePeriod,
-				OnlyOnce: true,
-			},
-			&cli.BoolFlag{
-				Name: failFastFlag,
-				Usage: "When a command in a parallel or graph batch fails, cancel the other commands in that batch. " +
-					"A batch's own 'fail_fast' setting takes precedence.",
-				Value:       false,
-				DefaultText: "false",
-				OnlyOnce:    true,
-			},
-			&cli.IntFlag{
-				Name:     maxProcessesFlag,
-				Usage:    "Maximum number of command processes to run at once across the whole run. 0 means no limit.",
-				Value:    0,
-				OnlyOnce: true,
-			},
-			&cli.StringFlag{
-				Name: logDirFlag,
-				Usage: "Write each command's full stdout and stderr to <dir>/<label path>.log. " +
-					"The results then keep only the last --log-tail-size bytes of each stream.",
-				TakesFile: true,
-				OnlyOnce:  true,
-			},
-			&cli.IntFlag{
-				Name: logTailSizeFlag,
-				Usage: "Bytes of each output stream kept in the results when the full output is written to a log file " +
-					"(--log-dir or output_file).",
-				Value:    runbatch.DefaultLogTailSize,
-				OnlyOnce: true,
-			},
-			&cli.StringSliceFlag{
-				Name: maskEnvFlag,
-				Usage: "Names of environment variables whose values are replaced with *** in all output: results, " +
-					"the TUI and log files. Separate names with commas or specify multiple times.",
-			},
-			&cli.StringFlag{
-				Name: eventsFlag,
-				Usage: "Write progress events as JSON Lines while the run is in progress, to this file, " +
-					"to this open file descriptor if the value is a number, or to stdout if the value is - " +
-					"(the results tree is then not shown and logs go to stderr)",
-				TakesFile: true,
-				OnlyOnce:  true,
-			},
-			&cli.BoolFlag{
-				Name:        tuiFlag,
-				Aliases:     []string{"t", "interactive"},
-				Usage:       "Run with interactive Terminal User Interface (TUI) showing real-time progress",
-				Value:       false,
-				DefaultText: "false",
-				TakesFile:   false,
-				OnlyOnce:    true,
-			},
-			&cli.IntFlag{
-				Name:    configTimeoutFlag,
-				Aliases: []string{"timeout"},
-				Usage: "Set the maximum time in seconds to wait for configuration building. " +
-					"Defaults to 30 seconds.",
-				Value: configTimeoutSecondsDefault,
-			},
-			&cli.StringSliceFlag{
-				Name:  varFlag,
-				Usage: "Set an HCL variable, in the form name=value. Specify multiple times to set multiple variables.",
-			},
-			&cli.StringSliceFlag{
-				Name:      varFileFlag,
-				Usage:     "Load HCL variable values from a .tfvars or .tfvars.json file. Specify multiple times as needed.",
-				TakesFile: true,
-			},
-			&cli.BoolFlag{
-				Name:        showDetailsFlag,
-				Aliases:     []string{"details"},
-				Usage:       "Include the types and working directory in the output",
-				Value:       false,
-				DefaultText: "false",
-				TakesFile:   false,
-				OnlyOnce:    true,
-			},
-		},
-		Action: actionFunc,
+		Flags:     slices.Concat(ConfigFlags(), ExecutionFlags()),
+		Action:    actionFunc,
 	}
 }
 
+// ConfigFlags returns the flags that choose and configure the configuration sources: -f, --config-timeout,
+// --var and --var-file. porch run and porch plan take them; porch apply does not, as the plan is made.
+func ConfigFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.StringSliceFlag{
+			Name:    fileFlag,
+			Aliases: []string{"f"},
+			Usage: "Specify the URL of the YAML configuration file, or the directory or *.porch.hcl file of an " +
+				"HCL configuration, to run. " +
+				"Supports Hashicorp's go-getter syntax for fetching files from various sources. " +
+				"Specify multiple times to run multiple files.",
+			OnlyOnce: false,
+		},
+		&cli.IntFlag{
+			Name:    configTimeoutFlag,
+			Aliases: []string{"timeout"},
+			Usage: "Set the maximum time in seconds to wait for configuration building. " +
+				"Defaults to 30 seconds.",
+			Value: configTimeoutSecondsDefault,
+		},
+		&cli.StringSliceFlag{
+			Name:  varFlag,
+			Usage: "Set an HCL variable, in the form name=value. Specify multiple times to set multiple variables.",
+		},
+		&cli.StringSliceFlag{
+			Name:      varFileFlag,
+			Usage:     "Load HCL variable values from a .tfvars or .tfvars.json file. Specify multiple times as needed.",
+			TakesFile: true,
+		},
+	}
+}
+
+// ExecutionFlags returns the flags that control how a plan runs and how its results are shown.
+// porch run and porch apply take them.
+func ExecutionFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.StringFlag{
+			Name: outFlag,
+			Usage: "Save the results to this file. A name ending in .json saves JSON; any other name " +
+				"saves the binary format that 'porch show' reads",
+			TakesFile: true,
+			Value:     "",
+			OnlyOnce:  true,
+		},
+		&cli.BoolFlag{
+			Name:        outputSuccessDetailsFlag,
+			Aliases:     []string{"success"},
+			Usage:       "Include successful results in the output",
+			TakesFile:   false,
+			DefaultText: "false",
+			Value:       false,
+			OnlyOnce:    true,
+		},
+		&cli.BoolFlag{
+			Name:        noOutputStdErrFlag,
+			Aliases:     []string{"no-stderr"},
+			Usage:       "Exclude stderr output in the results",
+			Value:       false,
+			DefaultText: "false",
+			TakesFile:   false,
+			OnlyOnce:    true,
+		},
+		&cli.BoolFlag{
+			Name:        outputStdOutFlag,
+			Aliases:     []string{"stdout"},
+			Usage:       "Include stdout output in the results",
+			TakesFile:   false,
+			DefaultText: "false",
+			Value:       false,
+			OnlyOnce:    true,
+		},
+		&cli.IntFlag{
+			Name:    parallelismFlag,
+			Aliases: []string{"p"},
+			Usage: "Set the number of OS threads porch's Go runtime uses (GOMAXPROCS). " +
+				"Defaults to the number of CPU cores available. " +
+				"This does not limit how many commands run at once; use --max-processes for that.",
+			Value: 0,
+		},
+		&cli.DurationFlag{
+			Name: commandTimeoutFlag,
+			Usage: "Default timeout for each command that does not set its own 'timeout', as a Go duration " +
+				"(e.g. 30m). When it expires the command is sent SIGTERM, then SIGKILL after the grace period. " +
+				"Defaults to no timeout.",
+			OnlyOnce: true,
+		},
+		&cli.DurationFlag{
+			Name: killGracePeriodFlag,
+			Usage: "Time to wait after sending SIGTERM to a command that is being stopped " +
+				"(timeout or fail-fast) before sending SIGKILL.",
+			Value:    runbatch.DefaultKillGracePeriod,
+			OnlyOnce: true,
+		},
+		&cli.BoolFlag{
+			Name: failFastFlag,
+			Usage: "When a command in a parallel or graph batch fails, cancel the other commands in that batch. " +
+				"A batch's own 'fail_fast' setting takes precedence.",
+			Value:       false,
+			DefaultText: "false",
+			OnlyOnce:    true,
+		},
+		&cli.IntFlag{
+			Name:     maxProcessesFlag,
+			Usage:    "Maximum number of command processes to run at once across the whole run. 0 means no limit.",
+			Value:    0,
+			OnlyOnce: true,
+		},
+		&cli.StringFlag{
+			Name: logDirFlag,
+			Usage: "Write each command's full stdout and stderr to <dir>/<label path>.log. " +
+				"The results then keep only the last --log-tail-size bytes of each stream.",
+			TakesFile: true,
+			OnlyOnce:  true,
+		},
+		&cli.IntFlag{
+			Name: logTailSizeFlag,
+			Usage: "Bytes of each output stream kept in the results when the full output is written to a log file " +
+				"(--log-dir or output_file).",
+			Value:    runbatch.DefaultLogTailSize,
+			OnlyOnce: true,
+		},
+		&cli.StringSliceFlag{
+			Name: maskEnvFlag,
+			Usage: "Names of environment variables whose values are replaced with *** in all output: results, " +
+				"the TUI and log files. Separate names with commas or specify multiple times.",
+		},
+		&cli.StringFlag{
+			Name: eventsFlag,
+			Usage: "Write progress events as JSON Lines while the run is in progress, to this file, " +
+				"to this open file descriptor if the value is a number, or to stdout if the value is - " +
+				"(the results tree is then not shown and logs go to stderr)",
+			TakesFile: true,
+			OnlyOnce:  true,
+		},
+		&cli.BoolFlag{
+			Name:        tuiFlag,
+			Aliases:     []string{"t", "interactive"},
+			Usage:       "Run with interactive Terminal User Interface (TUI) showing real-time progress",
+			Value:       false,
+			DefaultText: "false",
+			TakesFile:   false,
+			OnlyOnce:    true,
+		},
+		&cli.BoolFlag{
+			Name:        showDetailsFlag,
+			Aliases:     []string{"details"},
+			Usage:       "Include the types and working directory in the output",
+			Value:       false,
+			DefaultText: "false",
+			TakesFile:   false,
+			OnlyOnce:    true,
+		},
+	}
+}
+
+// execution holds what the execution flags set up before a plan runs.
+type execution struct {
+	runOpts      runbatch.RunOptions
+	eventsTarget string
+	toStdout     bool
+}
+
 func actionFunc(ctx context.Context, cmd *cli.Command) error {
+	ex, err := startExecution(ctx, cmd)
+	if err != nil {
+		return err
+	}
+
+	p, cleanup, err := CompileSources(ctx, cmd)
+	defer cleanup()
+
+	if err != nil {
+		return err
+	}
+
+	return execute(ctx, cmd, ex, p)
+}
+
+// Apply runs a plan with the execution flags of cmd, as porch apply does.
+func Apply(ctx context.Context, cmd *cli.Command, p *plan.Plan) error {
+	ex, err := startExecution(ctx, cmd)
+	if err != nil {
+		return err
+	}
+
+	return execute(ctx, cmd, ex, p)
+}
+
+// startExecution checks the execution flags and sets up logging for them. It runs before anything
+// is logged, so that with --events - every log line goes to stderr.
+func startExecution(ctx context.Context, cmd *cli.Command) (execution, error) {
 	logger := ctxlog.Logger(ctx).With("command", cmd.Name)
 
 	// With the events on stdout, send logs to stderr before anything is logged.
@@ -258,7 +308,7 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	if toStdout {
 		if cmd.Bool(tuiFlag) {
 			logger.Error(fmt.Sprintf("--%s %s cannot be used with --%s, which uses stdout", eventsFlag, eventsTarget, tuiFlag))
-			return cli.Exit(cliExitStr, 1)
+			return execution{}, cli.Exit(cliExitStr, 1)
 		}
 
 		// Logs, including any logged after this command returns, go to stderr.
@@ -270,7 +320,7 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		ctxlog.SetOutput(errW)
 	}
 
-	logger.Debug("Running run command")
+	logger.Debug("Running " + cmd.Name + " command")
 
 	if cmd.Int(parallelismFlag) > 0 {
 		runtime.GOMAXPROCS(cmd.Int(parallelismFlag))
@@ -279,14 +329,31 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	runOpts, err := runOptionsFromFlags(cmd)
 	if err != nil {
 		logger.Error(err.Error())
-		return cli.Exit(cliExitStr, 1)
+		return execution{}, cli.Exit(cliExitStr, 1)
+	}
+
+	return execution{runOpts: runOpts, eventsTarget: eventsTarget, toStdout: toStdout}, nil
+}
+
+// CompileSources compiles the configuration sources named by the -f flags of cmd into one plan,
+// with the --var and --var-file flags. Errors are logged and returned as cli exit errors.
+// The returned cleanup removes downloaded configurations, and must be called once the plan has run.
+func CompileSources(ctx context.Context, cmd *cli.Command) (*plan.Plan, func(), error) {
+	logger := ctxlog.Logger(ctx).With("command", cmd.Name)
+
+	var cleanups []func()
+
+	cleanup := func() {
+		for _, c := range cleanups {
+			c()
+		}
 	}
 
 	url := cmd.StringSlice(fileFlag)
 
 	if len(url) == 0 {
 		logger.Error("Please specify at least one URL for the configuration file using the --file or -f flag.")
-		return cli.Exit(nil, 1)
+		return nil, cleanup, cli.Exit(nil, 1)
 	}
 
 	factory := ctx.Value(commands.FactoryContextKey{}).(commands.CommanderFactory)
@@ -298,12 +365,11 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	hclVars, err := hclVarsFromFlags(cmd)
 	if err != nil {
 		logger.Error(err.Error())
-		return cli.Exit(cliExitStr, 1)
+		return nil, cleanup, cli.Exit(cliExitStr, 1)
 	}
 
-	runnables := make([]runbatch.Runnable, 0, len(url))
+	plans := make([]*plan.Plan, 0, len(url))
 	usedHCL := false
-	maskEnv := make(map[string]struct{})
 
 	// With several HCL configurations, each --var is shared by all of them, but a configuration
 	// usually declares only some of the variables. Ignore unknown variables per configuration and
@@ -311,37 +377,25 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	hclOpts := config.HCLBuildOptions{IgnoreUnknownVariables: countHCL(url) > 1}
 	declaredVars := make(map[string]struct{})
 
-	var cleanups []func()
-
-	defer func() {
-		for _, c := range cleanups {
-			c()
-		}
-	}()
-
 	for i, u := range url {
 		if u == "" {
 			logger.Error(fmt.Sprintf("The URL at index %d is empty. Please provide a valid URL.", i))
-			return cli.Exit(cliExitStr, 1)
+			return nil, cleanup, cli.Exit(cliExitStr, 1)
 		}
 
-		rb, cleanup, err := buildRunnable(ctx, configCtx, factory, u, hclVars, hclOpts, declaredVars, maskEnv)
-		if cleanup != nil {
-			cleanups = append(cleanups, cleanup)
+		p, c, err := compileSource(ctx, configCtx, factory, u, hclVars, hclOpts, declaredVars)
+		if c != nil {
+			cleanups = append(cleanups, c)
 		}
 
 		if err != nil {
 			logger.Error(err.Error())
-			return cli.Exit(cliExitStr, 1)
+			return nil, cleanup, cli.Exit(cliExitStr, 1)
 		}
 
 		usedHCL = usedHCL || isHCL(u)
 
-		if rb == nil {
-			continue
-		}
-
-		runnables = append(runnables, rb)
+		plans = append(plans, p)
 	}
 
 	if !usedHCL && len(hclVars) > 0 {
@@ -351,31 +405,42 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	if hclOpts.IgnoreUnknownVariables {
 		if err := checkVarsDeclared(cmd.StringSlice(varFlag), declaredVars); err != nil {
 			logger.Error(err.Error())
-			return cli.Exit(cliExitStr, 1)
+			return nil, cleanup, cli.Exit(cliExitStr, 1)
 		}
 	}
 
-	var topRunnable runbatch.Runnable
-
-	switch l := len(runnables); l {
-	case 0:
+	if len(plans) == 0 {
 		logger.Error("No runnable commands found in the provided configuration files.")
-		return cli.Exit(nil, 1)
-	case 1:
-		topRunnable = runnables[0]
-	default:
-		topRunnable = &runbatch.SerialBatch{
-			BaseCommand: runbatch.NewBaseCommand("Aggregate", ".", runbatch.RunOnAlways, nil, nil),
-			Commands:    runnables,
-		}
+		return nil, cleanup, cli.Exit(nil, 1)
 	}
 
-	for name := range maskEnv {
-		runOpts.MaskEnv = append(runOpts.MaskEnv, name)
+	p, err := config.Combine(plans...)
+	if err != nil {
+		logger.Error(err.Error())
+		return nil, cleanup, cli.Exit(cliExitStr, 1)
 	}
 
+	p.PorchVersion = porch.Version
+
+	return p, cleanup, nil
+}
+
+// execute builds the runnables of a plan and runs them, as the execution flags of cmd say.
+func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) error {
+	logger := ctxlog.Logger(ctx).With("command", cmd.Name)
+	runOpts, eventsTarget, toStdout := ex.runOpts, ex.eventsTarget, ex.toStdout
+
+	runOpts.MaskEnv = append(runOpts.MaskEnv, p.MaskEnv...)
 	slices.Sort(runOpts.MaskEnv)
 	runOpts.MaskEnv = slices.Compact(runOpts.MaskEnv)
+
+	factory := ctx.Value(commands.FactoryContextKey{}).(commands.CommanderFactory)
+
+	topRunnable, err := commands.FromPlan(ctx, p, factory)
+	if err != nil {
+		logger.Error(fmt.Errorf("%w: %w", ErrBuildConfig, err).Error())
+		return cli.Exit(cliExitStr, 1)
+	}
 
 	ctx = runbatch.WithRunOptions(ctx, runOpts)
 
@@ -563,35 +628,29 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	return nil
 }
 
-// buildRunnable builds the runnable for a single config source, which may be YAML or HCL.
-// The names of the variables an HCL configuration declares are added to declaredVars, and the
-// names of the environment variables a configuration masks are added to maskEnv.
-// The returned cleanup function, if not nil, must be called once the runnable is no longer needed.
-func buildRunnable(
+// compileSource compiles a single config source, which may be YAML or HCL, into a plan.
+// The names of the variables an HCL configuration declares are added to declaredVars.
+// The returned cleanup function, if not nil, must be called once the plan has run.
+func compileSource(
 	ctx, configCtx context.Context,
 	factory commands.CommanderFactory,
 	u string,
 	hclVars []golden.CliFlagAssignedVariables,
 	hclOpts config.HCLBuildOptions,
 	declaredVars map[string]struct{},
-	maskEnv map[string]struct{},
-) (runbatch.Runnable, func(), error) {
+) (*plan.Plan, func(), error) {
 	if !isHCL(u) {
 		bytes, err := getURL(ctx, u)
 		if err != nil {
 			return nil, nil, err
 		}
 
-		res, err := config.BuildFromYAMLWithResult(configCtx, factory, bytes)
+		p, err := config.CompileYAML(configCtx, factory, bytes)
 		if err != nil {
 			return nil, nil, fmt.Errorf("%w from file %s: %w", ErrBuildConfig, u, err)
 		}
 
-		for _, name := range res.MaskEnv {
-			maskEnv[name] = struct{}{}
-		}
-
-		return res.Runnable, nil, nil
+		return p, nil, nil
 	}
 
 	dir, cleanup, err := resolveHCLDir(ctx, u)
@@ -599,20 +658,16 @@ func buildRunnable(
 		return nil, nil, err
 	}
 
-	res, err := config.BuildFromHCLWithOptions(configCtx, factory, dir, hclVars, hclOpts)
+	p, info, err := config.CompileHCL(configCtx, factory, dir, hclVars, hclOpts)
 	if err != nil {
 		return nil, cleanup, fmt.Errorf("%w from HCL config %s: %w", ErrBuildConfig, u, err)
 	}
 
-	for _, name := range res.VariableNames {
+	for _, name := range info.VariableNames {
 		declaredVars[name] = struct{}{}
 	}
 
-	for _, name := range res.MaskEnv {
-		maskEnv[name] = struct{}{}
-	}
-
-	return res.Runnable, cleanup, nil
+	return p, cleanup, nil
 }
 
 // countHCL returns how many of the config sources are HCL configurations.

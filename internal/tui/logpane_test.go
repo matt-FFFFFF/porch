@@ -666,3 +666,91 @@ func TestModel_OtherMessagesWhileNotSearching(t *testing.T) {
 	assert.Nil(t, cmd)
 	assert.False(t, m.searching)
 }
+
+func TestMaskANSI(t *testing.T) {
+	t.Parallel()
+
+	mask := func(s string) string { return strings.ReplaceAll(s, "hunter22", "***") }
+
+	tests := []struct {
+		name, in, want string
+	}{
+		{name: "no escapes", in: "pw=hunter22", want: "pw=***"},
+		{name: "a secret split by a colour", in: "pw=hunt\x1b[31mer22\x1b[0m", want: "pw=***"},
+		{name: "a whole secret keeps the colours", in: "\x1b[31mpw=hunter22\x1b[0m", want: "\x1b[31mpw=***\x1b[0m"},
+		{name: "colours without a secret are kept", in: "\x1b[31mred\x1b[0m", want: "\x1b[31mred\x1b[0m"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, maskANSI(tt.in, mask))
+		})
+	}
+}
+
+func TestModel_DetailMasksSecretsSplitByColours(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(testPlan(t), t0, WithMask(func(s string) string { return strings.ReplaceAll(s, "hunter22", "***") }))
+	send(m, ev(progress.KindStarted, "0", 0), out("0", progress.Stdout, "pw=hunt\x1b[31mer22\x1b[2K\n"))
+
+	n, ok := m.state.Node("0")
+	require.True(t, ok)
+
+	detail := m.detail(n)
+	assert.Equal(t, "pw=***", ansi.Strip(detail))
+	assert.NotContains(t, detail, "\x1b[2K", "the column shows no escape sequences of the output")
+}
+
+func TestModel_SecretsSplitByColoursAreMasked(t *testing.T) {
+	t.Parallel()
+
+	for _, stream := range []progress.Stream{progress.Stdout, progress.Stderr} {
+		t.Run(stream.String(), func(t *testing.T) {
+			t.Parallel()
+
+			secret := ""
+			mask := func(s string) string {
+				if secret == "" {
+					return s
+				}
+
+				return strings.ReplaceAll(s, secret, "***")
+			}
+
+			m := NewModel(testPlan(t), t0, WithMask(mask))
+			m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+
+			split := "pw=hunt\x1b[31mer22\x1b[0m"
+			send(m,
+				ev(progress.KindStarted, "0", 0),
+				out("0", stream, "early "+split+"\n"), // Before the value is masked.
+			)
+			require.Contains(t, ansi.Strip(m.logView.View()), "hunter22")
+
+			secret = "hunter22"
+
+			send(m,
+				out("0", stream, "line "+split+"\n"),
+				out("0", stream, "partial "+split),
+			)
+			m.Update(tickMsg(t0))
+
+			view := ansi.Strip(m.View())
+			assert.NotContains(t, view, "hunter22")
+			assert.Contains(t, view, "early pw=***", "masked again on the tick")
+			assert.Contains(t, view, "line pw=***")
+			assert.Contains(t, view, "partial pw=***")
+
+			m.query = "hunter"
+			m.firstMatch()
+			assert.Empty(t, m.matches, "searches see the masked text")
+
+			m.query = "pw=***"
+			m.firstMatch()
+			assert.Len(t, m.matches, 3)
+		})
+	}
+}

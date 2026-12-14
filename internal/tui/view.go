@@ -285,7 +285,9 @@ func (m *Model) detail(n *Node) string {
 		return ""
 	}
 
-	return style.Render(m.mask(text))
+	// Output can hold escape sequences, which could split a masked value or move the cursor: the
+	// column shows the text without them, in its own style.
+	return style.Render(m.mask(ansi.Strip(text)))
 }
 
 // detailText returns the text of the node's detail column and its style.

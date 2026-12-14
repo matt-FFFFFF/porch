@@ -189,6 +189,27 @@ func TestCgroup_NestedCgroupIsStopped(t *testing.T) {
 	assert.NoDirExists(t, dir, "the nested cgroup is removed too")
 }
 
+func TestCgroup_ThreadedChildIsSkipped(t *testing.T) {
+	requireCgroups(t)
+
+	ps, tree := startSh(t, "exec sleep 30")
+	require.NotNil(t, tree.cg)
+
+	t.Cleanup(func() { _ = tree.kill(); _, _ = ps.Wait(); tree.release(&procTreeRegistry{}) })
+
+	// The cgroup.procs of a threaded cgroup can't be read; its processes are listed by its parent.
+	sub := filepath.Join(tree.cg.dir, "sub")
+	require.NoError(t, os.Mkdir(sub, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "cgroup.type"), []byte("threaded"), 0o600))
+
+	_, err := os.ReadFile(filepath.Join(sub, "cgroup.procs"))
+	require.ErrorIs(t, err, syscall.EOPNOTSUPP, "a threaded cgroup's process list can't be read")
+
+	pids, err := tree.cg.procs()
+	require.NoError(t, err)
+	assert.Equal(t, []int{ps.Pid}, pids)
+}
+
 func TestCgroup_StartFallsBackWhenRefused(t *testing.T) {
 	requireCgroups(t)
 

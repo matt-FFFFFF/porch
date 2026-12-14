@@ -68,7 +68,10 @@ func (s *cgroupSupport) parentDir(ctx context.Context) string {
 			return
 		}
 
+		// finishProcTrees reads parent without going through once.
+		s.parentMu.Lock()
 		s.parent = parent
+		s.parentMu.Unlock()
 	})
 
 	if s.disabled.Load() {
@@ -140,14 +143,14 @@ func disableTracking(ctx context.Context, err error) {
 // finishProcTrees removes porch's own cgroup directory once its command cgroups are gone.
 // It fails, harmlessly, while another run in the process has command cgroups in it.
 func finishProcTrees() {
-	if cgroups.parent == "" {
-		return
+	s := cgroups
+
+	s.parentMu.Lock()
+	defer s.parentMu.Unlock()
+
+	if s.parent != "" {
+		_ = unix.Rmdir(s.parent)
 	}
-
-	cgroups.parentMu.Lock()
-	defer cgroups.parentMu.Unlock()
-
-	_ = unix.Rmdir(cgroups.parent)
 }
 
 // cgroup is the cgroup of one command.
@@ -276,8 +279,10 @@ func (c *cgroup) procs() ([]int, error) {
 	for _, dir := range dirs {
 		b, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
 		if err != nil {
-			if dir != c.dir && errors.Is(err, fs.ErrNotExist) {
-				continue // removed meanwhile
+			// A cgroup removed meanwhile, or a threaded cgroup (EOPNOTSUPP), whose processes
+			// are listed by its domain ancestor.
+			if dir != c.dir && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.EOPNOTSUPP)) {
+				continue
 			}
 
 			return nil, fmt.Errorf("reading cgroup processes: %w", err)

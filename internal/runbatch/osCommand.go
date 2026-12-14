@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/color"
@@ -358,6 +359,9 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	// Channel to signal watchdog to stop - prevents goroutine leak
 	done := make(chan struct{})
 
+	// The stop the watchdog starts on a timeout or cancellation; waited for before the tree is released.
+	var stopping sync.WaitGroup
+
 	// watchdog for process signals and context cancellation
 	ctxDone := ctx.Done()
 	watchdogDone := make(chan struct{})
@@ -516,7 +520,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 
 				// Stop in the background so signals are still handled during the grace period:
 				// a second interrupt forces the kill straight away.
-				go stopPs(ctx, tree, opts.killGracePeriod(), done)
+				stopping.Go(func() { stopPs(ctx, tree, opts.killGracePeriod(), done) })
 
 				ctxDone = nil
 			}
@@ -535,6 +539,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	// Signal watchdog to stop and wait for it, so it can't send on logCh after it is closed below.
 	close(done)
 	<-watchdogDone
+	stopping.Wait() // returns promptly: the stop ends once done is closed
 
 	// Check if the process was stopped due to a timeout, cancellation or signal (non-blocking).
 	// The watchdog sends the reason before it signals the process, so it is available by now.

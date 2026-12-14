@@ -16,6 +16,10 @@ type Event struct {
 	Message      string    // Human-readable status message
 	Timestamp    time.Time // When the event occurred
 	RunnableType string    // Type of the runnable the event is about, e.g. "SerialBatch"
+	// NodeIDs tells apart siblings with the same label: NodeIDs[i] identifies the run of
+	// CommandPath[i+1]. It is set by the reporters that add to the path, and may be shorter than
+	// CommandPath when the event did not pass through them.
+	NodeIDs []uint64
 	Data         EventData // Type-specific data
 }
 
@@ -68,6 +72,7 @@ type EventData struct {
 	Error    error         // Error if the command failed
 	Status   string        // Status of the result, using the same strings as the results, e.g. "timed-out"
 	Duration time.Duration // How long the command or batch ran, zero if unknown
+	Cwd      string        // Working directory of the command or batch, if known
 
 	// For EventProgress
 	ProgressMessage string // Additional progress information

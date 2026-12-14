@@ -24,6 +24,7 @@ import (
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
+	"github.com/matt-FFFFFF/porch/internal/telemetry"
 	"github.com/matt-FFFFFF/porch/internal/tui"
 	"github.com/urfave/cli/v3"
 )
@@ -93,6 +94,11 @@ To follow a run from another process, use --events with a file path or an open f
 number. porch writes one JSON object per line as commands start, finish and are skipped, and a
 final "run_finished" line. With --events -, the events go to stdout instead of the results tree,
 and log messages go to stderr.
+
+To send an OpenTelemetry trace of the run, set OTEL_EXPORTER_OTLP_ENDPOINT (or
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) and the other standard OTEL_* variables. porch sends one span per
+command and batch over OTLP/HTTP, joins the trace in TRACEPARENT if it is set, and sets TRACEPARENT
+for each command so the command's own spans nest under it.
 `,
 		Arguments: []cli.Argument{},
 		Flags: []cli.Flag{
@@ -377,6 +383,24 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	// the TUI returns before the run has finished, so none outlives porch.
 	defer runbatch.StopServices(ctx)
 
+	tracing, err := telemetry.Setup(ctx)
+	if err != nil {
+		logger.Warn(fmt.Sprintf("OpenTelemetry tracing is off: %s", err.Error()))
+	}
+
+	// finishTracing ends the trace and sends it, once.
+	var tracingOnce sync.Once
+
+	finishTracing := func(status string) {
+		tracingOnce.Do(func() {
+			if err := tracing.Shutdown(ctx, status); err != nil {
+				logger.Warn(err.Error())
+			}
+		})
+	}
+
+	defer finishTracing(runbatch.ResultStatusCancelled.String())
+
 	var events *progress.JSONLReporter
 
 	switch {
@@ -430,13 +454,24 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		// results before that when the run is cancelled.
 		var finalRes runbatch.Results
 
+		spans := tracing.Reporter()
+		following := events != nil || spans != nil
+
+		if spans != nil {
+			runner.AddReporter(spans)
+		}
+
 		if events != nil {
 			runner.AddReporter(events)
+		}
+
+		if following {
 			// The run is over when the runnable finishes, not when the user closes the TUI.
 			runner.OnFinished(func(r runbatch.Results) {
 				finalRes = r
 
 				finishEvents(r)
+				finishTracing(r.OverallStatus().String())
 			})
 		}
 
@@ -449,7 +484,7 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		}
 
 		// The TUI returns early when the run is cancelled; let the commands report how they stopped.
-		if events != nil {
+		if following {
 			select {
 			case <-runner.Done():
 				// Done is closed after the callback ran, so finalRes is set.
@@ -459,14 +494,15 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		}
 	default:
 		// Run in standard mode
-		if events != nil {
-			topRunnable.SetProgressReporter(events)
+		if rep := runReporter(events, tracing.Reporter()); rep != nil {
+			topRunnable.SetProgressReporter(rep)
 		}
 
 		res = topRunnable.Run(ctx)
 	}
 
 	finishEvents(res)
+	finishTracing(res.OverallStatus().String())
 
 	var eventsErr error
 	if events != nil {
@@ -834,4 +870,18 @@ func splitFileNameFromGetterURL(url string) (string, string) {
 	}
 
 	return newURL, fileName
+}
+
+// runReporter returns the reporter for a run without the TUI: the events, the spans, both, or nil.
+func runReporter(events *progress.JSONLReporter, spans *telemetry.SpanReporter) progress.Reporter {
+	switch {
+	case events != nil && spans != nil:
+		return progress.NewMultiReporter(events, spans)
+	case events != nil:
+		return events
+	case spans != nil:
+		return spans
+	}
+
+	return nil
 }

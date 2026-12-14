@@ -130,6 +130,9 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 		return fail(err)
 	}
 
+	// Let the service's own spans nest under the service's span.
+	env = withTraceContext(env, rep, c.GetLabel())
+
 	// StopServices waits for a service that is starting, so none can start unseen as porch exits.
 	if !opts.allServices.beginStart() {
 		return fail(ErrServiceScopeClosed)

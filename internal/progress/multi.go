@@ -29,6 +29,18 @@ func (mr *MultiReporter) Report(event Event) {
 	}
 }
 
+// TraceContext implements TraceContextProvider with the first reporter that has a trace context
+// for path.
+func (mr *MultiReporter) TraceContext(path []string, nodeIDs []uint64) (traceparent, tracestate string) {
+	for _, r := range mr.reporters {
+		if tp, ts := TraceContextFor(r, path, nodeIDs); tp != "" {
+			return tp, ts
+		}
+	}
+
+	return "", ""
+}
+
 // Close implements Reporter.Close by closing each reporter.
 func (mr *MultiReporter) Close() {
 	for _, r := range mr.reporters {

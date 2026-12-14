@@ -474,7 +474,7 @@ func (m *Model) logPlaceholder() string {
 	}
 
 	if text, _ := m.detailText(n); text != "" {
-		return m.mask(text)
+		return m.safe(text)
 	}
 
 	switch {
@@ -550,7 +550,7 @@ func (m *Model) logTitle() string {
 	parts := []string{m.styles.Title.Render(m.safe(n.Label)), n.Status.String()}
 
 	if m.query != "" {
-		parts = append(parts, fmt.Sprintf("/%s %d/%d", m.query, min(m.match+1, len(m.matches)), len(m.matches)))
+		parts = append(parts, fmt.Sprintf("/%s %d/%d", oneLine(m.query), min(m.match+1, len(m.matches)), len(m.matches)))
 	}
 
 	if m.log.dropped {

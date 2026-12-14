@@ -19,10 +19,13 @@ const KnownAfterApply = "(known after apply)"
 // Masked is shown instead of the value of a masked variable.
 const Masked = "(masked)"
 
+// secretMask replaces the value of a masked variable wherever else it appears in the text output.
+const secretMask = "***"
+
 // WriteText writes the plan as a tree, grouped by batch. Each node shows its ID, type and label,
 // then what it needs, its working directory, its environment, its command and whether it will run.
 func (p *Plan) WriteText(w io.Writer) error {
-	tw := &textWriter{w: w, mask: p.MaskEnv}
+	tw := &textWriter{w: w, mask: p.MaskEnv, secrets: p.secretValues()}
 
 	tw.printf("Plan: %s (%d nodes)\n\n", orDash(p.Name), len(p.Nodes))
 
@@ -39,7 +42,9 @@ func (p *Plan) WriteText(w io.Writer) error {
 type textWriter struct {
 	w    io.Writer
 	mask []string
-	err  error
+	// secrets are the values of masked variables, hidden wherever they appear.
+	secrets []string
+	err     error
 }
 
 func (t *textWriter) printf(format string, args ...any) {
@@ -47,7 +52,12 @@ func (t *textWriter) printf(format string, args ...any) {
 		return
 	}
 
-	_, t.err = fmt.Fprintf(t.w, format, args...)
+	s := fmt.Sprintf(format, args...)
+	for _, v := range t.secrets {
+		s = strings.ReplaceAll(s, v, secretMask)
+	}
+
+	_, t.err = io.WriteString(t.w, s)
 }
 
 func (p *Plan) writeNode(tw *textWriter, n Node, depth int) {
@@ -105,7 +115,7 @@ func envText(n Node, mask []string) string {
 		v, ok := n.Env[k]
 
 		switch {
-		case !ok || slices.Contains(mask, k):
+		case !ok || isMasked(mask, k):
 			v = Masked
 		case expression.HasPlaceholder(v):
 			v = KnownAfterApply
@@ -125,16 +135,12 @@ func commandText(n Node) []string {
 			return ""
 		}
 
-		suffix := ""
-		if expression.HasPlaceholder(s) {
-			suffix = " " + KnownAfterApply
-		}
-
+		// Only env values are interpolated, so command lines and scripts are shown as they are.
 		if strings.Contains(s, "\n") {
-			return label + ":" + suffix + "\n" + s
+			return label + ":\n" + s
 		}
 
-		return label + ": " + s + suffix
+		return label + ": " + s
 	}
 
 	switch s := n.Spec.(type) {

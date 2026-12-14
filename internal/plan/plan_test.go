@@ -273,6 +273,31 @@ func TestWrite_ShortMaskedValuesAreNotLookedFor(t *testing.T) {
 	require.NoError(t, p.Write(new(bytes.Buffer)))
 }
 
+func TestWriteText_HidesSecretsElsewhere(t *testing.T) {
+	p := maskedPlan(t, "curl -H 'Authorization: s3cr3t-value' https://example.com")
+
+	var buf bytes.Buffer
+	require.NoError(t, p.WriteText(&buf))
+	assert.NotContains(t, buf.String(), "s3cr3t-value")
+	assert.Contains(t, buf.String(), "Authorization: "+secretMask)
+}
+
+func TestRead_RejectsRootWithParent(t *testing.T) {
+	// A root that lists itself as its child would make building the plan loop.
+	p := samplePlan(t)
+	p.Nodes[0].Parent = RootID
+	p.Nodes[0].Children = append(p.Nodes[0].Children, RootID)
+
+	doc, err := p.Document()
+	require.NoError(t, err)
+
+	b, err := json.Marshal(doc)
+	require.NoError(t, err)
+
+	_, err = Read(bytes.NewReader(b))
+	require.ErrorIs(t, err, ErrPlanInvalid)
+}
+
 func TestCombine(t *testing.T) {
 	a := samplePlan(t)
 	b := maskedPlan(t, "echo $TOKEN")
@@ -320,7 +345,7 @@ func TestWriteText(t *testing.T) {
 
 	out := buf.String()
 	assert.Contains(t, out, "1  shell  after copy\n      needs: 0\n      cwd: "+KnownAfterApply)
-	assert.Contains(t, out, "command: echo ${{ commands.x.outputs.v }} "+KnownAfterApply)
+	assert.Contains(t, out, "command: echo ${{ commands.x.outputs.v }}\n", "command lines are not interpolated")
 	assert.Contains(t, out, "if: true → will run")
 	assert.Contains(t, out, "if: false → will skip")
 	assert.Contains(t, out, "if: success() → "+KnownAfterApply)

@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -40,10 +41,10 @@ func (p *Plan) Redacted() *Plan {
 	for i := range c.Nodes {
 		n := &c.Nodes[i]
 
-		for _, name := range c.MaskEnv {
-			if _, ok := n.Env[name]; ok {
-				delete(n.Env, name)
-				n.EnvRefs = append(n.EnvRefs, name)
+		for k := range n.Env {
+			if isMasked(c.MaskEnv, k) {
+				delete(n.Env, k)
+				n.EnvRefs = append(n.EnvRefs, k)
 			}
 		}
 
@@ -76,11 +77,42 @@ func (p *Plan) maskedValues() map[string][]string {
 		add(name, os.Getenv(name))
 
 		for _, n := range p.Nodes {
-			add(name, n.Env[name])
+			for k, v := range n.Env {
+				if envNameEqual(k, name) {
+					add(name, v)
+				}
+			}
 		}
 	}
 
 	return out
+}
+
+// envNameEqual reports whether two environment variable names are the same variable:
+// case-insensitively on Windows, as porch masks them at run time.
+func envNameEqual(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+
+	return a == b
+}
+
+// isMasked reports whether the environment variable name is one of mask.
+func isMasked(mask []string, name string) bool {
+	return slices.ContainsFunc(mask, func(m string) bool { return envNameEqual(m, name) })
+}
+
+// secretValues returns every value of a masked variable, longest first, for hiding them in text.
+func (p *Plan) secretValues() []string {
+	var out []string
+	for _, vs := range p.maskedValues() {
+		out = append(out, vs...)
+	}
+
+	slices.SortFunc(out, func(a, b string) int { return len(b) - len(a) })
+
+	return slices.Compact(out)
 }
 
 // checkSecrets returns ErrSecretInPlan if a string value in a node of the (redacted) plan contains
@@ -249,8 +281,13 @@ func (p *Plan) validate() error {
 		return fmt.Errorf("%w: duplicate node IDs", ErrPlanInvalid)
 	}
 
-	if _, ok := idx[p.Root]; !ok {
+	ri, ok := idx[p.Root]
+	if !ok {
 		return fmt.Errorf("%w: %w", ErrPlanInvalid, ErrNoRoot)
+	}
+
+	if p.Nodes[ri].Parent != "" {
+		return fmt.Errorf("%w: the root node %s has a parent", ErrPlanInvalid, p.Root)
 	}
 
 	for _, n := range p.Nodes {
@@ -266,6 +303,31 @@ func (p *Plan) validate() error {
 				return fmt.Errorf("%w: node %s needs unknown node %s", ErrPlanInvalid, n.ID, d)
 			}
 		}
+	}
+
+	return p.checkTree(idx)
+}
+
+// checkTree checks that the children links form a tree from the root that holds every node once,
+// so that building the plan cannot loop.
+func (p *Plan) checkTree(idx map[string]int) error {
+	seen := make(map[string]bool, len(p.Nodes))
+	stack := []string{p.Root}
+
+	for len(stack) > 0 {
+		id := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+
+		if seen[id] {
+			return fmt.Errorf("%w: node %s is reached twice from the root", ErrPlanInvalid, id)
+		}
+
+		seen[id] = true
+		stack = append(stack, p.Nodes[idx[id]].Children...)
+	}
+
+	if len(seen) != len(p.Nodes) {
+		return fmt.Errorf("%w: %d nodes are not under the root", ErrPlanInvalid, len(p.Nodes)-len(seen))
 	}
 
 	return nil

@@ -6,6 +6,7 @@ package plan
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +40,11 @@ func Finalize(name string, maskEnv []string, root *Node) (*Plan, error) {
 		Root:          RootID,
 	}
 
+	// Before anything else, so that no other diagnostic quotes a secret-bearing id.
+	if err := checkIDSecrets(p.MaskEnv, treeNodes(root)); err != nil {
+		return nil, err
+	}
+
 	root.ID = RootID
 	root.Parent = ""
 	root.LabelPath = []string{root.EffectiveLabel()}
@@ -49,30 +55,51 @@ func Finalize(name string, maskEnv []string, root *Node) (*Plan, error) {
 
 	p.lookup()
 
-	if err := p.checkIDSecrets(); err != nil {
-		return nil, err
-	}
-
 	return p, nil
 }
 
-// checkIDSecrets returns ErrSecretInPlan when a command's id contains the value of a masked
-// variable. IDs are not masked where they appear, such as the nodeId of --events, so such an id
-// is refused when the plan is made.
-func (p *Plan) checkIDSecrets() error {
-	values := p.maskedValues()
+// treeNodes returns root and every node under it in the tree built with AddChild.
+func treeNodes(root *Node) []*Node {
+	out := []*Node{root}
+	for i := 0; i < len(out); i++ {
+		out = append(out, out[i].kids...)
+	}
+
+	return out
+}
+
+// CheckIDs returns ErrSecretInPlan when a command's id contains the value of a variable named by
+// mask, for example the effective set of masked variables when the plan runs, which --mask-env adds to.
+func (p *Plan) CheckIDs(mask []string) error {
+	nodes := make([]*Node, len(p.Nodes))
+	for i := range p.Nodes {
+		nodes[i] = &p.Nodes[i]
+	}
+
+	return checkIDSecrets(mask, nodes)
+}
+
+// checkIDSecrets returns ErrSecretInPlan when the id of one of nodes contains the value of a
+// variable named by mask. IDs are not masked where they appear, such as the nodeId of --events.
+func checkIDSecrets(mask []string, nodes []*Node) error {
+	envs := make([]map[string]string, len(nodes))
+	for i, n := range nodes {
+		envs[i] = n.Env
+	}
+
+	values := maskedValuesIn(mask, envs)
 	if len(values) == 0 {
 		return nil
 	}
 
 	all := allValues(values)
 
-	for _, n := range p.Nodes {
-		for name, vs := range values {
-			for _, v := range vs {
+	for _, n := range nodes {
+		for _, name := range slices.Sorted(maps.Keys(values)) {
+			for _, v := range values[name] {
 				if strings.Contains(n.LocalID, v) {
 					return fmt.Errorf("%w: the id of command %q contains the value of masked variable %s; use another id",
-						ErrSecretInPlan, hideSecrets(strings.Join(n.LabelPath, " > "), all), name)
+						ErrSecretInPlan, hideSecrets(n.EffectiveLabel(), all), name)
 				}
 			}
 		}

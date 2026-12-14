@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/matt-FFFFFF/porch/internal/expression"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -431,6 +433,45 @@ func TestWrite_ProcessEnvValueIsLookedForWhole(t *testing.T) {
 	var text bytes.Buffer
 	require.NoError(t, p.WriteText(&text))
 	assert.NotContains(t, text.String(), "${{secret}}")
+}
+
+func TestFinalize_SecretIDCheckedFirst(t *testing.T) {
+	// An id that is invalid and holds a secret must not be quoted by the invalid-id error.
+	c := shell("s3cr3t/value", "c", "echo hi")
+	c.Env = map[string]string{"TOKEN": "s3cr3t/value"}
+
+	_, err := Finalize("masked", []string{"TOKEN"}, batch(TypeSerial, "root", c))
+	require.ErrorIs(t, err, ErrSecretInPlan)
+	assert.NotContains(t, err.Error(), "s3cr3t")
+}
+
+func TestCheckIDs_EffectiveMask(t *testing.T) {
+	// Not masked by the configuration, but by --mask-env when the plan runs.
+	c := shell("s3cr3t-value", "c", "echo hi")
+	c.Env = map[string]string{"TOKEN": "s3cr3t-value"}
+
+	p, err := Finalize("unmasked", nil, batch(TypeSerial, "root", c))
+	require.NoError(t, err)
+
+	require.NoError(t, p.CheckIDs(nil))
+	require.ErrorIs(t, p.CheckIDs([]string{"TOKEN"}), ErrSecretInPlan)
+}
+
+func TestResolveEnvRefs_ValuesStayLiteral(t *testing.T) {
+	p := maskedPlan(t, "echo $TOKEN")
+
+	got, err := Read(strings.NewReader(writePlan(t, p)))
+	require.NoError(t, err)
+
+	for _, v := range []string{"${{ 1 + 1 }}", "plain", "a \"quoted\" ${{ x }} with\nnewline and \\ backslash"} {
+		c := got.Clone()
+		require.NoError(t, c.ResolveEnvRefs(func(string) (string, bool) { return v, true }))
+
+		n, _ := c.Node("0")
+		out, err := expression.Interpolate(n.Env["TOKEN"], expression.Env{})
+		require.NoError(t, err)
+		assert.Equal(t, v, out, "the command gets the value from the environment as it is")
+	}
 }
 
 func TestCombine(t *testing.T) {

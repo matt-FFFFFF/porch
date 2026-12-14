@@ -442,6 +442,12 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 	slices.Sort(runOpts.MaskEnv)
 	runOpts.MaskEnv = slices.Compact(runOpts.MaskEnv)
 
+	// --mask-env can mask more than the configuration does; IDs are not masked in events.
+	if err := p.CheckIDs(runOpts.MaskEnv); err != nil {
+		logger.Error(err.Error())
+		return cli.Exit(cliExitStr, 1)
+	}
+
 	factory := ctx.Value(commands.FactoryContextKey{}).(commands.CommanderFactory)
 
 	topRunnable, err := commands.FromPlan(ctx, p, factory)

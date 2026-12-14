@@ -15,6 +15,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/matt-FFFFFF/porch/internal/expression"
@@ -69,6 +70,17 @@ const minSecretLen = 4
 // maskedValues returns the values of the masked variables when the plan is made: from porch's
 // environment and from the env of the nodes. Values shorter than minSecretLen are left out.
 func (p *Plan) maskedValues() map[string][]string {
+	envs := make([]map[string]string, len(p.Nodes))
+	for i := range p.Nodes {
+		envs[i] = p.Nodes[i].Env
+	}
+
+	return maskedValuesIn(p.MaskEnv, envs)
+}
+
+// maskedValuesIn returns the values of the masked variables named by mask, from porch's
+// environment and from envs, as maskedValues does.
+func maskedValuesIn(mask []string, envs []map[string]string) map[string][]string {
 	out := map[string][]string{}
 
 	add := func(name string, parts []string) {
@@ -79,14 +91,14 @@ func (p *Plan) maskedValues() map[string][]string {
 		}
 	}
 
-	for _, name := range p.MaskEnv {
+	for _, name := range mask {
 		// porch's own environment is not interpolated, so its value is looked for whole.
 		if v := os.Getenv(name); len(v) >= minSecretLen {
 			add(name, []string{v})
 		}
 
-		for _, n := range p.Nodes {
-			for k, v := range n.Env {
+		for _, env := range envs {
+			for k, v := range env {
 				if envNameEqual(k, name) {
 					add(name, secretParts(v))
 				}
@@ -131,6 +143,17 @@ func isRuntimeReference(v string) bool {
 	}
 
 	return len(secretParts(v)) == 0
+}
+
+// literalEnvValue returns an env value that interpolates to v. Env values are interpolated when
+// the command runs, but a value from porch's environment is literal, so one that looks like a
+// placeholder is quoted as an expression string.
+func literalEnvValue(v string) string {
+	if !expression.HasPlaceholder(v) {
+		return v
+	}
+
+	return "${{ " + strconv.Quote(v) + " }}"
 }
 
 // envNameEqual reports whether two environment variable names are the same variable:
@@ -411,7 +434,7 @@ func (p *Plan) ResolveEnvRefs(lookup func(string) (string, bool)) error {
 				n.Env = map[string]string{}
 			}
 
-			n.Env[name] = v
+			n.Env[name] = literalEnvValue(v)
 		}
 
 		n.EnvRefs = nil

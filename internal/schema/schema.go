@@ -591,12 +591,29 @@ func (g *Generator) fieldToSchemaField(field reflect.StructField) *Field {
 	// Determine field type
 	fieldType := g.getSchemaType(field.Type)
 
-	return &Field{
+	f := &Field{
 		Name:        fieldName,
 		Type:        fieldType,
 		Description: description,
 		Required:    required,
 	}
+
+	// A nested struct, such as a service's ready block, documents its own fields.
+	t := field.Type
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+
+	if t.Kind() == reflect.Struct {
+		if sub, err := g.extractFields(t); err == nil && len(sub) > 0 {
+			f.Properties = make(map[string]Field, len(sub))
+			for _, s := range sub {
+				f.Properties[s.Name] = s
+			}
+		}
+	}
+
+	return f
 }
 
 // getSchemaType converts a Go type to a JSON schema type.
@@ -697,6 +714,19 @@ func (g *Generator) schemaFieldToProperty(field Field) map[string]interface{} {
 		}
 
 		prop["properties"] = properties
+
+		var required []string
+
+		for name, subField := range field.Properties {
+			if subField.Required {
+				required = append(required, name)
+			}
+		}
+
+		if len(required) > 0 {
+			sort.Strings(required)
+			prop["required"] = required
+		}
 	}
 
 	return prop

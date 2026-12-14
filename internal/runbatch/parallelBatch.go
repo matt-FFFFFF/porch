@@ -55,6 +55,10 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 	ctx, cancelTimeout, ownTimeout := withTimeout(ctx, b.Timeout)
 	defer cancelTimeout()
 
+	// Services started in this batch run until it ends.
+	ctx, services := withServiceScope(ctx)
+	defer services.stopAll(ctx)
+
 	if ownTimeout == nil {
 		ownTimeout = b.inheritedTimeout
 	}
@@ -146,6 +150,9 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 	wg.Wait()
 
 	children := slices.Concat(childResults...)
+
+	// Stop the services first: one that exited on its own fails the batch.
+	services.stopAll(ctx)
 
 	status, err := batchOutcome(ctx, children, ownTimeout)
 

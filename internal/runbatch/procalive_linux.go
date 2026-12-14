@@ -71,6 +71,11 @@ func processLive(pid int) bool {
 	return false
 }
 
+// processExited reports whether pid has exited, even if it has not been reaped yet.
+func processExited(pid int) bool {
+	return !processLive(pid)
+}
+
 func isLiveState(state byte) bool {
 	return state != 'Z' && state != 'X' && state != 'x'
 }

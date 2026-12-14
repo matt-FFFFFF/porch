@@ -164,6 +164,9 @@ type CommandBlock struct {
 	SkipExitCodes    []int  `hcl:"skip_exit_codes,optional"`
 	OutputFile       string `hcl:"output_file,optional"`
 
+	// Service specific
+	Ready *ReadyBlock `hcl:"ready,block"`
+
 	// Foreachdirectory specific attributes
 	Mode                     string `hcl:"mode,optional"`
 	WorkingDirectoryStrategy string `hcl:"working_directory_strategy,optional"`
@@ -176,6 +179,14 @@ type CommandBlock struct {
 
 	// Nested commands (for serial, parallel, foreachdirectory)
 	Commands []*CommandBlock `hcl:"command,block"`
+}
+
+// ReadyBlock is the readiness check of a service command.
+type ReadyBlock struct {
+	CommandLine      string `hcl:"command_line"`
+	Interval         string `hcl:"interval,optional"`
+	Timeout          string `hcl:"timeout,optional"`
+	SuccessExitCodes []int  `hcl:"success_exit_codes,optional"`
 }
 
 // IsEnabled reports whether the command is enabled. Commands are enabled unless

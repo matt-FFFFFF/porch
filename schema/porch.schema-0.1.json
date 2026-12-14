@@ -453,6 +453,95 @@
                 },
                 {
                   "type": "object",
+                  "title": "Service Command",
+                  "description": "Starts a long-running service, waits until its readiness check passes, and stops it when the enclosing batch ends",
+                  "properties": {
+                    "type": {
+                      "default": "service",
+                      "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
+                      "enum": [
+                        "service"
+                      ],
+                      "type": "string"
+                    },
+                    "name": {
+                      "description": "Descriptive name for the command",
+                      "type": "string"
+                    },
+                    "command_line": {
+                      "description": "The command that starts the service, run through the shell. It must keep running in the foreground; don't background or daemonize it",
+                      "type": "string"
+                    },
+                    "depends_on": {
+                      "description": "Ids of sibling commands that must finish before this command starts. Only allowed for commands directly inside a 'graph' command, or at the top level. runs_on_condition is checked against the combined result of the dependencies",
+                      "type": "array"
+                    },
+                    "env": {
+                      "description": "Environment variables to set for the command",
+                      "type": "object"
+                    },
+                    "id": {
+                      "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
+                      "type": "string"
+                    },
+                    "if": {
+                      "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                      "type": "string"
+                    },
+                    "output_file": {
+                      "description": "File to write the full stdout and stderr to. A relative path is resolved against --log-dir when set, otherwise against the directory porch runs in. Overrides the --log-dir file name",
+                      "type": "string"
+                    },
+                    "ready": {
+                      "description": "Optional readiness check. Porch runs it until it succeeds before the next command starts. Without it, the service is ready as soon as it has started",
+                      "properties": {
+                        "command_line": {
+                          "description": "The check, run through the shell with the service's environment and working directory. The service is ready when it exits with one of success_exit_codes",
+                          "type": "string"
+                        },
+                        "interval": {
+                          "description": "Time between checks, as a Go duration (default '1s')",
+                          "type": "string"
+                        },
+                        "success_exit_codes": {
+                          "description": "Exit codes of the check that mean the service is ready, defaults to 0",
+                          "type": "array"
+                        },
+                        "timeout": {
+                          "description": "How long the service has to become ready, as a Go duration (default '60s'). When it expires porch stops the service and the command times out",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "command_line"
+                      ],
+                      "type": "object"
+                    },
+                    "runs_on_condition": {
+                      "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
+                      "type": "string"
+                    },
+                    "runs_on_exit_codes": {
+                      "description": "Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)",
+                      "type": "array"
+                    },
+                    "timeout": {
+                      "description": "Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period",
+                      "type": "string"
+                    },
+                    "working_directory": {
+                      "description": "Directory in which the command should be executed",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "name",
+                    "command_line"
+                  ]
+                },
+                {
+                  "type": "object",
                   "title": "Shell Command",
                   "description": "Executes a shell command with configurable success and skip exit codes",
                   "properties": {
@@ -976,6 +1065,95 @@
             "required": [
               "type",
               "name"
+            ]
+          },
+          {
+            "type": "object",
+            "title": "Service Command",
+            "description": "Starts a long-running service, waits until its readiness check passes, and stops it when the enclosing batch ends",
+            "properties": {
+              "type": {
+                "default": "service",
+                "description": "The type of command (e.g., 'shell', 'serial', 'parallel', 'foreachdirectory')",
+                "enum": [
+                  "service"
+                ],
+                "type": "string"
+              },
+              "name": {
+                "description": "Descriptive name for the command",
+                "type": "string"
+              },
+              "command_line": {
+                "description": "The command that starts the service, run through the shell. It must keep running in the foreground; don't background or daemonize it",
+                "type": "string"
+              },
+              "depends_on": {
+                "description": "Ids of sibling commands that must finish before this command starts. Only allowed for commands directly inside a 'graph' command, or at the top level. runs_on_condition is checked against the combined result of the dependencies",
+                "type": "array"
+              },
+              "env": {
+                "description": "Environment variables to set for the command",
+                "type": "object"
+              },
+              "id": {
+                "description": "Optional identifier for the command. Commands in the same graph (a 'graph' command, or the top level when any top-level command uses depends_on) refer to it in depends_on",
+                "type": "string"
+              },
+              "if": {
+                "description": "Expression that must be true for the command to run, otherwise it is skipped. It can read env.NAME, commands.ID.outputs.NAME, exists('path') and the run status functions success(), failure(), cancelled() and always(). Calling a status function replaces runs_on_condition",
+                "type": "string"
+              },
+              "output_file": {
+                "description": "File to write the full stdout and stderr to. A relative path is resolved against --log-dir when set, otherwise against the directory porch runs in. Overrides the --log-dir file name",
+                "type": "string"
+              },
+              "ready": {
+                "description": "Optional readiness check. Porch runs it until it succeeds before the next command starts. Without it, the service is ready as soon as it has started",
+                "properties": {
+                  "command_line": {
+                    "description": "The check, run through the shell with the service's environment and working directory. The service is ready when it exits with one of success_exit_codes",
+                    "type": "string"
+                  },
+                  "interval": {
+                    "description": "Time between checks, as a Go duration (default '1s')",
+                    "type": "string"
+                  },
+                  "success_exit_codes": {
+                    "description": "Exit codes of the check that mean the service is ready, defaults to 0",
+                    "type": "array"
+                  },
+                  "timeout": {
+                    "description": "How long the service has to become ready, as a Go duration (default '60s'). When it expires porch stops the service and the command times out",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "command_line"
+                ],
+                "type": "object"
+              },
+              "runs_on_condition": {
+                "description": "Condition that determines when this command runs: 'success', 'error', 'always', or 'exit-codes'",
+                "type": "string"
+              },
+              "runs_on_exit_codes": {
+                "description": "Specific exit codes that trigger execution (used with runs_on_condition: exit-codes)",
+                "type": "array"
+              },
+              "timeout": {
+                "description": "Maximum time the command or batch may run, as a Go duration (e.g. '30s', '45m'). When it expires porch sends SIGTERM, then SIGKILL after the grace period",
+                "type": "string"
+              },
+              "working_directory": {
+                "description": "Directory in which the command should be executed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "name",
+              "command_line"
             ]
           },
           {

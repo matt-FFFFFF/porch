@@ -22,6 +22,7 @@ import (
 	"github.com/matt-FFFFFF/porch/internal/commands/parallelcommand"
 	"github.com/matt-FFFFFF/porch/internal/commands/pwshcommand"
 	"github.com/matt-FFFFFF/porch/internal/commands/serialcommand"
+	"github.com/matt-FFFFFF/porch/internal/commands/servicecommand"
 	"github.com/matt-FFFFFF/porch/internal/commands/shellcommand"
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/signalbroker"
@@ -75,6 +76,7 @@ func main() {
 		copycwdtotemp.Register,
 		shellcommand.Register,
 		pwshcommand.Register,
+		servicecommand.Register,
 	)
 
 	ctx = context.WithValue(ctx, commands.FactoryContextKey{}, factory)

@@ -65,10 +65,13 @@ func hclExampleFile(ex interface{}) (*hclwrite.File, error) {
 	return f, nil
 }
 
+// hclNestedBlocks are the YAML keys whose object value is written as a nested HCL block.
+var hclNestedBlocks = []string{"ready"}
+
 func writeHCLBody(body *hclwrite.Body, m map[string]any) error {
 	keys := make([]string, 0, len(m))
 	for k := range m {
-		if k != yamlCommandsKey && !slices.Contains(hclLeadingAttributes, k) {
+		if k != yamlCommandsKey && !slices.Contains(hclLeadingAttributes, k) && !slices.Contains(hclNestedBlocks, k) {
 			keys = append(keys, k)
 		}
 	}
@@ -87,6 +90,18 @@ func writeHCLBody(body *hclwrite.Body, m map[string]any) error {
 		}
 
 		body.SetAttributeValue(k, val)
+	}
+
+	// Nested blocks, such as a service's ready block, are written as blocks, not object attributes.
+	for _, k := range hclNestedBlocks {
+		bm, ok := m[k].(map[string]any)
+		if !ok {
+			continue
+		}
+
+		if err := writeHCLBody(body.AppendNewBlock(k, nil).Body(), bm); err != nil {
+			return err
+		}
 	}
 
 	nested, ok := m[yamlCommandsKey].([]any)

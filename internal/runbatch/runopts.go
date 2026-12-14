@@ -60,6 +60,9 @@ type RunOptions struct {
 	procSem  chan struct{}
 	logPaths *logPathClaims
 	state    *runState
+	services *serviceScope
+	// allServices records every service in the run, see StopServices.
+	allServices *serviceRegistry
 }
 
 type runOptionsKey struct{}
@@ -86,6 +89,8 @@ func newRunOptions(o RunOptions) *RunOptions {
 
 	o.logPaths = newLogPathClaims()
 	o.state = &runState{}
+	o.services = &serviceScope{}
+	o.allServices = &serviceRegistry{}
 
 	return &o
 }

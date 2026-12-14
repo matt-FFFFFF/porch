@@ -48,6 +48,10 @@ func (b *SerialBatch) Run(ctx context.Context) Results {
 	ctx, cancelTimeout, ownTimeout := withTimeout(ctx, b.Timeout)
 	defer cancelTimeout()
 
+	// Services started in this batch run until it ends.
+	ctx, services := withServiceScope(ctx)
+	defer services.stopAll(ctx)
+
 	if ownTimeout == nil {
 		ownTimeout = b.inheritedTimeout
 	}
@@ -150,6 +154,9 @@ OuterLoop:
 			results = slices.Concat(results, childResults)
 		}
 	}
+
+	// Stop the services first: one that exited on its own fails the batch.
+	services.stopAll(ctx)
 
 	status, err := batchOutcome(ctx, results, ownTimeout)
 

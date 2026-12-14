@@ -373,6 +373,10 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 
 	ctx = runbatch.WithRunOptions(ctx, runOpts)
 
+	// Services inside a batch stop when their batch ends; this stops any left over, for example when
+	// the TUI returns before the run has finished, so none outlives porch.
+	defer runbatch.StopServices(ctx)
+
 	var events *progress.JSONLReporter
 
 	switch {

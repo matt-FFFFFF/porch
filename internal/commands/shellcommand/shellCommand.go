@@ -45,22 +45,26 @@ func New(
 		return nil, ErrCommandNotFound
 	}
 
-	var osCommandArgs []string
-
-	switch runtime.GOOS {
-	case GOOSWindows:
-		osCommandArgs = []string{commandSwitchWindows, command}
-	default:
-		osCommandArgs = []string{commandSwitchUnix, command}
-	}
+	path, args := ShellArgs(ctx, command)
 
 	return &runbatch.OSCommand{
 		BaseCommand:      base,
-		Path:             defaultShell(ctx),
-		Args:             osCommandArgs,
+		Path:             path,
+		Args:             args,
 		SuccessExitCodes: successExitCodes,
 		SkipExitCodes:    skipExitCodes,
 	}, nil
+}
+
+// ShellArgs returns the shell and the arguments that run command line through it:
+// cmd.exe /C on Windows, otherwise $SHELL (or /bin/sh) -c.
+func ShellArgs(ctx context.Context, command string) (string, []string) {
+	switch runtime.GOOS {
+	case GOOSWindows:
+		return defaultShell(ctx), []string{commandSwitchWindows, command}
+	default:
+		return defaultShell(ctx), []string{commandSwitchUnix, command}
+	}
 }
 
 func defaultShell(ctx context.Context) string {

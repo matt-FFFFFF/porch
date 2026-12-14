@@ -73,18 +73,19 @@ func applyAction(ctx context.Context, cmd *cli.Command) error {
 		return cli.Exit("", 1)
 	}
 
-	p, err := readPlan(cmd.Args().First())
-	if err != nil {
-		logger.Error(err.Error())
-		return cli.Exit("", 1)
-	}
+	//nolint:wrapcheck // a cli exit error, already logged
+	return run.Apply(ctx, cmd, func() (*plan.Plan, error) {
+		p, err := readPlan(cmd.Args().First())
+		if err != nil {
+			return nil, err
+		}
 
-	if err := p.ResolveEnvRefs(os.LookupEnv); err != nil {
-		logger.Error(err.Error())
-		return cli.Exit("", 1)
-	}
+		if err := p.ResolveEnvRefs(os.LookupEnv); err != nil {
+			return nil, err //nolint:wrapcheck // names the node and the variable
+		}
 
-	return run.Apply(ctx, cmd, p) //nolint:wrapcheck // a cli exit error, already logged
+		return p, nil
+	})
 }
 
 // readPlan reads and checks the plan file at path.

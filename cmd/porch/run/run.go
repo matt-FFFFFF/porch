@@ -286,11 +286,19 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 	return execute(ctx, cmd, ex, p)
 }
 
-// Apply runs a plan with the execution flags of cmd, as porch apply does.
-func Apply(ctx context.Context, cmd *cli.Command, p *plan.Plan) error {
+// Apply runs the plan that load returns with the execution flags of cmd, as porch apply does.
+// The execution flags are set up first, so that with --events - an error from load is logged to
+// stderr too. An error from load is logged and returned as a cli exit error.
+func Apply(ctx context.Context, cmd *cli.Command, load func() (*plan.Plan, error)) error {
 	ex, err := startExecution(ctx, cmd)
 	if err != nil {
 		return err
+	}
+
+	p, err := load()
+	if err != nil {
+		ctxlog.Logger(ctx).With("command", cmd.Name).Error(err.Error())
+		return cli.Exit(cliExitStr, 1)
 	}
 
 	return execute(ctx, cmd, ex, p)

@@ -140,6 +140,23 @@ func TestApply_UnsetEnvRef(t *testing.T) {
 	assert.ErrorIs(t, statErr, os.ErrNotExist, "nothing ran")
 }
 
+func TestApply_EventsToStdoutKeepsErrorsOffStdout(t *testing.T) {
+	// With --events -, stdout carries only JSON Lines, even when the plan cannot be read.
+	ctx := ctxlog.New(context.Background(), ctxlog.DefaultLogger)
+	stdout, stderr := new(bytes.Buffer), new(bytes.Buffer)
+
+	cmd := apply.NewApplyCmd()
+	cmd.Writer, cmd.ErrWriter = stdout, stderr
+	cmd.ExitErrHandler = func(context.Context, *cli.Command, error) {}
+
+	t.Cleanup(func() { ctxlog.SetOutput(os.Stderr) })
+
+	err := cmd.Run(ctx, []string{"apply", "--events", "-", filepath.Join(t.TempDir(), "missing.json")})
+	require.Error(t, err)
+	assert.Empty(t, stdout.String())
+	assert.Contains(t, stderr.String(), "opening plan file")
+}
+
 func TestApply_RejectsConfigFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"-f", "x.yaml", "plan.json"},

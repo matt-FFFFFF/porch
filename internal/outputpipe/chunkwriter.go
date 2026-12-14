@@ -35,6 +35,7 @@ type ChunkWriter struct {
 	size     int
 	interval time.Duration
 	timer    *time.Timer
+	timerGen uint64 // changes whenever the timer is started or stopped, see onTimer
 	closed   bool
 }
 
@@ -77,7 +78,9 @@ func (w *ChunkWriter) Write(p []byte) (int, error) {
 
 	// What is left is a partial line, passed on after interval unless the line ends first.
 	if len(w.buf) > 0 && w.timer == nil {
-		w.timer = time.AfterFunc(w.interval, w.onTimer)
+		w.timerGen++
+		gen := w.timerGen
+		w.timer = time.AfterFunc(w.interval, func() { w.onTimer(gen) })
 	}
 
 	return len(p), nil
@@ -100,16 +103,19 @@ func (w *ChunkWriter) Close() error {
 	return nil
 }
 
-// onTimer passes on the partial line held for interval.
-func (w *ChunkWriter) onTimer() {
+// onTimer passes on the partial line held for interval, for the timer of generation gen.
+// A timer can fire while a write holds the lock and stops it, and that write (or a later one) can
+// start a new timer; the old callback then runs late and must leave the new timer and its partial
+// line alone, so a callback whose generation is no longer current does nothing.
+func (w *ChunkWriter) onTimer(gen uint64) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	w.timer = nil
-
-	if w.closed {
+	if gen != w.timerGen || w.closed {
 		return
 	}
+
+	w.timer = nil
 
 	// The start of a character cut off here waits for the rest of it: the next write starts a
 	// new timer, and Close passes on whatever is left.
@@ -138,6 +144,7 @@ func (w *ChunkWriter) stopTimer() {
 	if w.timer != nil {
 		w.timer.Stop()
 		w.timer = nil
+		w.timerGen++ // a callback already waiting for the lock is now stale
 	}
 }
 

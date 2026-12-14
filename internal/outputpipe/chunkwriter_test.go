@@ -175,6 +175,37 @@ func TestChunkWriter_TimeFlushKeepsCharacters(t *testing.T) {
 	assert.Equal(t, []string{"ab", euro + "\n"}, c.all())
 }
 
+// TestChunkWriter_StaleTimer checks that a timer callback that fired but ran late, after a write
+// stopped its timer and started a new one, leaves the new timer and its partial line alone.
+func TestChunkWriter_StaleTimer(t *testing.T) {
+	t.Parallel()
+
+	var c chunks
+
+	w := newChunkWriter(c.add, DefaultChunkSize, time.Hour)
+
+	write(t, w, "a")
+
+	w.mu.Lock()
+	stale := w.timerGen
+	w.mu.Unlock()
+
+	write(t, w, "\n") // ends the line, which stops the timer
+	write(t, w, "b")  // a new partial line, with a new timer
+
+	// The first timer's callback, as if it had been waiting for the lock all along.
+	w.onTimer(stale)
+
+	assert.Equal(t, []string{"a\n"}, c.all(), "the new partial line is not passed on early")
+
+	w.mu.Lock()
+	assert.NotNil(t, w.timer, "the new timer is kept")
+	w.mu.Unlock()
+
+	require.NoError(t, w.Close())
+	assert.Equal(t, []string{"a\n", "b"}, c.all())
+}
+
 func TestChunkWriter_CloseFlush(t *testing.T) {
 	t.Parallel()
 

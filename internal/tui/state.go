@@ -486,7 +486,8 @@ func (s *State) WaitingOn(n *Node) []string {
 	var out []string
 
 	for _, id := range n.Needs {
-		if need, ok := s.nodes[id]; ok && !need.Status.done() {
+		// A ready service lets the commands that need it start, though it runs on.
+		if need, ok := s.nodes[id]; ok && !need.Status.done() && !need.Ready {
 			out = append(out, need.Label)
 		}
 	}

@@ -130,16 +130,14 @@ func TestView_MasksPlanLabels(t *testing.T) {
 	p := testPlan(t)
 	p.Name = "deploy secret"
 
-	m := NewModel(p, t0)
-	m.mask = func(s string) string { return strings.ReplaceAll(s, "secret", "***") }
-
 	for i := range p.Nodes {
 		if p.Nodes[i].Label == "build" {
-			m.state.nodes[p.Nodes[i].ID].Label = "build secret"
+			p.Nodes[i].Label = "build secret"
 		}
 	}
 
-	m.refresh()
+	// The first frame, drawn before any message.
+	m := NewModel(p, t0, WithMask(func(s string) string { return strings.ReplaceAll(s, "secret", "***") }))
 	view := m.View()
 
 	assert.NotContains(t, view, "secret")

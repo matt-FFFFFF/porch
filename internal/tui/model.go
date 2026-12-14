@@ -52,8 +52,21 @@ type Model struct {
 	signalTime  time.Time
 }
 
+// Option configures a Model.
+type Option func(*Model)
+
+// WithMask masks the text the model draws with mask, as the run's masks stand when it is drawn:
+// the labels from the plan are not masked, and values can be masked during the run.
+func WithMask(mask func(string) string) Option {
+	return func(m *Model) {
+		if mask != nil {
+			m.mask = mask
+		}
+	}
+}
+
 // NewModel returns the model of a run of the plan that started at start, showing every node pending.
-func NewModel(p *plan.Plan, start time.Time) *Model {
+func NewModel(p *plan.Plan, start time.Time, opts ...Option) *Model {
 	m := &Model{
 		state:    NewState(p, start),
 		name:     p.Name,
@@ -63,6 +76,11 @@ func NewModel(p *plan.Plan, start time.Time) *Model {
 		now:      time.Now,
 	}
 
+	for _, o := range opts {
+		o(m)
+	}
+
+	// Draw the first frame now: Bubble Tea shows it before any message arrives.
 	m.resize(defaultWidth, defaultHeight)
 
 	return m

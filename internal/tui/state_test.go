@@ -305,17 +305,23 @@ func TestState_WaitingOn(t *testing.T) {
 
 	compile := planNode(plan.TypeShell, "compile")
 	compile.LocalID = "compile"
+	db := planNode(plan.TypeService, "db")
+	db.LocalID = "db"
 	test := planNode(plan.TypeShell, "test")
-	test.DependsOn = []string{"compile"}
+	test.DependsOn = []string{"compile", "db"}
 
-	p, err := plan.Finalize("graph", nil, planNode(plan.TypeGraph, "root", compile, test))
+	p, err := plan.Finalize("graph", nil, planNode(plan.TypeGraph, "root", compile, db, test))
 	require.NoError(t, err)
 
 	s := NewState(p, t0)
 
-	n, ok := s.Node("1")
+	n, ok := s.Node("2")
 	require.True(t, ok)
-	assert.Equal(t, []string{"compile"}, s.WaitingOn(n))
+	assert.ElementsMatch(t, []string{"compile", "db"}, s.WaitingOn(n))
+
+	s.Apply(ev(progress.KindStarted, "db", 0))
+	s.Apply(ev(progress.KindReady, "db", time.Second))
+	assert.Equal(t, []string{"compile"}, s.WaitingOn(n), "a ready service lets its dependents start")
 
 	s.Apply(fin("compile", time.Second, runbatch.ResultStatusSuccess))
 	assert.Empty(t, s.WaitingOn(n))

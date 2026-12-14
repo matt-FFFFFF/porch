@@ -69,6 +69,7 @@ func ReportSkipped(reporter progress.Reporter, r *Result, msg string) {
 			ExitCode: r.ExitCode,
 			Error:    r.Error,
 			Status:   ResultStatusSkipped.String(),
+			Cwd:      r.Cwd,
 		},
 	})
 }
@@ -92,12 +93,14 @@ func ReportExecutionComplete(
 	var (
 		status       string
 		runnableType string
+		cwd          string
 		duration     time.Duration
 	)
 
 	if len(results) > 0 {
 		status = results[0].Status.String()
 		runnableType = results[0].Type
+		cwd = results[0].Cwd
 		duration = results[0].Duration
 	}
 
@@ -114,7 +117,7 @@ func ReportExecutionComplete(
 	}
 
 	if len(results) > 0 && results[0].Status == ResultStatusCancelled {
-		reportCancelled(reporter, label, results[0].Error, runnableType, duration)
+		reportCancelled(reporter, label, results[0].Error, runnableType, cwd, duration)
 
 		return
 	}
@@ -159,6 +162,7 @@ func ReportExecutionComplete(
 				OutputLine: outputline,
 				Status:     status,
 				Duration:   duration,
+				Cwd:        cwd,
 			},
 		})
 
@@ -180,13 +184,14 @@ func ReportExecutionComplete(
 			ExitCode: exitCode,
 			Status:   status,
 			Duration: duration,
+			Cwd:      cwd,
 		},
 	})
 }
 
 // reportCancelled reports that a command or batch was cancelled.
 // If reporter is nil, this is a no-op.
-func reportCancelled(reporter progress.Reporter, label string, err error, runnableType string, d time.Duration) {
+func reportCancelled(reporter progress.Reporter, label string, err error, runnableType, cwd string, d time.Duration) {
 	if reporter == nil {
 		return
 	}
@@ -208,6 +213,7 @@ func reportCancelled(reporter progress.Reporter, label string, err error, runnab
 			OutputLine: msg,
 			Status:     ResultStatusCancelled.String(),
 			Duration:   d,
+			Cwd:        cwd,
 		},
 	})
 }

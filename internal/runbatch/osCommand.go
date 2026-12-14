@@ -193,6 +193,9 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 		return c.failBeforeStart(ctx, res, err, logCh)
 	}
 
+	// Let the process's own spans nest under the command's span.
+	env = withTraceContext(env, c.GetProgressReporter(), c.GetLabel())
+
 	envForLog := opts.maskEnv(cmdEnv)
 	for k := range cmdEnv {
 		logger.Debug("adding environment variable", "key", k, "value", envForLog[k])

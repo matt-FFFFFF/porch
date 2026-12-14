@@ -41,6 +41,16 @@ func (cr *ChildReporter) Report(event progress.Event) {
 	cr.parent.Report(event)
 }
 
+// TraceContext implements progress.TraceContextProvider by adding the prefix to path and
+// asking the parent.
+func (cr *ChildReporter) TraceContext(path []string) (traceparent, tracestate string) {
+	fullPath := make([]string, 0, len(cr.prefix)+len(path))
+	fullPath = append(fullPath, cr.prefix...)
+	fullPath = append(fullPath, path...)
+
+	return progress.TraceContextFor(cr.parent, fullPath)
+}
+
 // Close implements Reporter by delegating to the parent.
 func (cr *ChildReporter) Close() {
 	// Don't close the parent reporter as it might be used by other children
@@ -64,6 +74,11 @@ func NewTransparentReporter(parent progress.Reporter) *TransparentReporter {
 // Report implements ProgressReporter by passing the event through unchanged.
 func (tr *TransparentReporter) Report(event progress.Event) {
 	tr.parent.Report(event)
+}
+
+// TraceContext implements progress.TraceContextProvider by asking the parent.
+func (tr *TransparentReporter) TraceContext(path []string) (traceparent, tracestate string) {
+	return progress.TraceContextFor(tr.parent, path)
 }
 
 // Close implements Reporter by delegating to the parent.

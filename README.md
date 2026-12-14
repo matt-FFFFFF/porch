@@ -250,6 +250,22 @@ porch run --file ./ci --var environment=production
 
 Reads a YAML or HCL workflow definition, executes commands according to their type (serial, parallel, shell, etc.), handles signal interruption gracefully, and optionally saves execution results for later analysis.
 
+**OpenTelemetry tracing:**
+
+When `OTEL_EXPORTER_OTLP_ENDPOINT` (or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`) is set, `porch run` sends a trace of the run over OTLP/HTTP:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 porch run -f workflow.yaml
+```
+
+- The trace has a root span, `porch run`, and one span per command and batch, nested as in the results tree. A command that is skipped gets a span with no duration.
+- Span attributes: `porch.label`, `porch.path`, `porch.type`, `porch.status`, `porch.exit_code`, `porch.cwd`, and `porch.skip_reason` or `porch.error`. Failed and timed-out commands have the span status `Error`.
+- If `TRACEPARENT` (and `TRACESTATE`) is set, the trace joins it, so a porch run can sit inside an outer trace.
+- Each command and service gets `TRACEPARENT` set to its own span, so spans the command makes nest under it.
+- The standard variables apply: `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME` (default `porch`), `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_TRACES_SAMPLER`, and so on. `OTEL_SDK_DISABLED=true` or `OTEL_TRACES_EXPORTER=none` turns tracing off.
+- Only the `http/protobuf` protocol is supported. With `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`, porch logs a warning and sends no trace.
+- porch waits at most 5 seconds at the end of the run to send the spans. A collector that can't be reached never changes the exit code.
+
 ### `porch show <results>`
 
 Display the results of a previous workflow execution.

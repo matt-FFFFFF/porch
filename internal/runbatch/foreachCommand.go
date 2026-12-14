@@ -151,7 +151,7 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 	cwd := cwdFor(ctx, f)
 	ctx = withCwd(ctx, cwd)
 
-	label := maskedFullLabel(ctx, f)
+	label := FullLabel(f)
 	logger := ctxlog.Logger(ctx).
 		With("label", label).
 		With("runnableType", "ForEachCommand")

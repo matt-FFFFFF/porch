@@ -6,10 +6,12 @@
 package run
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -56,4 +58,52 @@ commands:
 
 	assert.Contains(t, output, "deploy ***")
 	assert.NotContains(t, output, secret)
+}
+
+// TestRun_MasksNodeEnvAndAddMask checks that a value set in a command's env for a masked variable is
+// masked even in events about commands that never run, and that a value registered with
+// ::add-mask:: is masked in labels and log lines from then on.
+func TestRun_MasksNodeEnvAndAddMask(t *testing.T) {
+	const (
+		nodeSecret = "otter77secret"
+		addMasked  = "kiwi99secret"
+	)
+
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "workflow.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte(`name: Mask
+commands:
+  - type: shell
+    name: register
+    command_line: 'echo "::add-mask::`+addMasked+`"'
+  - type: shell
+    name: after `+addMasked+`
+    command_line: 'exit 1'
+  - type: shell
+    name: never `+nodeSecret+`
+    env:
+      NODE_SECRET: `+nodeSecret+`
+    command_line: 'echo never'
+`), 0o600))
+
+	eventsPath := filepath.Join(dir, "events.jsonl")
+
+	logs := &bytes.Buffer{}
+	prev := ctxlog.SetOutput(logs)
+
+	t.Cleanup(func() { ctxlog.SetOutput(prev) })
+
+	output, err := runCommand(t, "-f", cfg, "--mask-env", "NODE_SECRET", "--events", eventsPath)
+	require.Error(t, err, output)
+
+	events, err := os.ReadFile(eventsPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(events), "never ***", "the skipped command's label is masked")
+	assert.Contains(t, string(events), "after ***")
+	assert.NotContains(t, string(events), nodeSecret)
+	assert.NotContains(t, string(events), addMasked)
+
+	assert.Contains(t, logs.String(), "Starting Mask > after ***", "log lines are masked as they are written")
+	assert.NotContains(t, logs.String()+output, nodeSecret)
+	assert.NotContains(t, logs.String()+output, addMasked)
 }

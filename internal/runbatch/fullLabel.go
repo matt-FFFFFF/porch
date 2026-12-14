@@ -4,7 +4,6 @@
 package runbatch
 
 import (
-	"context"
 	"strings"
 )
 
@@ -16,9 +15,4 @@ func FullLabel(r Runnable) string {
 	}
 
 	return strings.Join(labelPathOf(r), " > ")
-}
-
-// maskedFullLabel returns FullLabel(r) with the run's masked values replaced, for log messages.
-func maskedFullLabel(ctx context.Context, r Runnable) string {
-	return runOptionsFrom(ctx).Masks.Mask(FullLabel(r))
 }

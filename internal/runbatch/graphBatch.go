@@ -201,7 +201,7 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 	cwd := cwdFor(ctx, b)
 	ctx = withCwd(ctx, cwd)
 
-	label := maskedFullLabel(ctx, b)
+	label := FullLabel(b)
 	logger := ctxlog.Logger(ctx).
 		With("label", label).
 		With("runnableType", "GraphBatch")

@@ -51,7 +51,7 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 		start = time.Now()
 	}
 
-	label := maskedFullLabel(ctx, b)
+	label := FullLabel(b)
 	logger := ctxlog.Logger(ctx).
 		With("label", label).
 		With("runnableType", "ParallelBatch")

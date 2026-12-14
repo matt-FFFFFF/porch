@@ -46,6 +46,14 @@ func SetOutput(w io.Writer) io.Writer {
 	return prev
 }
 
+// Output returns where DefaultLogger, DebugLogger and JSONLogger write now.
+func Output() io.Writer {
+	output.mu.RLock()
+	defer output.mu.RUnlock()
+
+	return output.w
+}
+
 // DefaultLogger is a text logger with prettified output that is used if no logger is provided.
 var DefaultLogger = slog.New(NewPrettyHandler(&slog.HandlerOptions{
 	Level:     LevelVar,

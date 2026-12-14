@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -458,9 +459,26 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		return cli.Exit(cliExitStr, 1)
 	}
 
-	// The run's masks: the store masks events with them, and the results are masked before they are shown.
+	// The run's masks: the store masks events with them, the log output is masked as it is written,
+	// and the results are masked before they are shown.
 	masks := outputpipe.NewMaskRegistry()
 	runOpts.Masks = masks
+
+	// Register the values the configuration sets for masked variables now, so labels and working
+	// directories that contain them are masked even in events from before those commands run.
+	for _, n := range p.Nodes {
+		runbatch.RegisterMaskedEnv(masks, runOpts.MaskEnv, n.Env)
+	}
+
+	// Mask log lines when they are written, so values registered later (::add-mask::) apply too.
+	logMask := outputpipe.NewMasker(masks, writerOnly{ctxlog.Output()})
+	prevLogOutput := ctxlog.SetOutput(logMask)
+
+	defer func() {
+		ctxlog.SetOutput(prevLogOutput)
+
+		_ = logMask.Close()
+	}()
 
 	ctx = runbatch.WithRunOptions(ctx, runOpts)
 
@@ -546,8 +564,9 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		logger.Info("Starting interactive TUI mode...")
 
 		buf := new(bytes.Buffer)
-		// Create a TUI-friendly context that suppresses log output
-		tuiCtx := ctxlog.NewForTUI(ctx, buf)
+		// Create a TUI-friendly context that suppresses log output, masked as it is written.
+		tuiLog := outputpipe.NewMasker(masks, buf)
+		tuiCtx := ctxlog.NewForTUI(ctx, tuiLog)
 
 		runner := tui.NewRunner(tuiCtx)
 		// The final results, set when the runnable finishes. Runner.Run can return provisional
@@ -567,6 +586,8 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		}
 
 		res, execErr = runner.Run(tuiCtx, topRunnable, store)
+
+		_ = tuiLog.Close()
 
 		buf.WriteTo(cmd.Writer) //nolint:errcheck // Write any buffered log output to the command writer
 
@@ -593,8 +614,8 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 	finishEvents(res)
 	finishTracing(res.OverallStatus().String())
 
-	// Labels and working directories can contain masked values too (#74).
-	res.MaskLabels(masks.Mask)
+	// Labels, working directories and errors can contain masked values too (#74).
+	res.Mask(masks.Mask)
 
 	var eventsErr error
 	if events != nil {
@@ -953,3 +974,6 @@ func splitFileNameFromGetterURL(url string) (string, string) {
 
 	return newURL, fileName
 }
+
+// writerOnly hides the Close method of a writer, so closing a Masker that writes to it does not close it.
+type writerOnly struct{ io.Writer }

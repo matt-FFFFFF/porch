@@ -88,7 +88,7 @@ func (c *OSCommand) SetPrepare(fn PrepareFunc) {
 func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	ctx = ensureRunOptions(ctx)
 
-	fullLabel := maskedFullLabel(ctx, c)
+	fullLabel := FullLabel(c)
 	logger := ctxlog.Logger(ctx)
 	logger = logger.With("runnableType", "OSCommand").
 		With("label", fullLabel)

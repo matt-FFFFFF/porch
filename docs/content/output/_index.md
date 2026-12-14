@@ -342,11 +342,26 @@ Each line is one JSON object. The field names and status values are the same as 
 | `ready`        | A `service` is ready; it finishes later, when it stops     |                                                 |
 | `finished`     | It finished, failed, timed out or was cancelled            | `status`, `exitCode`, `durationMs`, `error`     |
 | `skipped`      | It was skipped and did not run                             | `status`, `error`                               |
+| `output`       | A chunk of a command's output; only with `--events-output` | `stream` (`stdout` or `stderr`), `data`         |
 | `run_finished` | The run is over; always the last line                      | `status` (overall), `durationMs`                |
 
 `label` is the label path joined with `/`, and `path` the same path as an array, in case a label contains `/`. `nodeId` is the command's ID in the plan, as `porch plan` shows it; every event has one, and it tells apart commands with the same label path. A command that runs once per `foreachdirectory` item has the ID `<foreach ID>/<item index>/<its ID under the foreach>`. A command cancelled before it started has a `finished` event but no `started` event, and `durationMs` 0. porch writes each line with a single write, so a follower never sees a partial line. Events are written on their own goroutine, so a reader that doesn't keep up with a pipe doesn't slow the run down: porch keeps the events in memory until they are written, and no event is lost. `run_finished` is written after every other event. If an event can't be written, porch exits with a nonzero code even when every command succeeded.
 
 With `--tui`, `run_finished` is written when the run ends, not when you close the TUI.
+
+### Output events
+
+Add `--events-output` to also write each command's output while it runs, for example to stream logs from a headless run:
+
+```bash
+porch run -f workflow.yaml --events - --events-output
+```
+
+```json
+{"event":"output","label":"Build/Unit tests","path":["Build","Unit tests"],"nodeId":"0/1","type":"OSCommand","time":"2026-12-13T08:59:44.733102Z","stream":"stdout","data":"ok  \tporch/internal/plan\t0.412s\n"}
+```
+
+`data` is the output as the command wrote it, with secrets masked (see [Secret Masking](#secret-masking)) and ANSI colour codes kept. porch writes a chunk when a line ends, so a chunk usually holds one or more whole lines. A line still unfinished after 100 ms, such as a prompt or a progress bar, goes in a chunk of its own, and a long line is split every 16 KiB. Join the `data` of a node's events for one stream to get its output. Every output event of a command comes before its `finished` event. Without `--events-output`, porch writes no output events; the output is still in the results and log files.
 
 ## Output Formats
 
@@ -472,6 +487,7 @@ NO_COLOR=1 PORCH_LOG_LEVEL=ERROR porch run -f workflow.yaml --out deploy-results
 | `--output-success-details` | `--success`   | Include details for successful commands |
 | `--out <file>`             |               | Save results to file; JSON if the name ends in `.json` |
 | `--events <file\|fd\|->`   |               | Write progress events as JSON Lines while the run is in progress; `-` for stdout |
+| `--events-output`          |               | With `--events`, also write each command's output as `output` events |
 | `--log-dir <dir>`          |               | Write each command's full output to a log file |
 | `--log-tail-size <bytes>`  |               | Bytes of each stream kept in results when logging to a file (default 65536) |
 | `--mask-env <names>`       |               | Mask the values of these environment variables in all output |

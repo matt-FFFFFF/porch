@@ -57,6 +57,7 @@ const (
 	logTailSizeFlag             = "log-tail-size"
 	maskEnvFlag                 = "mask-env"
 	eventsFlag                  = "events"
+	eventsOutputFlag            = "events-output"
 	eventsDrainTimeout          = 30 * time.Second
 	jsonExt                     = ".json"
 )
@@ -98,7 +99,8 @@ any other name gets porch's binary format, which "porch show" reads.
 To follow a run from another process, use --events with a file path or an open file descriptor
 number. porch writes one JSON object per line as commands start, finish and are skipped, and a
 final "run_finished" line. With --events -, the events go to stdout instead of the results tree,
-and log messages go to stderr.
+and log messages go to stderr. Add --events-output to include the commands' output as "output"
+events, as it is written.
 
 To send an OpenTelemetry trace of the run, set OTEL_EXPORTER_OTLP_ENDPOINT (or
 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) and the other standard OTEL_* variables. porch sends one span per
@@ -246,6 +248,12 @@ func ExecutionFlags() []cli.Flag {
 			OnlyOnce:  true,
 		},
 		&cli.BoolFlag{
+			Name: eventsOutputFlag,
+			Usage: "With --events, also write the output of each command as \"output\" events while it runs " +
+				"(masked, ANSI sequences kept)",
+			OnlyOnce: true,
+		},
+		&cli.BoolFlag{
 			Name:        tuiFlag,
 			Aliases:     []string{"t", "interactive"},
 			Usage:       "Run with interactive Terminal User Interface (TUI) showing real-time progress",
@@ -270,6 +278,7 @@ func ExecutionFlags() []cli.Flag {
 type execution struct {
 	runOpts      runbatch.RunOptions
 	eventsTarget string
+	eventsOpts   []progress.JSONLOption
 	toStdout     bool
 }
 
@@ -316,6 +325,17 @@ func startExecution(ctx context.Context, cmd *cli.Command) (execution, error) {
 	eventsTarget := cmd.String(eventsFlag)
 	toStdout := eventsTarget != "" && eventsToStdout(eventsTarget)
 
+	var eventsOpts []progress.JSONLOption
+
+	if cmd.Bool(eventsOutputFlag) {
+		if eventsTarget == "" {
+			logger.Error(fmt.Sprintf("--%s needs --%s", eventsOutputFlag, eventsFlag))
+			return execution{}, cli.Exit(cliExitStr, 1)
+		}
+
+		eventsOpts = append(eventsOpts, progress.WithOutput())
+	}
+
 	if toStdout {
 		if cmd.Bool(tuiFlag) {
 			logger.Error(fmt.Sprintf("--%s %s cannot be used with --%s, which uses stdout", eventsFlag, eventsTarget, tuiFlag))
@@ -343,7 +363,7 @@ func startExecution(ctx context.Context, cmd *cli.Command) (execution, error) {
 		return execution{}, cli.Exit(cliExitStr, 1)
 	}
 
-	return execution{runOpts: runOpts, eventsTarget: eventsTarget, toStdout: toStdout}, nil
+	return execution{runOpts: runOpts, eventsTarget: eventsTarget, eventsOpts: eventsOpts, toStdout: toStdout}, nil
 }
 
 // CompileSources compiles the configuration sources named by the -f flags of cmd into one plan,
@@ -523,7 +543,7 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 	switch {
 	case eventsTarget == "":
 	case toStdout:
-		events = progress.NewJSONLReporter(cmd.Writer)
+		events = progress.NewJSONLReporter(cmd.Writer, ex.eventsOpts...)
 	default:
 		w, closeEvents, err := openEvents(eventsTarget)
 		if err != nil {
@@ -533,7 +553,7 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 
 		defer closeEvents()
 
-		events = progress.NewJSONLReporter(w)
+		events = progress.NewJSONLReporter(w, ex.eventsOpts...)
 	}
 
 	runStart := time.Now()

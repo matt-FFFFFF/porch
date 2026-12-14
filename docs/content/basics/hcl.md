@@ -156,6 +156,18 @@ debug> local.build_env
 {APP_ENV: staging}
 ```
 
+## Checking a configuration
+
+`porch validate` and `porch plan` work with HCL configurations too, and take the same `--var` and `--var-file` flags. `porch plan` shows each command after the variables, locals and `dynamic` blocks have been evaluated, so you can check what a configuration generates before it runs:
+
+```bash
+porch plan -f ./ci --var environment=staging
+porch plan -f ./ci --var environment=staging --out plan.json
+porch apply plan.json
+```
+
+The variables are evaluated when the plan is made. `porch apply` does not take `--var` or `--var-file`. See [Plan and Apply]({{% relref "plan-apply" %}}).
+
 ## Differences from YAML
 
 - Command groups (`command_groups` and `command_group`) are not available in HCL. Use locals and `dynamic` blocks to reuse commands.

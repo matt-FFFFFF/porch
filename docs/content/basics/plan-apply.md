@@ -53,8 +53,8 @@ Nothing runs while the plan is made, and porch looks up nothing on the machine. 
 
 Some values only exist once the plan runs. The plan shows them as *(known after apply)*:
 
-- values that read `${{ }}` placeholders, such as the outputs of earlier commands;
-- `if` expressions that read `env`, `commands`, `exists()` or the status functions `success()`, `failure()` and `always()`;
+- env values that read `${{ }}` placeholders, such as the outputs of earlier commands. Only env values are interpolated, so a placeholder in a command line or script is shown, and run, as written;
+- `if` expressions that read `env`, `commands`, `exists()`, the clock (`now()`) or the status functions `success()`, `failure()` and `always()`;
 - the working directory of commands after a `copycwdtotemp` command, which is a new temporary directory each run;
 - the working directory of commands under a `foreachdirectory` command with `working_directory_strategy: item_relative`;
 - the commands under a `foreachdirectory` command. They run once for each directory found at run time, so the plan shows them once, as a template.

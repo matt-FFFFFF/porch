@@ -138,8 +138,8 @@ func (p *Program) String() string {
 }
 
 // IsStatic reports whether the expression reads nothing that is only known when the command runs:
-// no env, commands, exists() or status function. A static expression can be evaluated when the
-// plan is made.
+// no env, commands, exists(), status function or clock (now(), date() with no arguments). A static
+// expression can be evaluated when the plan is made.
 func (p *Program) IsStatic() bool {
 	v := &identFinder{names: append([]string{EnvKey, CommandsKey, FuncExists}, statusFuncs...)}
 	node := p.program.Node()
@@ -155,8 +155,16 @@ type identFinder struct {
 
 // Visit implements ast.Visitor.
 func (v *identFinder) Visit(node *ast.Node) {
-	if id, ok := (*node).(*ast.IdentifierNode); ok && slices.Contains(v.names, id.Value) {
-		v.found = true
+	switch n := (*node).(type) {
+	case *ast.IdentifierNode:
+		if slices.Contains(v.names, n.Value) {
+			v.found = true
+		}
+	case *ast.BuiltinNode:
+		// The clock is read when the expression runs.
+		if n.Name == "now" || (n.Name == "date" && len(n.Arguments) == 0) {
+			v.found = true
+		}
 	}
 }
 

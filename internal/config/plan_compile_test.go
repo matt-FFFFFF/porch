@@ -170,6 +170,7 @@ commands:
   - {type: shell, name: later, command_line: echo, if: "success()"}
   - {type: shell, name: env, command_line: echo, if: "env.X == 'a'"}
   - {type: shell, name: outputs, command_line: echo, if: "commands.yes.outputs.v != ''"}
+  - {type: shell, name: clock, command_line: echo, if: "now() < date('2027-01-01')"}
 `)
 
 	isTrue, isFalse := true, false
@@ -179,6 +180,7 @@ commands:
 	assert.Nil(t, node(t, p, "2").IfStatic, "status functions are known after apply")
 	assert.Nil(t, node(t, p, "3").IfStatic, "env is known after apply")
 	assert.Nil(t, node(t, p, "4").IfStatic, "outputs are known after apply")
+	assert.Nil(t, node(t, p, "5").IfStatic, "the clock is read when the plan runs")
 }
 
 func TestCompileYAML_InvalidIfIsACompileError(t *testing.T) {
@@ -241,10 +243,14 @@ commands:
       - {type: copycwdtotemp, name: copy}
       - {type: shell, name: in temp, command_line: pwd}
   - {type: shell, name: outer after, command_line: pwd}
+  - {type: copycwdtotemp, name: copy again}
+  - {type: shell, name: absolute, working_directory: /tmp, command_line: pwd}
 `)
 
 	assert.True(t, node(t, p, "0/1").CwdKnownAfterApply)
 	assert.False(t, node(t, p, "1").CwdKnownAfterApply, "a copy inside a batch does not move the batch's siblings")
+	assert.False(t, node(t, p, "3").CwdKnownAfterApply, "an absolute working directory is known")
+	assert.Equal(t, "/tmp", node(t, p, "3").Cwd)
 }
 
 func TestFromPlan_ItemPrecedence(t *testing.T) {

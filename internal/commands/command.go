@@ -155,13 +155,14 @@ func newNode(f nodeFields, scope plan.Scope) (*plan.Node, error) {
 	}
 
 	n := &plan.Node{
-		Type:               f.typ,
-		Label:              f.name,
-		LocalID:            f.id,
-		DependsOn:          slices.Clone(f.dependsOn),
-		CwdRel:             f.workingDirectory,
-		Cwd:                resolveCwd(scope.Cwd, f.workingDirectory),
-		CwdKnownAfterApply: scope.CwdKnownAfterApply,
+		Type:      f.typ,
+		Label:     f.name,
+		LocalID:   f.id,
+		DependsOn: slices.Clone(f.dependsOn),
+		CwdRel:    f.workingDirectory,
+		Cwd:       resolveCwd(scope.Cwd, f.workingDirectory),
+		// An absolute working directory is known whatever the batch's is.
+		CwdKnownAfterApply: scope.CwdKnownAfterApply && !filepath.IsAbs(f.workingDirectory),
 		Env:                mergeEnv(scope.Env, f.env),
 		If:                 f.ifExpr,
 		RunsOn:             f.runsOn,

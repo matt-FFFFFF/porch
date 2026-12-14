@@ -392,12 +392,45 @@ func TestWrite_SecretInIDIsNotInTheError(t *testing.T) {
 	c := shell("s3cr3t-value", "c", "echo hi")
 	c.Env = map[string]string{"TOKEN": "s3cr3t-value"}
 
-	p, err := Finalize("masked", []string{"TOKEN"}, batch(TypeSerial, "root", c))
-	require.NoError(t, err)
-
-	err = p.Write(new(bytes.Buffer))
+	// IDs are not masked where they appear, such as in --events, so the plan is refused.
+	_, err := Finalize("masked", []string{"TOKEN"}, batch(TypeSerial, "root", c))
 	require.ErrorIs(t, err, ErrSecretInPlan)
 	assert.NotContains(t, err.Error(), "s3cr3t-value")
+}
+
+func TestWriteRead_KeepsEmptyExitCodeLists(t *testing.T) {
+	// An empty list means no exit code succeeds; nil means the default, 0.
+	c := shell("", "c", "true")
+	c.Spec = &ShellSpec{CommandLine: "true", SuccessExitCodes: []int{}}
+	c.RunsOn, c.RunsOnExitCodes = "exit-codes", []int{}
+
+	p, err := Finalize("codes", nil, batch(TypeSerial, "root", c, shell("", "d", "true")))
+	require.NoError(t, err)
+
+	got, err := Read(strings.NewReader(writePlan(t, p)))
+	require.NoError(t, err)
+
+	n, _ := got.Node("0")
+	assert.NotNil(t, n.Spec.(*ShellSpec).SuccessExitCodes)
+	assert.Empty(t, n.Spec.(*ShellSpec).SuccessExitCodes)
+	assert.NotNil(t, n.RunsOnExitCodes)
+
+	d, _ := got.Node("1")
+	assert.Nil(t, d.Spec.(*ShellSpec).SuccessExitCodes)
+}
+
+func TestWrite_ProcessEnvValueIsLookedForWhole(t *testing.T) {
+	// porch's own environment is not interpolated, so a value that looks like a placeholder is a literal.
+	t.Setenv("TOKEN", "${{secret}}")
+
+	p, err := Finalize("masked", []string{"TOKEN"}, batch(TypeSerial, "root", shell("", "c", "echo '${{secret}}'")))
+	require.NoError(t, err)
+
+	require.ErrorIs(t, p.Write(new(bytes.Buffer)), ErrSecretInPlan)
+
+	var text bytes.Buffer
+	require.NoError(t, p.WriteText(&text))
+	assert.NotContains(t, text.String(), "${{secret}}")
 }
 
 func TestCombine(t *testing.T) {

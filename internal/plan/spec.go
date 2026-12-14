@@ -18,8 +18,8 @@ type Spec interface {
 // ShellSpec is the spec of a shell command.
 type ShellSpec struct {
 	CommandLine      string `json:"command_line"`
-	SuccessExitCodes []int  `json:"success_exit_codes,omitempty"`
-	SkipExitCodes    []int  `json:"skip_exit_codes,omitempty"`
+	SuccessExitCodes []int  `json:"success_exit_codes,omitzero"`
+	SkipExitCodes    []int  `json:"skip_exit_codes,omitzero"`
 	OutputFile       string `json:"output_file,omitempty"`
 }
 
@@ -35,8 +35,8 @@ func (s *ShellSpec) clone() Spec {
 type PwshSpec struct {
 	Script           string `json:"script,omitempty"`
 	ScriptFile       string `json:"script_file,omitempty"`
-	SuccessExitCodes []int  `json:"success_exit_codes,omitempty"`
-	SkipExitCodes    []int  `json:"skip_exit_codes,omitempty"`
+	SuccessExitCodes []int  `json:"success_exit_codes,omitzero"`
+	SkipExitCodes    []int  `json:"skip_exit_codes,omitzero"`
 	OutputFile       string `json:"output_file,omitempty"`
 }
 
@@ -53,7 +53,7 @@ type ReadySpec struct {
 	CommandLine      string `json:"command_line"`
 	Interval         string `json:"interval,omitempty"`
 	Timeout          string `json:"timeout,omitempty"`
-	SuccessExitCodes []int  `json:"success_exit_codes,omitempty"`
+	SuccessExitCodes []int  `json:"success_exit_codes,omitzero"`
 }
 
 // ServiceSpec is the spec of a service command.

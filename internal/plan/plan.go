@@ -92,7 +92,7 @@ type Node struct {
 	// RunsOn is the runs_on_condition.
 	RunsOn string `json:"runs_on"`
 	// RunsOnExitCodes are the exit codes for runs_on_condition exit-codes.
-	RunsOnExitCodes []int `json:"runs_on_exit_codes,omitempty"`
+	RunsOnExitCodes []int `json:"runs_on_exit_codes,omitzero"`
 	// Timeout is the timeout as a Go duration, empty for none.
 	Timeout string `json:"timeout,omitempty"`
 	// Template is true for nodes under a foreachdirectory: they run once per item, with IDs made at run time.

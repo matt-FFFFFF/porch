@@ -40,16 +40,12 @@ func (c *OSCommand) collectExports(res *Result, data *dataPipes, opts *RunOption
 	}
 }
 
-// failBeforeStart completes a command that failed before its process started: it runs the
-// closes the progress log channel (if any) and reports the failure.
-func (c *OSCommand) failBeforeStart(ctx context.Context, res *Result, err error, logCh chan<- string) Results {
+// failBeforeStart completes a command that failed before its process started: it records the
+// error in the result and reports the failure.
+func (c *OSCommand) failBeforeStart(ctx context.Context, res *Result, err error) Results {
 	res.Error = err
 	res.ExitCode = -1
 	res.Status = ResultStatusError
-
-	if logCh != nil {
-		close(logCh)
-	}
 
 	reportFinished(ctx, c, Results{res})
 
@@ -57,17 +53,12 @@ func (c *OSCommand) failBeforeStart(ctx context.Context, res *Result, err error,
 }
 
 // stoppedBeforeStart completes a command that was stopped (cancelled or timed out) after its
-// setup began but before its process started: it closes the progress log channel (if any) and
-// reports the stop.
-func (c *OSCommand) stoppedBeforeStart(ctx context.Context, res *Result, reason error, logCh chan<- string) Results {
+// setup began but before its process started: it reports the stop.
+func (c *OSCommand) stoppedBeforeStart(ctx context.Context, res *Result, reason error) Results {
 	stopped := stoppedResultFor(ctx, c, statusForStopCause(reason), reason)
 	stopped.LogFile = res.LogFile
 
 	ctxlog.Logger(ctx).Debug("command not started after a stop", "error", stopped.Error)
-
-	if logCh != nil {
-		close(logCh)
-	}
 
 	reportFinished(ctx, c, Results{stopped})
 

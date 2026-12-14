@@ -476,8 +476,9 @@ func (m *Model) processProgressEvent(event progress.Event) tea.Cmd {
 		node.UpdateOutput("ready")
 
 	case progress.KindOutput:
-		if event.Chunk != "" {
-			node.UpdateOutput(event.Chunk)
+		// A chunk can hold many lines, or none at all; show the last one with text in it.
+		if line := lastNonEmptyLine(event.Chunk); line != "" {
+			node.UpdateOutput(line)
 		}
 
 	case progress.KindSkipped:
@@ -685,4 +686,29 @@ func formatColumn(text string, width int) string {
 	}
 
 	return text
+}
+
+// lastNonEmptyLine returns the last line of chunk with something in it other than white space,
+// trimmed, or "" if there is none. A line redrawn with carriage returns (a progress bar) counts
+// from its last carriage return, as a terminal would show it.
+func lastNonEmptyLine(chunk string) string {
+	for rest := chunk; rest != ""; {
+		i := strings.LastIndexByte(rest, '\n')
+		line := rest[i+1:]
+		rest = rest[:max(i, 0)]
+
+		if j := strings.LastIndexByte(line, '\r'); j >= 0 && strings.TrimSpace(line[j+1:]) != "" {
+			line = line[j+1:]
+		}
+
+		if line = strings.TrimSpace(line); line != "" {
+			return line
+		}
+
+		if i < 0 {
+			break
+		}
+	}
+
+	return ""
 }

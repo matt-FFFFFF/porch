@@ -13,6 +13,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -41,8 +42,10 @@ func (p *Plan) Redacted() *Plan {
 	for i := range c.Nodes {
 		n := &c.Nodes[i]
 
-		for k := range n.Env {
-			if isMasked(c.MaskEnv, k) {
+		for k, v := range n.Env {
+			// A value made only of placeholders is set when the command runs, for example from
+			// another command's output; it holds no secret, so it stays in the plan.
+			if isMasked(c.MaskEnv, k) && !onlyPlaceholders(v) {
 				delete(n.Env, k)
 				n.EnvRefs = append(n.EnvRefs, k)
 			}
@@ -68,6 +71,7 @@ func (p *Plan) maskedValues() map[string][]string {
 	out := map[string][]string{}
 
 	add := func(name, v string) {
+		v = strings.TrimSpace(placeholderRE.ReplaceAllString(v, " "))
 		if len(v) >= minSecretLen && !slices.Contains(out[name], v) {
 			out[name] = append(out[name], v)
 		}
@@ -86,6 +90,14 @@ func (p *Plan) maskedValues() map[string][]string {
 	}
 
 	return out
+}
+
+// placeholderRE matches a run-time ${{ }} placeholder.
+var placeholderRE = regexp.MustCompile(`\$\{\{.*?\}\}`)
+
+// onlyPlaceholders reports whether v is made of run-time placeholders and spaces alone.
+func onlyPlaceholders(v string) bool {
+	return placeholderRE.MatchString(v) && strings.TrimSpace(placeholderRE.ReplaceAllString(v, "")) == ""
 }
 
 // envNameEqual reports whether two environment variable names are the same variable:

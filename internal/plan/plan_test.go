@@ -298,6 +298,26 @@ func TestRead_RejectsRootWithParent(t *testing.T) {
 	require.ErrorIs(t, err, ErrPlanInvalid)
 }
 
+func TestWrite_MaskedPlaceholderStaysInPlan(t *testing.T) {
+	// A masked variable set from another command's output is set at run time, not read from the
+	// environment by porch apply.
+	c := shell("", "c", "deploy")
+	c.Env = map[string]string{
+		"TOKEN": "${{ commands.login.outputs.token }}",
+		"AUTH":  "Bearer ${{ commands.login.outputs.token }} literal-secret",
+	}
+
+	p, err := Finalize("masked", []string{"TOKEN", "AUTH"}, batch(TypeSerial, "root", c))
+	require.NoError(t, err)
+
+	got, err := Read(strings.NewReader(writePlan(t, p)))
+	require.NoError(t, err)
+
+	n, _ := got.Node("0")
+	assert.Equal(t, map[string]string{"TOKEN": "${{ commands.login.outputs.token }}"}, n.Env)
+	assert.Equal(t, []string{"AUTH"}, n.EnvRefs, "a value with a literal part is still withheld")
+}
+
 func TestCombine(t *testing.T) {
 	a := samplePlan(t)
 	b := maskedPlan(t, "echo $TOKEN")

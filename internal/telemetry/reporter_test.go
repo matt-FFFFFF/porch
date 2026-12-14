@@ -434,3 +434,33 @@ func TestSpanReporterServiceFailsAfterReady(t *testing.T) {
 	assert.Equal(t, "service exited", attrs(db)[attrError].AsString())
 	assert.Equal(t, codes.Error, db.Status.Code)
 }
+
+func TestSpanReporterLabelsRefreshedOnEnd(t *testing.T) {
+	tr, exp := newTestTracing(t, nil)
+	rep := tr.Reporter()
+
+	now := time.Now()
+	rep.Report(progress.Event{
+		Kind: progress.KindStarted, NodeID: "d", LabelPath: []string{"top", "deploy s3cret"}, Time: now,
+	})
+	// The value was masked after the span started.
+	rep.Report(progress.Event{
+		Kind: progress.KindFinished, NodeID: "d", LabelPath: []string{"top", "deploy ***"}, Time: now,
+	})
+	require.NoError(t, tr.Shutdown(context.Background(), "success"))
+
+	var node *tracetest.SpanStub
+
+	for _, s := range exp.GetSpans() {
+		assert.NotContains(t, s.Name, "s3cret")
+
+		if attrs(s)[attrNodeID].AsString() == "d" {
+			node = &s
+		}
+	}
+
+	require.NotNil(t, node)
+	assert.Equal(t, "deploy ***", node.Name)
+	assert.Equal(t, "deploy ***", attrs(*node)[attrLabel].AsString())
+	assert.Equal(t, []string{"top", "deploy ***"}, attrs(*node)[attrPath].AsStringSlice())
+}

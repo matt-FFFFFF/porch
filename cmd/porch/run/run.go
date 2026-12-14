@@ -464,7 +464,11 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 	}
 
 	for _, n := range p.Nodes {
-		runbatch.RegisterMaskedEnv(masks, runOpts.MaskEnv, n.Env)
+		// Values with placeholders are only known when the command runs, which registers them then;
+		// their literal parts are registered now.
+		for _, v := range n.MaskedValues(runOpts.MaskEnv) {
+			masks.Add(v)
+		}
 	}
 
 	// Mask log lines when they are written, so values registered later (::add-mask::) apply too.

@@ -109,6 +109,29 @@ func maskedValuesIn(mask []string, envs []map[string]string) map[string][]string
 	return out
 }
 
+// MaskedValues returns the values to mask that the node's env gives the variables named in names:
+// a value without placeholders whole, otherwise its literal parts (see secretParts), since the
+// rest is only known when the command runs, which registers it then.
+func (n *Node) MaskedValues(names []string) []string {
+	var out []string
+
+	for k, v := range n.Env {
+		if !slices.ContainsFunc(names, func(name string) bool { return envNameEqual(k, name) }) {
+			continue
+		}
+
+		if !expression.HasPlaceholder(v) {
+			out = append(out, v)
+
+			continue
+		}
+
+		out = append(out, secretParts(v)...)
+	}
+
+	return out
+}
+
 // secretParts returns the parts of a masked value to look for elsewhere: each literal segment
 // and each string literal in its placeholders (see expression.Literals), trimmed, of at least
 // minSecretLen characters. A value that cannot be split is looked for whole.

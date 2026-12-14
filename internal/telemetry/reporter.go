@@ -185,6 +185,8 @@ func (r *SpanReporter) markReady(event progress.Event) {
 	entry.ready = &ready
 	r.readyServices[event.NodeID]++
 
+	refreshLabels(entry.span, event)
+
 	entry.span.AddEvent("ready", trace.WithTimestamp(timestamp(event)))
 }
 
@@ -200,8 +202,22 @@ func (r *SpanReporter) endSpan(event progress.Event) {
 	// Services inside a batch stop by the time it ends; end any still open.
 	r.endServicesUnder(event.NodeID, ts)
 
+	refreshLabels(entry.span, event)
 	setOutcome(entry.span, event)
 	entry.span.End(trace.WithTimestamp(ts))
+}
+
+// refreshLabels sets the span's name and label attributes from the event's label path. Labels are
+// masked when an event is reported, so a value masked after the span started is masked here.
+func refreshLabels(span trace.Span, event progress.Event) {
+	path := event.LabelPath
+	if len(path) == 0 {
+		return
+	}
+
+	label := path[len(path)-1]
+	span.SetName(label)
+	span.SetAttributes(attribute.String(attrLabel, label), attribute.StringSlice(attrPath, path))
 }
 
 // pop removes and returns the innermost span open for the node, or nil.

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -174,23 +175,45 @@ type EnvChange struct {
 // EnvDiff returns the variables of n's environment that differ from those of parent, its batch,
 // sorted by name. The values of masked variables are left out: those the plan masks, and those
 // named by maskEnv, which porch run can add to (--mask-env).
+//
+// Names are compared as the commands' environments are built: case-insensitively on Windows, where
+// PATH and Path are one variable. The names in the result are the node's, or the batch's for a
+// variable the node does not set.
 func (p *Plan) EnvDiff(n, parent Node, maskEnv ...string) []EnvChange {
-	masked := func(name string) bool { return isMasked(p.MaskEnv, name) || isMasked(maskEnv, name) }
+	return p.envDiff(n, parent, runtime.GOOS == "windows", maskEnv)
+}
+
+// envDiff is EnvDiff, comparing names case-insensitively when fold is true.
+func (p *Plan) envDiff(n, parent Node, fold bool, maskEnv []string) []EnvChange {
+	key := func(name string) string {
+		if fold {
+			return strings.ToUpper(name)
+		}
+
+		return name
+	}
+
+	in := func(names []string, name string) bool {
+		return slices.ContainsFunc(names, func(m string) bool { return key(m) == key(name) })
+	}
+
+	masked := func(name string) bool { return in(p.MaskEnv, name) || in(maskEnv, name) }
 
 	type value struct {
-		v   string
-		ref bool // A masked value withheld from the plan file (see Node.EnvRefs).
+		name string
+		v    string
+		ref  bool // A masked value withheld from the plan file (see Node.EnvRefs).
 	}
 
 	env := func(n Node) map[string]value {
 		out := make(map[string]value, len(n.Env)+len(n.EnvRefs))
-		for k, v := range n.Env {
-			out[k] = value{v: v}
+		for _, k := range slices.Sorted(maps.Keys(n.Env)) {
+			out[key(k)] = value{name: k, v: n.Env[k]}
 		}
 
 		for _, r := range n.EnvRefs {
-			if _, ok := out[r]; !ok {
-				out[r] = value{ref: true}
+			if _, ok := out[key(r)]; !ok {
+				out[key(r)] = value{name: r, ref: true}
 			}
 		}
 
@@ -202,14 +225,14 @@ func (p *Plan) EnvDiff(n, parent Node, maskEnv ...string) []EnvChange {
 	var out []EnvChange
 
 	for k, v := range mine {
-		c := EnvChange{Name: k, Value: v.v, Masked: v.ref || masked(k)}
+		c := EnvChange{Name: v.name, Value: v.v, Masked: v.ref || masked(v.name)}
 
 		pv, ok := theirs[k]
 
 		switch {
 		case !ok:
 			c.Kind = EnvAdded
-		case pv != v:
+		case pv.v != v.v || pv.ref != v.ref:
 			c.Kind = EnvChanged
 		default:
 			continue
@@ -222,9 +245,9 @@ func (p *Plan) EnvDiff(n, parent Node, maskEnv ...string) []EnvChange {
 		out = append(out, c)
 	}
 
-	for k := range theirs {
+	for k, v := range theirs {
 		if _, ok := mine[k]; !ok {
-			out = append(out, EnvChange{Name: k, Masked: masked(k), Kind: EnvRemoved})
+			out = append(out, EnvChange{Name: v.name, Masked: masked(v.name), Kind: EnvRemoved})
 		}
 	}
 

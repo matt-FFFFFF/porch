@@ -66,3 +66,26 @@ func TestPlan_Hider(t *testing.T) {
 
 	assert.Equal(t, "pass=***", p.Hider()("pass=hunter22"))
 }
+
+func TestPlan_EnvDiffFoldsNames(t *testing.T) {
+	t.Parallel()
+
+	p := &Plan{MaskEnv: []string{"TOKEN"}}
+	parent := Node{Env: map[string]string{"PATH": "/bin", "Home": "/root", "Gone": "x"}}
+	n := Node{Env: map[string]string{"Path": "/bin", "HOME": "/home", "token": "t"}}
+
+	assert.Equal(t, []EnvChange{
+		{Name: "Gone", Kind: EnvRemoved},
+		{Name: "HOME", Value: "/home", Kind: EnvChanged},
+		{Name: "token", Masked: true, Kind: EnvAdded},
+	}, p.envDiff(n, parent, true, nil), "as on Windows: PATH and Path are one variable")
+
+	assert.Equal(t, []EnvChange{
+		{Name: "Gone", Kind: EnvRemoved},
+		{Name: "HOME", Value: "/home", Kind: EnvAdded},
+		{Name: "Home", Kind: EnvRemoved},
+		{Name: "PATH", Kind: EnvRemoved},
+		{Name: "Path", Value: "/bin", Kind: EnvAdded},
+		{Name: "token", Value: "t", Kind: EnvAdded},
+	}, p.envDiff(n, parent, false, nil), "elsewhere names differ by case")
+}

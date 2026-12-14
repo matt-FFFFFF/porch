@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -39,7 +40,10 @@ func TestCleanLine(t *testing.T) {
 		{name: "unfinished sequence", in: "text\x1b[3", want: "text"},
 		{name: "colours with control characters in them are removed", in: "\x1b[1\x08\x08\x0bmbold", want: "bold"},
 		{name: "colours with other bytes in them are removed", in: "\x1b[1Xmx", want: "mx"},
-		{name: "colours with intermediate bytes are kept", in: "\x1b[1 m", want: "\x1b[1 m" + ansi.ResetStyle},
+		{name: "intermediate bytes are not colours", in: "\x1b[1 mx", want: "x"},
+		{name: "keyboard modes are not colours", in: "\x1b[>4;2mx", want: "x"},
+		{name: "private markers are not colours", in: "\x1b[?1m\x1b[<1m\x1b[=1mx", want: "x"},
+		{name: "colon parameters are colours", in: "\x1b[38:5:1mx", want: "\x1b[38:5:1mx" + ansi.ResetStyle},
 		{name: "lone escape", in: "text\x1b", want: "text"},
 		{name: "unicode", in: "✅ ok", want: "✅ ok"},
 	}
@@ -601,4 +605,65 @@ func TestModel_StderrIsStyled(t *testing.T) {
 	m.firstMatch()
 	lines = strings.Split(m.logView.View(), "\n")
 	assert.True(t, strings.HasPrefix(lines[1], m.styles.Match.Render("oops")), "the match is highlighted: %q", lines[1])
+}
+
+func TestModel_PausedPaneStaysOnItsLinesWhenTrimmed(t *testing.T) {
+	t.Parallel()
+
+	m := longRun(t, maxLogLines+maxLogLines/2)
+
+	press(m, "tab", "k")
+	require.False(t, m.follow)
+	m.logView.SetYOffset(12000)
+	require.Contains(t, m.logView.View(), "line 12001")
+
+	var b strings.Builder
+	for i := maxLogLines + maxLogLines/2 + 1; i <= 2*maxLogLines; i++ {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+
+	send(m, out("0", progress.Stdout, b.String()))
+	require.Equal(t, maxLogLines, m.log.first, "the buffer was trimmed")
+
+	assert.Equal(t, 2000, m.logView.YOffset)
+	assert.True(t, strings.HasPrefix(m.logView.View(), "line 12001 "), "the pane shows the same lines")
+}
+
+func TestModel_SearchTakesItsOwnMessages(t *testing.T) {
+	t.Parallel()
+
+	m := longRun(t, 5)
+	press(m, "/")
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
+	require.NotNil(t, cmd, "ctrl+v asks for the clipboard")
+
+	// The clipboard's text arrives as a message of the search input's own.
+	msg := cmd()
+	if fmt.Sprintf("%T", msg) != "textinput.pasteMsg" {
+		t.Skipf("no clipboard here: %T", msg)
+	}
+
+	want := textinput.New()
+	want.Focus()
+	want, _ = want.Update(msg)
+
+	if want.Value() == "" {
+		t.Skip("the clipboard is empty")
+	}
+
+	m.Update(msg)
+	assert.Equal(t, want.Value(), m.search.Value())
+}
+
+func TestModel_OtherMessagesWhileNotSearching(t *testing.T) {
+	t.Parallel()
+
+	type unknown struct{}
+
+	m := longRun(t, 5)
+
+	_, cmd := m.Update(unknown{})
+	assert.Nil(t, cmd)
+	assert.False(t, m.searching)
 }

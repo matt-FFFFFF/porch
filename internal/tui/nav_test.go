@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -284,6 +285,30 @@ func TestModel_HomeAndEndScrollBack(t *testing.T) {
 
 	press(m, "end")
 	assert.Equal(t, 4, m.viewport.YOffset, "End scrolls back to the last row")
+}
+
+func TestModel_OnlyTheRunFailed(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(testPlan(t), t0)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	press(m, "j")
+
+	// The run failed before any command ran: its commands are settled as skipped.
+	root := fin(plan.RootID, time.Second, runbatch.ResultStatusError)
+	root.Err = errors.New("listing items: boom")
+	send(m, root)
+	m.Update(runDoneMsg{})
+
+	require.True(t, m.state.Failed())
+	assert.False(t, m.failureShown())
+
+	press(m, "e")
+	assert.Equal(t, "1", m.selected, "there is no failure for e to select")
+
+	view := m.View()
+	assert.Contains(t, view, "Run failed: listing items: boom")
+	assert.NotContains(t, view, "press e")
 }
 
 func TestFilter_Next(t *testing.T) {

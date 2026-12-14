@@ -307,6 +307,27 @@ func (m *Model) nextFailure() {
 	}
 }
 
+// failureShown reports whether a node of the tree failed or was cancelled, so e has one to select.
+// The root has no row: when only it failed, the status line says why.
+func (m *Model) failureShown() bool {
+	shown := false
+
+	m.state.Walk(func(n *Node, _ int, _ bool) {
+		shown = shown || failed(n)
+	})
+
+	return shown
+}
+
+// rootMessage returns why the run failed, from its root node.
+func (m *Model) rootMessage() string {
+	if root, ok := m.state.Node(m.state.Root); ok && root.Message != "" {
+		return root.Message
+	}
+
+	return "the run did not finish"
+}
+
 // failedUnder reports whether a node under n failed or was cancelled.
 func (m *Model) failedUnder(n *Node) bool {
 	for _, id := range n.Children {

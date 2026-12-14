@@ -69,6 +69,7 @@ type Model struct {
 	// logPending is true when output arrived since logView was last set; renderDue is true while a
 	// logRenderMsg is on its way to draw it.
 	logPending, renderDue bool
+	logFirst              int  // log.first when logView was last set.
 	follow                bool // The log pane keeps the end of the output in view.
 	output                OutputFunc
 	seen                  map[string]int // The number of output events received for each node.
@@ -228,6 +229,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.handleMouse(msg)
 
 		return m, nil
+	default:
+		if m.searching {
+			// The search input's own messages, such as the clipboard's text after ctrl+v.
+			var cmd tea.Cmd
+
+			m.search, cmd = m.search.Update(msg)
+			m.refresh()
+
+			return m, cmd
+		}
 	}
 
 	m.refresh()

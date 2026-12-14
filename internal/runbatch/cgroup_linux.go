@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -201,7 +202,8 @@ func (c *cgroup) closeFD() {
 	c.fd = -1
 }
 
-// remove removes the cgroup. It reports false if processes are still in it.
+// remove removes the cgroup, and any cgroups the command created in it. It reports false if
+// processes are still in it.
 func (c *cgroup) remove() bool {
 	if c == nil {
 		return true
@@ -209,32 +211,77 @@ func (c *cgroup) remove() bool {
 
 	c.closeFD()
 
-	err := unix.Rmdir(c.dir)
+	dirs, _ := c.dirs()
 
-	return err == nil || errors.Is(err, unix.ENOENT)
-}
-
-// procs returns the processes in the cgroup.
-func (c *cgroup) procs() ([]int, error) {
-	b, err := os.ReadFile(filepath.Join(c.dir, "cgroup.procs"))
-	if err != nil {
-		return nil, fmt.Errorf("reading cgroup processes: %w", err)
+	// Deepest first: a cgroup with child cgroups can't be removed.
+	for _, d := range slices.Backward(dirs) {
+		_ = unix.Rmdir(d)
 	}
 
-	fields := bytes.Fields(b)
-	pids := make([]int, 0, len(fields))
+	_, err := os.Stat(c.dir)
 
-	for _, f := range fields {
-		if pid, err := strconv.Atoi(string(f)); err == nil {
-			pids = append(pids, pid)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// dirs returns the cgroup and the cgroups below it, parents before their children. A command can
+// create cgroups in its own and move processes into them; they are still part of its tree.
+// Cgroups removed while they are listed are left out.
+func (c *cgroup) dirs() ([]string, error) {
+	var dirs []string
+
+	err := filepath.WalkDir(c.dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if path != c.dir && errors.Is(err, fs.ErrNotExist) {
+				return fs.SkipDir
+			}
+
+			return err
+		}
+
+		if d.IsDir() {
+			dirs = append(dirs, path)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return dirs, fmt.Errorf("listing cgroups: %w", err)
+	}
+
+	return dirs, nil
+}
+
+// procs returns the processes in the cgroup and the cgroups below it.
+func (c *cgroup) procs() ([]int, error) {
+	dirs, err := c.dirs()
+	if err != nil {
+		return nil, err
+	}
+
+	var pids []int
+
+	for _, dir := range dirs {
+		b, err := os.ReadFile(filepath.Join(dir, "cgroup.procs"))
+		if err != nil {
+			if dir != c.dir && errors.Is(err, fs.ErrNotExist) {
+				continue // removed meanwhile
+			}
+
+			return nil, fmt.Errorf("reading cgroup processes: %w", err)
+		}
+
+		for f := range bytes.FieldsSeq(b) {
+			if pid, err := strconv.Atoi(string(f)); err == nil {
+				pids = append(pids, pid)
+			}
 		}
 	}
 
 	return pids, nil
 }
 
-// signal sends sig to every process in the cgroup, once each. The list is read again to reach
-// processes forked meanwhile. It returns os.ErrProcessDone when the cgroup is empty.
+// signal sends sig to every process in the cgroup and the cgroups below it, once each. The list is
+// read again to reach processes forked meanwhile. It returns os.ErrProcessDone when the cgroup is empty.
 func (c *cgroup) signal(sig syscall.Signal) error {
 	sent := make(map[int]struct{})
 
@@ -263,14 +310,20 @@ func (c *cgroup) signal(sig syscall.Signal) error {
 	}
 
 	if len(sent) == 0 {
+		// Nothing was listed, but only report the tree as gone if the cgroup agrees, so a stop
+		// still escalates to SIGKILL otherwise.
+		if populated, err := c.populated(); err != nil || populated {
+			return nil
+		}
+
 		return os.ErrProcessDone
 	}
 
 	return nil
 }
 
-// kill kills every process in the cgroup. cgroup.kill (Linux 5.14+) does it atomically, so a
-// process can't escape by forking; on older kernels each process is sent SIGKILL.
+// kill kills every process in the cgroup and the cgroups below it. cgroup.kill (Linux 5.14+) does it
+// atomically, so a process can't escape by forking; on older kernels each process is sent SIGKILL.
 func (c *cgroup) kill() error {
 	f, err := os.OpenFile(filepath.Join(c.dir, "cgroup.kill"), os.O_WRONLY, 0)
 	if err == nil {
@@ -306,7 +359,7 @@ func (c *cgroup) kill() error {
 	return nil
 }
 
-// populated reports whether a process (not a zombie) is left in the cgroup.
+// populated reports whether a process (not a zombie) is left in the cgroup or a cgroup below it.
 func (c *cgroup) populated() (bool, error) {
 	b, err := os.ReadFile(filepath.Join(c.dir, "cgroup.events"))
 	if err != nil {

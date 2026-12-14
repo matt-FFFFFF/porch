@@ -161,6 +161,34 @@ func TestCgroup_LeftoverKeptUntilRunEnds(t *testing.T) {
 	assert.NoDirExists(t, dir)
 }
 
+func TestCgroup_NestedCgroupIsStopped(t *testing.T) {
+	requireCgroups(t)
+
+	// The command creates a cgroup in its own and moves into it, which empties its own cgroup.procs.
+	ps, tree := startSh(t, `cg=/sys/fs/cgroup$(sed -n 's/^0:://p' /proc/self/cgroup); `+
+		`mkdir "$cg/sub" && echo $$ > "$cg/sub/cgroup.procs" && exec sleep 30`)
+	require.NotNil(t, tree.cg)
+
+	dir := tree.cg.dir
+
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(dir, "sub"))
+		pids, _ := tree.cg.procs()
+
+		return err == nil && len(pids) == 1
+	}, 5*time.Second, 10*time.Millisecond, "the command should have moved into its nested cgroup")
+
+	require.NoError(t, tree.terminate(), "the nested process is signalled")
+
+	_, _ = ps.Wait()
+
+	assert.Eventually(t, func() bool { return !tree.alive() }, 5*time.Second, 10*time.Millisecond)
+
+	tree.release(&procTreeRegistry{})
+
+	assert.NoDirExists(t, dir, "the nested cgroup is removed too")
+}
+
 func TestCgroup_StartFallsBackWhenRefused(t *testing.T) {
 	requireCgroups(t)
 
@@ -230,6 +258,9 @@ func TestCgroup_Files(t *testing.T) {
 	assert.True(t, populated)
 
 	write("cgroup.procs", "")
+	require.NoError(t, c.signal(syscall.SIGTERM), "nothing listed but still populated: not done")
+
+	write("cgroup.events", "populated 0\nfrozen 0\n")
 	require.ErrorIs(t, c.signal(syscall.SIGTERM), os.ErrProcessDone)
 
 	// No cgroup.kill (before Linux 5.14): each process is killed instead.

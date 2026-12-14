@@ -13,10 +13,11 @@ import (
 	"io"
 	"maps"
 	"os"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/matt-FFFFFF/porch/internal/expression"
 )
 
 const checksumPrefix = "sha256:"
@@ -43,9 +44,9 @@ func (p *Plan) Redacted() *Plan {
 		n := &c.Nodes[i]
 
 		for k, v := range n.Env {
-			// A value made only of placeholders is set when the command runs, for example from
-			// another command's output; it holds no secret, so it stays in the plan.
-			if isMasked(c.MaskEnv, k) && !onlyPlaceholders(v) {
+			// A value made only of placeholders that hold no literal secret is set when the command
+			// runs, for example from another command's output, so it stays in the plan.
+			if isMasked(c.MaskEnv, k) && !isRuntimeReference(v) {
 				delete(n.Env, k)
 				n.EnvRefs = append(n.EnvRefs, k)
 			}
@@ -71,9 +72,10 @@ func (p *Plan) maskedValues() map[string][]string {
 	out := map[string][]string{}
 
 	add := func(name, v string) {
-		v = strings.TrimSpace(placeholderRE.ReplaceAllString(v, " "))
-		if len(v) >= minSecretLen && !slices.Contains(out[name], v) {
-			out[name] = append(out[name], v)
+		for _, s := range secretParts(v) {
+			if !slices.Contains(out[name], s) {
+				out[name] = append(out[name], s)
+			}
 		}
 	}
 
@@ -92,12 +94,40 @@ func (p *Plan) maskedValues() map[string][]string {
 	return out
 }
 
-// placeholderRE matches a run-time ${{ }} placeholder.
-var placeholderRE = regexp.MustCompile(`\$\{\{.*?\}\}`)
+// secretParts returns the parts of a masked value to look for elsewhere: each literal segment
+// and each string literal in its placeholders (see expression.Literals), trimmed, of at least
+// minSecretLen characters. A value that cannot be split is looked for whole.
+func secretParts(v string) []string {
+	parts := []string{v}
+	if expression.HasPlaceholder(v) {
+		if lits, err := expression.Literals(v); err == nil {
+			parts = lits
+		}
+	}
 
-// onlyPlaceholders reports whether v is made of run-time placeholders and spaces alone.
-func onlyPlaceholders(v string) bool {
-	return placeholderRE.MatchString(v) && strings.TrimSpace(placeholderRE.ReplaceAllString(v, "")) == ""
+	var out []string
+
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); len(p) >= minSecretLen && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+
+	return out
+}
+
+// isRuntimeReference reports whether a masked value is only set when the command runs: it has
+// placeholders, and no literal part that could be a secret.
+func isRuntimeReference(v string) bool {
+	if !expression.HasPlaceholder(v) {
+		return false
+	}
+
+	if _, err := expression.Literals(v); err != nil {
+		return false
+	}
+
+	return len(secretParts(v)) == 0
 }
 
 // envNameEqual reports whether two environment variable names are the same variable:

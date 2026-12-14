@@ -318,6 +318,63 @@ func TestWrite_MaskedPlaceholderStaysInPlan(t *testing.T) {
 	assert.Equal(t, []string{"AUTH"}, n.EnvRefs, "a value with a literal part is still withheld")
 }
 
+func TestWrite_MaskedLiteralExpressions(t *testing.T) {
+	tests := map[string]struct {
+		value    string
+		cmd      string
+		inPlan   bool
+		writeErr bool
+	}{
+		"output reference":         {value: "${{ commands.login.outputs.token }}", inPlan: true},
+		"indexed output reference": {value: "${{ commands.login.outputs['token'] }}", inPlan: true},
+		"multi-line reference":     {value: "${{\n commands.login.outputs.token\n}}", inPlan: true},
+		"literal expression":       {value: "${{ 's3cr3t-value' }}"},
+		"literal expression used elsewhere": {
+			value: "${{ 's3cr3t-value' }}", cmd: "echo s3cr3t-value", writeErr: true,
+		},
+		"one of two literal segments used elsewhere": {
+			value: "Bearer ${{ commands.login.outputs.token }} literal-secret", cmd: "echo literal-secret", writeErr: true,
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			c := shell("", "c", "echo hi "+tc.cmd)
+			c.Env = map[string]string{"TOKEN": tc.value}
+
+			p, err := Finalize("masked", []string{"TOKEN"}, batch(TypeSerial, "root", c))
+			require.NoError(t, err)
+
+			var buf bytes.Buffer
+
+			err = p.Write(&buf)
+			if tc.writeErr {
+				require.ErrorIs(t, err, ErrSecretInPlan)
+
+				var text bytes.Buffer
+				require.NoError(t, p.WriteText(&text))
+				assert.NotContains(t, text.String(), strings.TrimPrefix(tc.cmd, "echo "))
+
+				return
+			}
+
+			require.NoError(t, err)
+			assert.NotContains(t, buf.String(), "s3cr3t-value")
+
+			got, err := Read(&buf)
+			require.NoError(t, err)
+
+			n, _ := got.Node("0")
+			if tc.inPlan {
+				assert.Equal(t, tc.value, n.Env["TOKEN"])
+				assert.Empty(t, n.EnvRefs)
+			} else {
+				assert.Equal(t, []string{"TOKEN"}, n.EnvRefs)
+			}
+		})
+	}
+}
+
 func TestCombine(t *testing.T) {
 	a := samplePlan(t)
 	b := maskedPlan(t, "echo $TOKEN")

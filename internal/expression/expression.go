@@ -11,6 +11,7 @@ import (
 
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/parser"
 	"github.com/expr-lang/expr/vm"
 )
 
@@ -247,6 +248,63 @@ func forEachPlaceholder(s string, fn func(src string) (string, error)) (string, 
 		sb.WriteString(v)
 
 		rest = rest[end+len(placeholderClose):]
+	}
+}
+
+// Literals returns the literal text in s: each segment outside its placeholders, and each string
+// literal in their expressions, except member names such as the 'token' in
+// commands.x.outputs['token']. Placeholders may span lines. It returns an error for an unterminated
+// placeholder or an expression that does not parse.
+func Literals(s string) ([]string, error) {
+	var out []string
+
+	rest := s
+
+	for {
+		i := strings.Index(rest, placeholderOpen)
+		if i < 0 {
+			return append(out, rest), nil
+		}
+
+		out = append(out, rest[:i])
+		rest = rest[i+len(placeholderOpen):]
+
+		end := findClose(rest)
+		if end < 0 {
+			return nil, fmt.Errorf("%w in %q", ErrUnterminated, s)
+		}
+
+		tree, err := parser.Parse(strings.TrimSpace(rest[:end]))
+		if err != nil {
+			return nil, fmt.Errorf("%w %q: %w", ErrCompile, rest[:end], err)
+		}
+
+		v := &stringFinder{members: map[ast.Node]bool{}}
+		ast.Walk(&tree.Node, v)
+		out = append(out, v.strings...)
+
+		rest = rest[end+len(placeholderClose):]
+	}
+}
+
+// stringFinder collects the string literals of an expression that are not member names.
+type stringFinder struct {
+	members map[ast.Node]bool
+	strings []string
+}
+
+// Visit implements ast.Visitor. Children are visited before their parent, so a member name is
+// collected before its member node is seen; it is removed again then.
+func (v *stringFinder) Visit(node *ast.Node) {
+	switch n := (*node).(type) {
+	case *ast.StringNode:
+		v.strings = append(v.strings, n.Value)
+	case *ast.MemberNode:
+		if p, ok := n.Property.(*ast.StringNode); ok {
+			if i := slices.Index(v.strings, p.Value); i >= 0 {
+				v.strings = slices.Delete(v.strings, i, i+1)
+			}
+		}
 	}
 }
 

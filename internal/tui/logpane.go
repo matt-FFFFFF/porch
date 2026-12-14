@@ -233,9 +233,10 @@ func escapeSequence(s string) (string, int) {
 
 	switch s[1] {
 	case '[':
-		// A control sequence: parameter bytes (0 to ?) and intermediate bytes (space to /), then a
-		// final byte from @ to ~. One with any other byte in it is not kept, as the terminal would
-		// act on a control character in it.
+		// A control sequence: parameter and intermediate bytes, then a final byte from @ to ~. Only
+		// SGR is kept: final byte m, with parameters of digits, ';' and ':'. A private marker (as in
+		// ESC [>4;2m, which sets the keyboard mode), an intermediate byte or a control character
+		// makes it something else.
 		valid := true
 
 		for i := 2; i < len(s); i++ {
@@ -246,7 +247,8 @@ func escapeSequence(s string) (string, int) {
 				}
 
 				return "", i + 1
-			case c < ' ' || c > '?':
+			case c >= '0' && c <= '9' || c == ';' || c == ':':
+			default:
 				valid = false
 			}
 		}
@@ -275,6 +277,7 @@ func escapeSequence(s string) (string, int) {
 func (m *Model) loadLog() {
 	m.logNode = m.selected
 	m.log.reset(m.mask)
+	m.logFirst = 0
 	m.follow = true
 	// SetContent keeps the horizontal scroll, which could leave a short output out of view.
 	m.logView.SetXOffset(0)
@@ -419,10 +422,17 @@ func (m *Model) renderLog() {
 		write(len(m.log.lines)+j, l)
 	}
 
+	// Lines dropped from the start since the pane was last set move every line up: keep a paused
+	// pane on the lines it shows.
+	offset := m.logView.YOffset - (m.log.first - m.logFirst)
+	m.logFirst = m.log.first
+
 	m.logView.SetContent(b.String())
 
 	if m.follow {
 		m.logView.GotoBottom()
+	} else {
+		m.logView.SetYOffset(max(offset, 0))
 	}
 }
 

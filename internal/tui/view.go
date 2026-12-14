@@ -187,6 +187,11 @@ func (m *Model) renderStatus() string {
 		status = m.styles.Pending.Render("📋  Plan preview, nothing runs; press q to exit")
 	case !m.done:
 		status = m.styles.Pending.Render("⏳  Running, please wait...")
+	case m.state.Failed() && !m.failureShown():
+		// Only the run itself failed, as when a foreach at the root cannot list its items: the tree
+		// has no row for it, so say why here.
+		status = m.styles.Failed.Render(ansi.Truncate("⚠️  Run failed: "+m.mask(m.rootMessage())+
+			", press q to see full details", max(m.width, 1), "…"))
 	case m.state.Failed():
 		status = m.styles.Failed.Render("⚠️  Finished with errors, press e for the failures, q to see full details")
 	default:

@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/cursor"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -39,7 +41,10 @@ func TestCleanLine(t *testing.T) {
 		{name: "unfinished sequence", in: "text\x1b[3", want: "text"},
 		{name: "colours with control characters in them are removed", in: "\x1b[1\x08\x08\x0bmbold", want: "bold"},
 		{name: "colours with other bytes in them are removed", in: "\x1b[1Xmx", want: "mx"},
-		{name: "colours with intermediate bytes are kept", in: "\x1b[1 m", want: "\x1b[1 m" + ansi.ResetStyle},
+		{name: "intermediate bytes are not colours", in: "\x1b[1 mx", want: "x"},
+		{name: "keyboard modes are not colours", in: "\x1b[>4;2mx", want: "x"},
+		{name: "private markers are not colours", in: "\x1b[?1m\x1b[<1m\x1b[=1mx", want: "x"},
+		{name: "colon parameters are colours", in: "\x1b[38:5:1mx", want: "\x1b[38:5:1mx" + ansi.ResetStyle},
 		{name: "lone escape", in: "text\x1b", want: "text"},
 		{name: "unicode", in: "✅ ok", want: "✅ ok"},
 	}
@@ -601,4 +606,63 @@ func TestModel_StderrIsStyled(t *testing.T) {
 	m.firstMatch()
 	lines = strings.Split(m.logView.View(), "\n")
 	assert.True(t, strings.HasPrefix(lines[1], m.styles.Match.Render("oops")), "the match is highlighted: %q", lines[1])
+}
+
+func TestModel_PausedPaneStaysOnItsLinesWhenTrimmed(t *testing.T) {
+	t.Parallel()
+
+	m := longRun(t, maxLogLines+maxLogLines/2)
+
+	press(m, "tab", "k")
+	require.False(t, m.follow)
+	m.logView.SetYOffset(12000)
+	require.Contains(t, m.logView.View(), "line 12001")
+
+	var b strings.Builder
+	for i := maxLogLines + maxLogLines/2 + 1; i <= 2*maxLogLines; i++ {
+		fmt.Fprintf(&b, "line %d\n", i)
+	}
+
+	send(m, out("0", progress.Stdout, b.String()))
+	require.Equal(t, maxLogLines, m.log.first, "the buffer was trimmed")
+
+	assert.Equal(t, 2000, m.logView.YOffset)
+	assert.True(t, strings.HasPrefix(m.logView.View(), "line 12001 "), "the pane shows the same lines")
+}
+
+func TestModel_SearchTakesItsOwnMessages(t *testing.T) {
+	t.Parallel()
+
+	m := longRun(t, 5)
+	m.search.Cursor.SetMode(cursor.CursorBlink)
+	press(m, "/")
+	require.True(t, m.searching)
+
+	// A message of the search input's own, not a key: a focused input with a blinking cursor
+	// answers it with the command that blinks the cursor.
+	want := textinput.New()
+	want.Cursor.SetMode(cursor.CursorBlink)
+	want.Focus()
+	_, wantCmd := want.Update(textinput.Blink())
+	require.NotNil(t, wantCmd)
+
+	_, cmd := m.Update(textinput.Blink())
+	assert.NotNil(t, cmd, "the search input received the message")
+
+	press(m, "esc")
+
+	_, cmd = m.Update(textinput.Blink())
+	assert.Nil(t, cmd, "once the search is closed, the message is not passed on")
+}
+
+func TestModel_OtherMessagesWhileNotSearching(t *testing.T) {
+	t.Parallel()
+
+	type unknown struct{}
+
+	m := longRun(t, 5)
+
+	_, cmd := m.Update(unknown{})
+	assert.Nil(t, cmd)
+	assert.False(t, m.searching)
 }

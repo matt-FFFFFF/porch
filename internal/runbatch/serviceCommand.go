@@ -482,6 +482,7 @@ func runProbe(
 
 		return cmd.Process, nil
 	})
+
 	close(treeReady)
 
 	if err == nil {

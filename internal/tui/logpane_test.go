@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/bubbles/cursor"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
@@ -633,27 +634,25 @@ func TestModel_SearchTakesItsOwnMessages(t *testing.T) {
 	t.Parallel()
 
 	m := longRun(t, 5)
+	m.search.Cursor.SetMode(cursor.CursorBlink)
 	press(m, "/")
+	require.True(t, m.searching)
 
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlV})
-	require.NotNil(t, cmd, "ctrl+v asks for the clipboard")
-
-	// The clipboard's text arrives as a message of the search input's own.
-	msg := cmd()
-	if fmt.Sprintf("%T", msg) != "textinput.pasteMsg" {
-		t.Skipf("no clipboard here: %T", msg)
-	}
-
+	// A message of the search input's own, not a key: a focused input with a blinking cursor
+	// answers it with the command that blinks the cursor.
 	want := textinput.New()
+	want.Cursor.SetMode(cursor.CursorBlink)
 	want.Focus()
-	want, _ = want.Update(msg)
+	_, wantCmd := want.Update(textinput.Blink())
+	require.NotNil(t, wantCmd)
 
-	if want.Value() == "" {
-		t.Skip("the clipboard is empty")
-	}
+	_, cmd := m.Update(textinput.Blink())
+	assert.NotNil(t, cmd, "the search input received the message")
 
-	m.Update(msg)
-	assert.Equal(t, want.Value(), m.search.Value())
+	press(m, "esc")
+
+	_, cmd = m.Update(textinput.Blink())
+	assert.Nil(t, cmd, "once the search is closed, the message is not passed on")
 }
 
 func TestModel_OtherMessagesWhileNotSearching(t *testing.T) {

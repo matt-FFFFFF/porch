@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/expr-lang/expr"
@@ -302,7 +303,8 @@ func Literals(s string) (literals []string, dynamic bool, err error) {
 	}
 }
 
-// stringFinder collects the string literals of an expression that are not member names.
+// stringFinder collects the string and number literals of an expression that are not member names
+// or indices, such as the 'token' in outputs['token'] or the 0 in list[0].
 type stringFinder struct {
 	strings []string
 }
@@ -313,13 +315,29 @@ func (v *stringFinder) Visit(node *ast.Node) {
 	switch n := (*node).(type) {
 	case *ast.StringNode:
 		v.strings = append(v.strings, n.Value)
+	case *ast.IntegerNode:
+		v.strings = append(v.strings, strconv.Itoa(n.Value))
+	case *ast.FloatNode:
+		v.strings = append(v.strings, strconv.FormatFloat(n.Value, 'f', -1, 64))
 	case *ast.MemberNode:
-		if p, ok := n.Property.(*ast.StringNode); ok {
-			if i := slices.Index(v.strings, p.Value); i >= 0 {
+		if lit := literalText(n.Property); lit != "" {
+			if i := slices.Index(v.strings, lit); i >= 0 {
 				v.strings = slices.Delete(v.strings, i, i+1)
 			}
 		}
 	}
+}
+
+// literalText returns the text stringFinder collects for a literal node, or "".
+func literalText(n ast.Node) string {
+	switch l := n.(type) {
+	case *ast.StringNode:
+		return l.Value
+	case *ast.IntegerNode:
+		return strconv.Itoa(l.Value)
+	}
+
+	return ""
 }
 
 // findClose returns the index of the }} that ends a placeholder whose expression starts s, or -1.

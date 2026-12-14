@@ -20,9 +20,10 @@ const (
 )
 
 // ChunkWriter is an io.WriteCloser that groups output into chunks and passes each to a callback,
-// for consumers that follow output live. A chunk is passed on when a line ends (every complete
-// line buffered so far goes in one chunk), when DefaultChunkSize bytes are buffered, or when a
-// partial line has been held for DefaultChunkInterval. Close passes on what is left.
+// for consumers that follow output live. A chunk is passed on when a line ends (the complete
+// lines buffered so far go in one chunk), when DefaultChunkSize bytes are buffered, or when a
+// partial line has been held for DefaultChunkInterval. Close passes on what is left. No chunk is
+// larger than DefaultChunkSize.
 // Chunks are the bytes as written, ANSI sequences included, and are never empty. A multi-byte
 // UTF-8 character is not split across chunks, except by Close or a chunk of invalid text.
 // The callback is called with a lock held, one chunk at a time, in the order written; it must
@@ -57,19 +58,21 @@ func (w *ChunkWriter) Write(p []byte) (int, error) {
 
 	w.buf = append(w.buf, p...)
 
-	// Complete lines go now, in one chunk.
-	if i := bytes.LastIndexByte(w.buf, '\n'); i >= 0 {
-		w.flush(i + 1)
-	}
+	// Complete lines go now, in one chunk when they fit in size bytes. Lines longer than that, and
+	// a long partial line, go in pieces of at most size bytes, so no chunk is ever larger.
+	lines := bytes.LastIndexByte(w.buf, '\n') + 1 // the bytes of complete lines
 
-	// A long partial line goes in pieces of at most size bytes.
-	for len(w.buf) >= w.size {
-		n := runeBoundary(w.buf[:w.size])
-		if n == 0 {
-			n = w.size // only possible with a size smaller than a character
+	for lines > 0 || len(w.buf) >= w.size {
+		n := lines
+		if n == 0 || n > w.size {
+			n = runeBoundary(w.buf[:w.size])
+			if n == 0 {
+				n = w.size // only possible with a size smaller than a character
+			}
 		}
 
 		w.flush(n)
+		lines = max(lines-n, 0)
 	}
 
 	// What is left is a partial line, passed on after interval unless the line ends first.

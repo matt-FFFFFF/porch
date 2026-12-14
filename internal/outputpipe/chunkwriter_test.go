@@ -83,6 +83,44 @@ func TestChunkWriter_SizeFlush(t *testing.T) {
 	assert.Equal(t, "abcdefghijklmnopqrstuvwx"+euro+"z12345", strings.Join(c.all(), ""))
 }
 
+func TestChunkWriter_SizeFlushCompleteLines(t *testing.T) {
+	t.Parallel()
+
+	var c chunks
+
+	w := newChunkWriter(c.add, 8, time.Hour)
+
+	// A line that crosses the limit and ends in this write still goes in pieces of at most 8 bytes,
+	// split between characters.
+	write(t, w, "abcd")
+	write(t, w, "efg"+euro+"hij\nk")
+	assert.Equal(t, []string{"abcdefg", euro + "hij\n"}, c.all())
+
+	require.NoError(t, w.Close())
+	assert.Equal(t, []string{"abcdefg", euro + "hij\n", "k"}, c.all())
+
+	for _, chunk := range c.all() {
+		assert.LessOrEqual(t, len(chunk), 8)
+	}
+}
+
+func TestChunkWriter_DefaultSizeCompleteLine(t *testing.T) {
+	t.Parallel()
+
+	var c chunks
+
+	w := NewChunkWriter(c.add)
+
+	write(t, w, strings.Repeat("x", 8192))
+	write(t, w, strings.Repeat("y", 12288)+"\n")
+	require.NoError(t, w.Close())
+
+	got := c.all()
+	require.Len(t, got, 2)
+	assert.Len(t, got[0], DefaultChunkSize)
+	assert.Len(t, got[1], 8192+12288+1-DefaultChunkSize)
+}
+
 func TestChunkWriter_DefaultSize(t *testing.T) {
 	t.Parallel()
 

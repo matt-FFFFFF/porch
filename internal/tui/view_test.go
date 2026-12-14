@@ -124,6 +124,78 @@ func TestView_Finished(t *testing.T) {
 	assertGolden(t, "finished", m.View())
 }
 
+//nolint:paralleltest // The colour profile is global.
+func TestView_LogPane(t *testing.T) {
+	at := 3 * time.Second
+	m := testModel(t, testPlan(t), &at)
+
+	send(m,
+		ev(progress.KindStarted, plan.RootID, 0),
+		ev(progress.KindStarted, "0", 0),
+		progress.Event{Kind: progress.KindOutput, NodeID: "0", Chunk: "go build ./...\n\x1b[32mok\x1b[0m\tporch\n"},
+		progress.Event{Kind: progress.KindOutput, NodeID: "0", Stream: progress.Stderr, Chunk: "warning: slow\n"},
+		progress.Event{Kind: progress.KindOutput, NodeID: "0", Chunk: "50%\r100%"},
+	)
+
+	assertGolden(t, "logpane", m.View())
+}
+
+//nolint:paralleltest // The colour profile is global.
+func TestView_Narrow(t *testing.T) {
+	at := time.Second
+	m := testModel(t, testPlan(t), &at)
+	m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
+
+	send(m,
+		ev(progress.KindStarted, plan.RootID, 0),
+		ev(progress.KindStarted, "0", 0),
+		progress.Event{Kind: progress.KindOutput, NodeID: "0", Chunk: "compiling\n"},
+	)
+
+	assertGolden(t, "narrow_tree", m.View())
+
+	m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	assertGolden(t, "narrow_log", m.View())
+}
+
+//nolint:paralleltest // The colour profile is global.
+func TestView_FilterAndHelp(t *testing.T) {
+	at := 9 * time.Second
+	m := testModel(t, testPlan(t), &at)
+
+	unit := fin("2/0", 6*time.Second, runbatch.ResultStatusError)
+	unit.Diagnostic = "FAIL: TestThing"
+
+	send(m,
+		ev(progress.KindStarted, plan.RootID, 0),
+		fin("0", time.Second, runbatch.ResultStatusSuccess),
+		ev(progress.KindStarted, "2/0", 2*time.Second),
+		unit,
+		fin("2", 6*time.Second, runbatch.ResultStatusError),
+	)
+
+	press(m, "F", "?")
+	assertGolden(t, "filter_help", m.View())
+}
+
+func TestView_LongLabelsShowWhole(t *testing.T) {
+	t.Parallel()
+
+	const long = "a label long enough to need most of the tree pane"
+
+	p := testPlan(t)
+	for i := range p.Nodes {
+		if p.Nodes[i].Label == "deploy" {
+			p.Nodes[i].Label = long
+		}
+	}
+
+	m := NewModel(p, t0)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+
+	assert.Contains(t, m.View(), long, "the detail column gives way to the labels")
+}
+
 func TestView_MasksPlanLabels(t *testing.T) {
 	t.Parallel()
 

@@ -1,0 +1,20 @@
+🏗️  Porch · demo
+██████████████░░░░░░░░░░ 3/5 · ⚡ 0  ✅ 1  ❌ 1  ⏩ 1 · 00:09 · ETA 00:06
+╭────────────────────────────────────────────────╮╭────────────────────────────────────────────────╮
+│  └── ❌ checks                                 ││unit · failed · following                       │
+│›     └── ❌ unit (4s)       │ FAIL: TestThing  ││FAIL: TestThing                                 │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+⏳  Running, please wait... · showing failed (F to change)
+↑/k    up           ←/h   collapse           e next failure      ?      help        
+↓/j    down         →/l   expand             F filter            q      quit        
+pgup   page up      space collapse/expand    f follow output     ctrl+c stop the run
+pgdn   page down    tab   switch pane        / search                               
+g/home top          enter go to output       n next match                           
+G/end  bottom                                N previous match                       

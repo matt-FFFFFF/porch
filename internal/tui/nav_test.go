@@ -1,0 +1,267 @@
+// Copyright (c) matt-FFFFFF 2025. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package tui
+
+import (
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/matt-FFFFFF/porch/internal/plan"
+	"github.com/matt-FFFFFF/porch/internal/progress"
+	"github.com/matt-FFFFFF/porch/internal/runbatch"
+	"github.com/stretchr/testify/assert"
+)
+
+// keyMsg returns the message of a key, by its name as key.Binding names it.
+func keyMsg(k string) tea.KeyMsg {
+	switch k {
+	case "tab":
+		return tea.KeyMsg{Type: tea.KeyTab}
+	case "enter":
+		return tea.KeyMsg{Type: tea.KeyEnter}
+	case "esc":
+		return tea.KeyMsg{Type: tea.KeyEsc}
+	case "up":
+		return tea.KeyMsg{Type: tea.KeyUp}
+	case "down":
+		return tea.KeyMsg{Type: tea.KeyDown}
+	case "end":
+		return tea.KeyMsg{Type: tea.KeyEnd}
+	case " ":
+		return tea.KeyMsg{Type: tea.KeySpace, Runes: []rune{' '}}
+	default:
+		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(k)}
+	}
+}
+
+func press(m *Model, keys ...string) {
+	for _, k := range keys {
+		m.Update(keyMsg(k))
+	}
+}
+
+// rowIDs returns the IDs of the rows of the tree as shown.
+func rowIDs(m *Model) []string {
+	out := make([]string, 0, len(m.rows))
+	for _, r := range m.rows {
+		out = append(out, r.node.ID)
+	}
+
+	return out
+}
+
+// finishedModel returns a model of a run of testPlan where unit failed, db was cancelled and
+// deploy was skipped, with lint still running under the foreach.
+func finishedModel(t *testing.T) *Model {
+	t.Helper()
+
+	m := NewModel(testPlan(t), t0)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	send(m,
+		ev(progress.KindStarted, plan.RootID, 0),
+		fin("0", time.Second, runbatch.ResultStatusSuccess),
+		progress.Event{Kind: progress.KindExpanded, NodeID: "1", Items: []progress.Item{{NodeID: "1/0", Label: "[a]"}}},
+		ev(progress.KindStarted, "1/0", time.Second),
+		ev(progress.KindStarted, "1/0/0", time.Second),
+		ev(progress.KindStarted, "2/0", 2*time.Second),
+		fin("2/0", 3*time.Second, runbatch.ResultStatusError),
+		fin("2/1", 3*time.Second, runbatch.ResultStatusCancelled),
+		fin("2", 3*time.Second, runbatch.ResultStatusError),
+	)
+
+	return m
+}
+
+func TestModel_Navigation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		keys      []string
+		selected  string
+		collapsed []string
+		rows      []string
+	}{
+		{name: "first row", selected: "0"},
+		{name: "down", keys: []string{"j", "down"}, selected: "1/0"},
+		{name: "down stops at the end", keys: []string{"G", "j"}, selected: "3"},
+		{name: "up stops at the start", keys: []string{"j", "k", "up", "k"}, selected: "0"},
+		{name: "end", keys: []string{"end"}, selected: "3"},
+		{
+			name: "collapse a batch", keys: []string{"j", "h"}, selected: "1", collapsed: []string{"1"},
+			rows: []string{"0", "1", "2", "2/0", "2/1", "3"},
+		},
+		{name: "collapse a command selects its batch", keys: []string{"j", "j", "h"}, selected: "1"},
+		{name: "expand a collapsed batch", keys: []string{"j", "h", "l"}, selected: "1"},
+		{name: "expand an expanded batch selects its first node", keys: []string{"j", "l"}, selected: "1/0"},
+		{name: "space toggles", keys: []string{"j", "j", "j", " "}, selected: "2", collapsed: []string{"2"}},
+		{name: "space toggles back", keys: []string{"j", "j", "j", " ", " "}, selected: "2"},
+		{name: "moving below a collapsed batch", keys: []string{"j", "h", "j"}, selected: "2", collapsed: []string{"1"}},
+		{name: "a command does not expand", keys: []string{"l"}, selected: "0"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := NewModel(testPlan(t), t0)
+			press(m, tt.keys...)
+
+			assert.Equal(t, tt.selected, m.selected)
+
+			var collapsed []string
+
+			for id, c := range m.collapse {
+				if c {
+					collapsed = append(collapsed, id)
+				}
+			}
+
+			assert.ElementsMatch(t, tt.collapsed, collapsed)
+
+			if tt.rows != nil {
+				assert.Equal(t, tt.rows, rowIDs(m))
+			}
+		})
+	}
+}
+
+func TestModel_SelectionFollowsStartedCommands(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(testPlan(t), t0)
+
+	send(m, ev(progress.KindStarted, plan.RootID, 0), ev(progress.KindStarted, "0", 0))
+	assert.Equal(t, "0", m.selected)
+
+	send(m, ev(progress.KindStarted, "2", 0), ev(progress.KindStarted, "2/0", 0))
+	assert.Equal(t, "2/0", m.selected, "a batch starting does not take the selection")
+
+	press(m, "k")
+	send(m, ev(progress.KindStarted, "2/1", 0))
+	assert.Equal(t, "2", m.selected, "the selection stays once the user moved it")
+}
+
+func TestModel_Filter(t *testing.T) {
+	t.Parallel()
+
+	m := finishedModel(t)
+
+	assert.Equal(t, []string{"0", "1", "1/0", "1/0/0", "2", "2/0", "2/1", "3"}, rowIDs(m))
+
+	press(m, "F")
+	assert.Equal(t, filterFailed, m.filter)
+	assert.Equal(t, []string{"2", "2/0", "2/1"}, rowIDs(m))
+	assert.Contains(t, m.View(), "showing failed")
+
+	press(m, "F")
+	assert.Equal(t, filterRunning, m.filter)
+	assert.Equal(t, []string{"1", "1/0", "1/0/0"}, rowIDs(m))
+
+	press(m, "F")
+	assert.Equal(t, filterAll, m.filter)
+	assert.Len(t, m.rows, 8)
+}
+
+func TestModel_FilterWithNoMatches(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(testPlan(t), t0)
+	press(m, "F")
+
+	assert.Empty(t, m.rows)
+	assert.Contains(t, m.View(), "No failed commands")
+}
+
+func TestModel_NextFailure(t *testing.T) {
+	t.Parallel()
+
+	m := finishedModel(t)
+
+	press(m, "g", "e")
+	assert.Equal(t, "2/0", m.selected, "the batch that failed because of unit is passed over")
+
+	press(m, "e")
+	assert.Equal(t, "2/1", m.selected)
+
+	press(m, "e")
+	assert.Equal(t, "2/0", m.selected, "round to the start")
+}
+
+func TestModel_NextFailureShowsIt(t *testing.T) {
+	t.Parallel()
+
+	m := finishedModel(t)
+
+	press(m, "g", "j", "j", "j", "j", "h", "F", "F") // Collapse checks, then show the running commands.
+	assert.True(t, m.collapse["2"])
+	assert.Equal(t, filterRunning, m.filter)
+
+	press(m, "e")
+	assert.Equal(t, "2/0", m.selected)
+	assert.Equal(t, filterAll, m.filter)
+	assert.False(t, m.collapse["2"])
+	assert.Equal(t, "2/0", m.rows[m.cursor()].node.ID)
+}
+
+func TestModel_SwitchPane(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(testPlan(t), t0)
+	assert.Equal(t, paneTree, m.focus)
+
+	press(m, "tab")
+	assert.Equal(t, paneLog, m.focus)
+
+	press(m, "j")
+	assert.Equal(t, "0", m.selected, "keys scroll the output while it has the focus")
+
+	press(m, "tab")
+	assert.Equal(t, paneTree, m.focus)
+
+	press(m, "enter")
+	assert.Equal(t, paneLog, m.focus)
+}
+
+func TestModel_HelpToggle(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(testPlan(t), t0)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	short := m.viewport.Height
+
+	press(m, "?")
+	assert.True(t, m.help.ShowAll)
+	assert.Contains(t, m.View(), "next match")
+	assert.Less(t, m.viewport.Height, short, "the full help takes room from the panes")
+
+	press(m, "?")
+	assert.Equal(t, short, m.viewport.Height)
+}
+
+func TestModel_ScrollToCursor(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(testPlan(t), t0)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 9}) // The tree shows 3 rows.
+	assert.Equal(t, 3, m.viewport.Height)
+
+	press(m, "G")
+	assert.Equal(t, 6, m.cursor())
+	assert.Equal(t, 4, m.viewport.YOffset)
+
+	press(m, "g")
+	assert.Equal(t, 0, m.viewport.YOffset)
+}
+
+func TestFilter_Next(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, filterFailed, filterAll.next())
+	assert.Equal(t, filterRunning, filterFailed.next())
+	assert.Equal(t, filterAll, filterRunning.next())
+	assert.Equal(t, "running", filterRunning.String())
+}

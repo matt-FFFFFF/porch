@@ -617,7 +617,7 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		tuiCtx := ctxlog.WithMask(ctxlog.NewForTUI(ctx, tuiLog), masks.Mask)
 
 		// The TUI shows the whole plan from the start and follows the run's events in the store.
-		runner := tui.NewRunner(tuiCtx, p, runStart, masks.Mask)
+		runner := tui.NewRunner(tuiCtx, p, runStart, masks.Mask, tui.WithMaskEnv(runOpts.MaskEnv))
 		store.Subscribe(runner, eventstore.Async)
 
 		following := events != nil || tracing.Reporter() != nil

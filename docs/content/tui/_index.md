@@ -47,7 +47,7 @@ When the run is over and something failed, a panel under the tree shows the firs
 
 - the batches above the command, its label and its exit code;
 - `cwd`: the directory it ran in;
-- `env`: how its environment differs from its batch's. `+NAME=value` is a variable the batch does not set, `~NAME=value` one it sets to another value and `-NAME` one the command does not have. Masked variables show `(masked)`;
+- `env`: how its environment differs from its batch's. `+NAME=value` is a variable the batch does not set, `~NAME=value` one it sets to another value and `-NAME` one the command does not have. Masked variables show `(masked)`, both those the configuration masks and those `--mask-env` adds. A line break in a value shows as `\n`;
 - `command`: the command line or script, as written in the configuration (the first lines of a long one);
 - `stderr`: the last lines of what it wrote to stderr, or its error if it wrote nothing there.
 
@@ -75,7 +75,7 @@ The panel needs a few lines; in a very short terminal it is left out so the tree
 | `PgUp`/`PgDn` | Scroll a page |
 | `y` | Copy the failed command and its stderr (once the run has failed) |
 | `q` | Close the TUI |
-| `Ctrl+C` | Stop the run, as it does without the TUI |
+| `Ctrl+C` | Stop the run, as it does without the TUI; in the plan preview, close it as `q` does |
 
 When you close the TUI before the run is over, porch waits for the run to finish and then prints the results tree. Log messages written while the TUI was open are printed then too.
 
@@ -87,7 +87,7 @@ When you close the TUI before the run is over, porch waits for the run to finish
 - `cwd (known after apply)`: a working directory set by a `copycwdtotemp` command before it;
 - `if (known after apply)`: an `if` that reads the outputs of earlier commands.
 
-Press `q` to exit. When stdout is not a terminal, for example when you pipe it, `porch plan --tui` prints the tree once, 100 columns wide, instead. `--tui` cannot be combined with `--json`. The values of masked variables are hidden, as in the text `porch plan` prints.
+Press `q` or `Ctrl+C` to exit; nothing runs, so there is nothing to stop. When stdout is not a terminal, for example when you pipe it, `porch plan --tui` prints the tree once, 100 columns wide, instead. `--tui` cannot be combined with `--json`. The values of masked variables are hidden, as in the text `porch plan` prints.
 
 ```bash
 porch plan -f workflow.yaml --tui

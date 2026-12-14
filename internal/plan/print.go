@@ -172,8 +172,11 @@ type EnvChange struct {
 }
 
 // EnvDiff returns the variables of n's environment that differ from those of parent, its batch,
-// sorted by name. The values of masked variables are left out.
-func (p *Plan) EnvDiff(n, parent Node) []EnvChange {
+// sorted by name. The values of masked variables are left out: those the plan masks, and those
+// named by maskEnv, which porch run can add to (--mask-env).
+func (p *Plan) EnvDiff(n, parent Node, maskEnv ...string) []EnvChange {
+	masked := func(name string) bool { return isMasked(p.MaskEnv, name) || isMasked(maskEnv, name) }
+
 	type value struct {
 		v   string
 		ref bool // A masked value withheld from the plan file (see Node.EnvRefs).
@@ -199,7 +202,7 @@ func (p *Plan) EnvDiff(n, parent Node) []EnvChange {
 	var out []EnvChange
 
 	for k, v := range mine {
-		c := EnvChange{Name: k, Value: v.v, Masked: v.ref || isMasked(p.MaskEnv, k)}
+		c := EnvChange{Name: k, Value: v.v, Masked: v.ref || masked(k)}
 
 		pv, ok := theirs[k]
 
@@ -221,7 +224,7 @@ func (p *Plan) EnvDiff(n, parent Node) []EnvChange {
 
 	for k := range theirs {
 		if _, ok := mine[k]; !ok {
-			out = append(out, EnvChange{Name: k, Masked: isMasked(p.MaskEnv, k), Kind: EnvRemoved})
+			out = append(out, EnvChange{Name: k, Masked: masked(k), Kind: EnvRemoved})
 		}
 	}
 

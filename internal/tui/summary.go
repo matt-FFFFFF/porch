@@ -34,6 +34,14 @@ type summary struct {
 // copiedMsg says how copying to the clipboard went.
 type copiedMsg struct{ err error }
 
+// WithMaskEnv names more environment variables whose values the summary hides, besides those the
+// plan masks: those porch run masks with --mask-env.
+func WithMaskEnv(names []string) Option {
+	return func(m *Model) {
+		m.maskEnv = append(m.maskEnv, names...)
+	}
+}
+
 // WithClipboard makes y copy the failure's command and stderr to the system clipboard by writing
 // an OSC 52 sequence to w, which should be the terminal the TUI draws on.
 func WithClipboard(w io.Writer) Option {
@@ -139,7 +147,11 @@ func (m *Model) summaryLines() []string {
 	pn, inPlan := m.state.plan.Node(n.PlanID)
 	width := max(m.width-borderSize, 1)
 
+	// Each field is one row: a value is split into lines before it gets here (see prefixed), and
+	// tabs are expanded so the row is no wider than it is measured.
 	field := func(name, value string, style lipgloss.Style) string {
+		value = strings.ReplaceAll(value, "\t", strings.Repeat(" ", tabWidth))
+
 		return m.styles.Help.Render(fmt.Sprintf("%-*s", summaryFieldWidth, name)) + style.Render(value)
 	}
 
@@ -150,13 +162,12 @@ func (m *Model) summaryLines() []string {
 
 	lines := []string{m.styles.Failed.Bold(true).Render(title)}
 
-	if cwd := m.failureCwd(n, pn); cwd != "" {
-		lines = append(lines, field("cwd", m.mask(cwd), m.styles.Output))
-	}
+	lines = append(lines, prefixed("cwd", m.mask(m.failureCwd(n, pn)), 1, field, m.styles.Output)...)
 
 	if inPlan {
 		if parent, ok := m.state.plan.Node(pn.Parent); ok {
-			lines = append(lines, field("env", m.mask(envDiffText(m.state.plan.EnvDiff(pn, parent))), m.styles.Output))
+			diff := m.state.plan.EnvDiff(pn, parent, m.maskEnv...)
+			lines = append(lines, field("env", envDiffText(diff, m.mask), m.styles.Output))
 		}
 
 		lines = append(lines, prefixed("command", m.mask(pn.Command()), summaryCommandLines, field, m.styles.Output)...)
@@ -164,8 +175,8 @@ func (m *Model) summaryLines() []string {
 
 	if stderr := tailLines(n.Stderr, summaryStderrLines); stderr != "" {
 		lines = append(lines, prefixed("stderr", m.mask(stderr), summaryStderrLines, field, m.styles.Error)...)
-	} else if n.Message != "" {
-		lines = append(lines, field("error", m.mask(n.Message), m.styles.Error))
+	} else {
+		lines = append(lines, prefixed("error", m.mask(n.Message), summaryStderrLines, field, m.styles.Error)...)
 	}
 
 	hint := "y copy the command and stderr"
@@ -232,10 +243,10 @@ func prefixed(
 	return out
 }
 
-// envDiffText formats the differences of an environment from its batch's: +NAME=value for a
-// variable the batch does not set, ~NAME=value for one it sets to another value, -NAME for one
-// the node does not set.
-func envDiffText(diff []plan.EnvChange) string {
+// envDiffText formats the differences of an environment from its batch's, masked with mask, on one
+// line: +NAME=value for a variable the batch does not set, ~NAME=value for one it sets to another
+// value, -NAME for one the node does not set. Line breaks in values are escaped as \n and \r.
+func envDiffText(diff []plan.EnvChange, mask func(string) string) string {
 	if len(diff) == 0 {
 		return "same as its batch"
 	}
@@ -243,7 +254,7 @@ func envDiffText(diff []plan.EnvChange) string {
 	parts := make([]string, 0, len(diff))
 
 	for _, c := range diff {
-		value := "=" + c.Value
+		value := "=" + strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(mask(c.Value))
 		if c.Masked {
 			value = "=" + plan.Masked
 		}

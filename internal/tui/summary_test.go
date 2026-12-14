@@ -160,12 +160,64 @@ func TestTailLines(t *testing.T) {
 func TestEnvDiffText(t *testing.T) {
 	t.Parallel()
 
-	assert.Equal(t, "same as its batch", envDiffText(nil))
+	same := func(s string) string { return s }
+
+	assert.Equal(t, "same as its batch", envDiffText(nil, same))
 	assert.Equal(t, "+A=1  ~B=(masked)  -C", envDiffText([]plan.EnvChange{
 		{Name: "A", Value: "1", Kind: plan.EnvAdded},
 		{Name: "B", Masked: true, Kind: plan.EnvChanged},
 		{Name: "C", Kind: plan.EnvRemoved},
-	}))
+	}, same))
+	assert.Equal(t, `+A=one\ntwo\r  +B=***`, envDiffText([]plan.EnvChange{
+		{Name: "A", Value: "one\ntwo\r", Kind: plan.EnvAdded},
+		{Name: "B", Value: "x\nsecret", Kind: plan.EnvAdded},
+	}, func(s string) string { return strings.ReplaceAll(s, "x\nsecret", "***") }), "masked before it is escaped")
+}
+
+// A multi-line error, cwd or env value takes as many rows as the summary counts, so the view fills
+// the terminal and no more.
+func TestModel_SummaryMultiLineFits(t *testing.T) {
+	t.Parallel()
+
+	p := summaryPlan(t)
+	for i := range p.Nodes {
+		if p.Nodes[i].Label == "unit" {
+			p.Nodes[i].Env["MULTI"] = "one\ntwo\tthree"
+		}
+	}
+
+	for _, height := range []int{16, 20, 40} {
+		m := NewModel(p, t0)
+		m.Update(tea.WindowSizeMsg{Width: 60, Height: height})
+
+		unit := fin("1/0", 3*time.Second, runbatch.ResultStatusError)
+		unit.Cwd = "/work/a\nb"
+		unit.Err = errors.Join(errors.New("first\tproblem"), errors.New("second problem"), errors.New("third"))
+		send(m, unit, fin(plan.RootID, 3*time.Second, runbatch.ResultStatusError))
+		m.Update(runDoneMsg{})
+
+		view := m.View()
+		assert.Contains(t, view, "First failure", height)
+		assert.Len(t, strings.Split(view, "\n"), height, view)
+		assert.Contains(t, view, `MULTI=one\ntwo`, height)
+
+		if height == 40 {
+			assert.Contains(t, view, "second problem")
+			assert.Contains(t, view, "third")
+		}
+	}
+}
+
+func TestModel_SummaryMasksMaskEnv(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(summaryPlan(t), t0, WithMaskEnv([]string{"VERBOSE"}))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	failedRun(m)
+
+	view := m.View()
+	assert.Contains(t, view, "+VERBOSE=(masked)", "a variable --mask-env masks")
+	assert.Contains(t, view, "+TOKEN=(masked)", "a variable the plan masks")
 }
 
 //nolint:paralleltest // The colour profile is global.

@@ -54,6 +54,9 @@ func TestPlan_EnvDiff(t *testing.T) {
 	}, p.EnvDiff(n, parent))
 
 	assert.Empty(t, p.EnvDiff(parent, parent))
+
+	assert.Equal(t, []EnvChange{{Name: "A", Masked: true, Kind: EnvAdded}},
+		p.EnvDiff(Node{Env: map[string]string{"A": "1"}}, Node{}, "A"), "masked by --mask-env")
 }
 
 func TestPlan_Hider(t *testing.T) {

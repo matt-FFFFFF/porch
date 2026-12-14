@@ -3,6 +3,8 @@
 
 package tui
 
+import "strings"
+
 // filter limits the tree to some of the nodes.
 type filter int
 
@@ -157,7 +159,36 @@ func (m *Model) fixSelection() {
 		}
 	}
 
+	// The node is gone: node IDs are paths, so select the nearest batch above it that is shown.
+	for id := m.selected; ; {
+		i := strings.LastIndexByte(id, '/')
+		if i < 0 {
+			break
+		}
+
+		id = id[:i]
+
+		for _, r := range m.rows {
+			if r.node.ID == id {
+				m.selected = id
+
+				return
+			}
+		}
+	}
+
 	m.selected = m.rows[0].node.ID
+}
+
+// under reports whether the node id is the node batch or one under it.
+func (m *Model) under(id, batch string) bool {
+	for n, ok := m.state.Node(id); ok; n, ok = m.state.Node(n.Parent) {
+		if n.ID == batch {
+			return true
+		}
+	}
+
+	return false
 }
 
 // moveCursor moves the selection by delta rows, within the tree.

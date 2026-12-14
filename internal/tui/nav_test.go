@@ -12,6 +12,7 @@ import (
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // keyMsg returns the message of a key, by its name as key.Binding names it.
@@ -264,4 +265,53 @@ func TestFilter_Next(t *testing.T) {
 	assert.Equal(t, filterRunning, filterFailed.next())
 	assert.Equal(t, filterAll, filterRunning.next())
 	assert.Equal(t, "running", filterRunning.String())
+}
+
+// twoStepPlan is a serial root holding a foreach of two commands.
+func twoStepPlan(t *testing.T) *plan.Plan {
+	t.Helper()
+
+	p, err := plan.Finalize("demo", nil, planNode(plan.TypeSerial, "root",
+		planNode(plan.TypeForEachDirectory, "each", planNode(plan.TypeShell, "lint"), planNode(plan.TypeShell, "test")),
+		planNode(plan.TypeShell, "deploy"),
+	))
+	require.NoError(t, err)
+
+	return p
+}
+
+func TestModel_ExpandKeepsTheSelectionInTheForeach(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, selected, want string
+	}{
+		{name: "a template", selected: "0/1", want: "0"},
+		{name: "the foreach", selected: "0", want: "0"},
+		{name: "a node after it", selected: "1", want: "1"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := NewModel(twoStepPlan(t), t0)
+			m.selected = tt.selected
+			m.autoSelect = false
+
+			items := []progress.Item{{NodeID: "0/0", Label: "[a]"}}
+			send(m, progress.Event{Kind: progress.KindExpanded, NodeID: "0", Items: items})
+			assert.Equal(t, tt.want, m.selected)
+		})
+	}
+}
+
+func TestModel_FixSelectionFallsBackToTheIDPath(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(twoStepPlan(t), t0)
+	m.selected = "0/9/3" // A node that is gone.
+	m.refresh()
+
+	assert.Equal(t, "0", m.selected)
 }

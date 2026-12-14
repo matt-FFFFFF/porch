@@ -37,10 +37,13 @@ func testModel(t *testing.T, p *plan.Plan, at *time.Duration) *Model {
 	return m
 }
 
+// send delivers events to the model, then the redraw of the log pane they ask for.
 func send(m *Model, events ...progress.Event) {
 	for _, e := range events {
 		m.Update(eventMsg{event: e})
 	}
+
+	m.Update(logRenderMsg{})
 }
 
 // assertGolden compares the view with testdata/<name>.golden; go test -update rewrites it.

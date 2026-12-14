@@ -65,16 +65,23 @@ type Model struct {
 	logView  viewport.Model // The output of the selected node.
 	log      logBuffer
 	logNode  string // The ID of the node whose output log holds.
-	logDirty bool   // log has changed since logView was last set.
-	follow   bool   // The log pane keeps the end of the output in view.
-	output   OutputFunc
-	seen     map[string]int // The number of output events received for each node.
+	logDirty bool   // log has changed since logView was last set: draw it now.
+	// logPending is true when output arrived since logView was last set; renderDue is true while a
+	// logRenderMsg is on its way to draw it.
+	logPending, renderDue bool
+	follow                bool // The log pane keeps the end of the output in view.
+	output                OutputFunc
+	seen                  map[string]int // The number of output events received for each node.
 
 	search    textinput.Model
 	searching bool   // The user is typing a search.
 	query     string // The search in the output.
 	matches   []int  // The lines of the output that hold the query.
-	match     int    // The index in matches of the current match.
+	// lineMatches are the matches among the buffer's whole lines, numbered from the start of the
+	// node's output (see logBuffer.first), and scanned is how many of those lines were searched.
+	lineMatches []int
+	scanned     int
+	match       int // The index in matches of the current match.
 
 	signals     <-chan os.Signal
 	signalCount int
@@ -172,9 +179,26 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case eventMsg:
 		m.apply(msg.event)
+		m.refresh()
+
+		return m, m.scheduleLogRender()
+	case logRenderMsg:
+		m.renderDue = false
+
+		if m.logPending {
+			m.renderLog()
+		}
+
+		return m, nil
 	case runDoneMsg:
 		m.done = true
 	case tickMsg:
+		// A value can be masked during the run: mask the output shown again.
+		if m.log.remask() {
+			m.resetMatches()
+			m.logDirty = true
+		}
+
 		m.refresh()
 
 		return m, tick()
@@ -213,6 +237,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // apply applies an event of the run.
 func (m *Model) apply(e progress.Event) {
+	if e.Kind == progress.KindExpanded && m.under(m.selected, e.NodeID) {
+		// The commands under the foreach are replaced: select the foreach rather than lose the place.
+		m.selected = e.NodeID
+	}
+
 	m.state.Apply(e)
 
 	switch e.Kind {
@@ -371,7 +400,11 @@ func (m *Model) handleMouse(msg tea.MouseMsg) {
 
 	if m.split() && msg.X >= treeWidth || !m.split() && m.focus == paneLog {
 		m.logView, _ = m.logView.Update(msg)
-		m.updateFollow()
+
+		// Only scrolling changes whether the pane follows the output; a click does not.
+		if tea.MouseEvent(msg).IsWheel() {
+			m.updateFollow()
+		}
 
 		return
 	}
@@ -412,7 +445,8 @@ func (m *Model) refresh() {
 		m.loadLog()
 	}
 
-	if m.logDirty {
+	// The placeholder of a node with no output shows its detail, which events change.
+	if m.logDirty || m.log.empty() {
 		m.renderLog()
 	}
 }

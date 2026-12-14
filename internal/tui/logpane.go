@@ -6,8 +6,10 @@ package tui
 import (
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 )
@@ -16,9 +18,11 @@ const (
 	// maxLogLines bounds the lines the log pane keeps of the selected node's output. The store
 	// keeps a bounded tail too, and the log file has all of it.
 	maxLogLines = 10000
-	tabWidth    = 4
-	esc         = 0x1b
-	bel         = 0x07
+	// logRenderInterval is how often, at most, the log pane is redrawn for new output.
+	logRenderInterval = 50 * time.Millisecond
+	tabWidth          = 4
+	esc               = 0x1b
+	bel               = 0x07
 )
 
 // OutputFunc returns the output events kept for a node, oldest first, and how many older ones were
@@ -33,24 +37,83 @@ func WithOutput(output OutputFunc) Option {
 	}
 }
 
+// logRenderMsg redraws the log pane with the output that arrived since it was last drawn.
+type logRenderMsg struct{}
+
 // logLine is a line of output, cleaned up to be drawn (see cleanLine).
 type logLine struct {
-	text   string
-	stderr bool
+	text string
+	// masked is text masked, as it is drawn; lower is masked without escape sequences, in lower
+	// case, as searches see it. Both are kept so a redraw need not mask every line again.
+	masked, lower string
+	ready         bool // masked and lower are set.
+	stderr        bool
+}
+
+// newLogLine returns a line of output, cleaned up and masked with mask.
+func newLogLine(text string, stderr bool, mask func(string) string) logLine {
+	l := logLine{text: cleanLine(text), stderr: stderr}
+	l.remask(mask)
+
+	return l
+}
+
+// remask masks the line again with mask, and reports whether that changed it.
+func (l *logLine) remask(mask func(string) string) bool {
+	masked := mask(l.text)
+	if l.ready && masked == l.masked {
+		return false
+	}
+
+	l.masked = masked
+	l.lower = strings.ToLower(ansi.Strip(masked))
+	l.ready = true
+
+	return true
 }
 
 // logBuffer is the output of the node the log pane shows, as lines.
 type logBuffer struct {
 	lines []logLine
+	// first is the number of lines dropped from the start, so first+i numbers lines[i] for as long
+	// as the buffer shows the node.
+	first int
 	// partial is the unfinished last line of each stream, by progress.Stream.
 	partial [2]string
 	// dropped is true when older output was dropped, by the store or to keep within maxLogLines.
 	dropped bool
+	mask    func(string) string
 }
 
-// reset empties the buffer.
-func (b *logBuffer) reset() {
-	*b = logBuffer{}
+// reset empties the buffer, for output masked with mask.
+func (b *logBuffer) reset(mask func(string) string) {
+	*b = logBuffer{mask: mask}
+}
+
+// empty reports whether the buffer has no output.
+func (b *logBuffer) empty() bool {
+	return len(b.lines) == 0 && b.partial[0] == "" && b.partial[1] == ""
+}
+
+// remask masks every line again, as masks can be added during the run, and reports whether that
+// changed any.
+func (b *logBuffer) remask() bool {
+	changed := false
+
+	for i := range b.lines {
+		changed = b.lines[i].remask(b.maskFunc()) || changed
+	}
+
+	return changed
+}
+
+// maskFunc returns the buffer's mask, or one that changes nothing.
+func (b *logBuffer) maskFunc() func(string) string {
+	if b.mask == nil {
+		return func(s string) string { return s }
+	}
+
+	return b.mask
 }
 
 // append adds a chunk of a stream's output. A chunk can end in the middle of a line that the next
@@ -65,7 +128,7 @@ func (b *logBuffer) append(stream progress.Stream, chunk string) {
 	parts := strings.Split(text, "\n")
 
 	for _, p := range parts[:len(parts)-1] {
-		b.lines = append(b.lines, logLine{text: cleanLine(p), stderr: s == progress.Stderr})
+		b.lines = append(b.lines, newLogLine(p, s == progress.Stderr, b.maskFunc()))
 	}
 
 	rest := parts[len(parts)-1]
@@ -79,23 +142,34 @@ func (b *logBuffer) append(stream progress.Stream, chunk string) {
 
 	b.partial[s] = rest
 
-	if len(b.lines) > maxLogLines {
-		b.lines = append([]logLine(nil), b.lines[len(b.lines)-maxLogLines:]...)
+	// Keep the last maxLogLines, but only trim once there are twice as many, in place, so trimming
+	// costs a copy per maxLogLines lines rather than one per chunk.
+	if len(b.lines) >= 2*maxLogLines {
+		n := len(b.lines) - maxLogLines
+		copy(b.lines, b.lines[n:])
+		clear(b.lines[maxLogLines:])
+		b.lines = b.lines[:maxLogLines]
+		b.first += n
 		b.dropped = true
 	}
 }
 
-// all returns the lines of the buffer, with the unfinished line of each stream last.
-func (b *logBuffer) all() []logLine {
-	out := b.lines
+// partials returns the unfinished line of each stream that has one, to show after the lines.
+func (b *logBuffer) partials() []logLine {
+	var out []logLine
 
 	for s, p := range b.partial {
 		if p != "" {
-			out = append(out[:len(out):len(out)], logLine{text: cleanLine(p), stderr: s == int(progress.Stderr)})
+			out = append(out, newLogLine(p, s == int(progress.Stderr), b.maskFunc()))
 		}
 	}
 
 	return out
+}
+
+// all returns the lines of the buffer, with the unfinished line of each stream last.
+func (b *logBuffer) all() []logLine {
+	return append(b.lines[:len(b.lines):len(b.lines)], b.partials()...)
 }
 
 // cleanLine makes a line of output safe to draw in a pane: only the text after its last carriage
@@ -155,14 +229,21 @@ func escapeSequence(s string) (string, int) {
 
 	switch s[1] {
 	case '[':
-		// A control sequence: parameter and intermediate bytes, then a final byte from @ to ~.
+		// A control sequence: parameter bytes (0 to ?) and intermediate bytes (space to /), then a
+		// final byte from @ to ~. One with any other byte in it is not kept, as the terminal would
+		// act on a control character in it.
+		valid := true
+
 		for i := 2; i < len(s); i++ {
-			if s[i] >= '@' && s[i] <= '~' {
-				if s[i] == 'm' {
+			switch c := s[i]; {
+			case c >= '@' && c <= '~':
+				if c == 'm' && valid {
 					return s[:i+1], i + 1
 				}
 
 				return "", i + 1
+			case c < ' ' || c > '?':
+				valid = false
 			}
 		}
 
@@ -189,9 +270,10 @@ func escapeSequence(s string) (string, int) {
 // the events the model has received, as later ones are on their way to Update.
 func (m *Model) loadLog() {
 	m.logNode = m.selected
-	m.log.reset()
+	m.log.reset(m.mask)
 	m.follow = true
 	m.match = 0
+	m.resetMatches()
 
 	if m.output != nil && m.selected != "" {
 		events, dropped := m.output(m.selected)
@@ -205,7 +287,8 @@ func (m *Model) loadLog() {
 			m.log.append(e.Stream, e.Chunk)
 		}
 
-		m.log.dropped = dropped > 0
+		// Keep the flag the buffer set if it trimmed the output itself.
+		m.log.dropped = m.log.dropped || dropped > 0
 	}
 
 	m.logDirty = true
@@ -217,18 +300,79 @@ func (m *Model) receiveOutput(e progress.Event) {
 
 	if e.NodeID == m.logNode {
 		m.log.append(e.Stream, e.Chunk)
-		m.logDirty = true
+		// Output can arrive in many small chunks: draw it at most once per logRenderInterval.
+		m.logPending = true
+	}
+}
+
+// scheduleLogRender returns a command that redraws the log pane after logRenderInterval if output
+// is waiting to be drawn and no redraw is due yet, or nil.
+func (m *Model) scheduleLogRender() tea.Cmd {
+	if !m.logPending || m.renderDue {
+		return nil
+	}
+
+	m.renderDue = true
+
+	return tea.Tick(logRenderInterval, func(time.Time) tea.Msg { return logRenderMsg{} })
+}
+
+// resetMatches forgets the matches found, so the next redraw looks for them in every line.
+func (m *Model) resetMatches() {
+	m.lineMatches = m.lineMatches[:0]
+	m.scanned = 0
+}
+
+// updateMatches finds the lines that hold the search query, ignoring case, among the lines added
+// since it last looked, and sets matches to their indexes in what the pane shows, partial lines
+// last.
+func (m *Model) updateMatches(partials []logLine) {
+	m.matches = m.matches[:0]
+
+	if m.query == "" {
+		m.resetMatches()
+
+		return
+	}
+
+	q := strings.ToLower(m.query)
+	b := &m.log
+
+	// Forget the matches in lines the buffer dropped.
+	k := 0
+	for k < len(m.lineMatches) && m.lineMatches[k] < b.first {
+		k++
+	}
+
+	m.lineMatches = m.lineMatches[k:]
+
+	for i := max(m.scanned-b.first, 0); i < len(b.lines); i++ {
+		if strings.Contains(b.lines[i].lower, q) {
+			m.lineMatches = append(m.lineMatches, b.first+i)
+		}
+	}
+
+	m.scanned = b.first + len(b.lines)
+
+	for _, n := range m.lineMatches {
+		m.matches = append(m.matches, n-b.first)
+	}
+
+	for j, l := range partials {
+		if strings.Contains(l.lower, q) {
+			m.matches = append(m.matches, len(b.lines)+j)
+		}
 	}
 }
 
 // renderLog sets the content of the log pane, and keeps the end in view while it follows the output.
 func (m *Model) renderLog() {
-	m.logDirty = false
+	m.logDirty, m.logPending = false, false
 
-	lines := m.log.all()
-	m.matches = m.findMatches(lines)
+	partials := m.log.partials()
+	m.updateMatches(partials)
 
-	if len(lines) == 0 {
+	if m.log.empty() {
 		m.logView.SetContent(m.styles.Pending.Render(m.logPlaceholder()))
 		m.logView.GotoTop()
 
@@ -244,17 +388,29 @@ func (m *Model) renderLog() {
 
 	var b strings.Builder
 
-	for i, l := range lines {
-		text := m.mask(l.text)
-		if i == current {
-			text = m.styles.Match.Render(ansi.Strip(text))
+	write := func(i int, l logLine) {
+		if i > 0 {
+			b.WriteString("\n")
 		}
 
-		b.WriteString(text)
-		b.WriteString("\n")
+		if i == current {
+			b.WriteString(m.styles.Match.Render(ansi.Strip(l.masked)))
+
+			return
+		}
+
+		b.WriteString(l.masked)
 	}
 
-	m.logView.SetContent(strings.TrimSuffix(b.String(), "\n"))
+	for i, l := range m.log.lines {
+		write(i, l)
+	}
+
+	for j, l := range partials {
+		write(len(m.log.lines)+j, l)
+	}
+
+	m.logView.SetContent(b.String())
 
 	if m.follow {
 		m.logView.GotoBottom()
@@ -283,29 +439,10 @@ func (m *Model) logPlaceholder() string {
 	}
 }
 
-// findMatches returns the indexes of the lines that hold the search query, ignoring case.
-func (m *Model) findMatches(lines []logLine) []int {
-	if m.query == "" {
-		return nil
-	}
-
-	q := strings.ToLower(m.query)
-
-	var out []int
-
-	for i, l := range lines {
-		if strings.Contains(strings.ToLower(ansi.Strip(m.mask(l.text))), q) {
-			out = append(out, i)
-		}
-	}
-
-	return out
-}
-
 // jumpToMatch selects the match delta matches away from the current one, round the ends, and
 // scrolls the log pane to it. The pane stops following the output.
 func (m *Model) jumpToMatch(delta int) {
-	if m.logDirty {
+	if m.logDirty || m.logPending {
 		m.renderLog()
 	}
 
@@ -321,6 +458,7 @@ func (m *Model) jumpToMatch(delta int) {
 
 // firstMatch selects the first match at or below the top of the log pane, round to the start.
 func (m *Model) firstMatch() {
+	m.resetMatches()
 	m.renderLog()
 
 	if len(m.matches) == 0 {

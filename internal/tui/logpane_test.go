@@ -34,6 +34,9 @@ func TestCleanLine(t *testing.T) {
 		{name: "other escapes are removed", in: "\x1b7saved", want: "saved"},
 		{name: "control characters are removed", in: "bell\x07\x08", want: "bell"},
 		{name: "unfinished sequence", in: "text\x1b[3", want: "text"},
+		{name: "colours with control characters in them are removed", in: "\x1b[1\x08\x08\x0bmbold", want: "bold"},
+		{name: "colours with other bytes in them are removed", in: "\x1b[1Xmx", want: "mx"},
+		{name: "colours with intermediate bytes are kept", in: "\x1b[1 m", want: "\x1b[1 m" + ansi.ResetStyle},
 		{name: "lone escape", in: "text\x1b", want: "text"},
 		{name: "unicode", in: "✅ ok", want: "✅ ok"},
 	}
@@ -78,8 +81,13 @@ func TestLogBuffer_KeepsTheEnd(t *testing.T) {
 	var b logBuffer
 
 	b.append(progress.Stdout, strings.Repeat("line\n", maxLogLines)+"last\n")
+	assert.Len(t, b.lines, maxLogLines+1, "the buffer trims only once it holds twice the limit")
+	assert.False(t, b.dropped)
+
+	b.append(progress.Stdout, strings.Repeat("more\n", maxLogLines-2)+"end\n")
 	assert.Len(t, b.lines, maxLogLines)
-	assert.Equal(t, "last", b.lines[maxLogLines-1].text)
+	assert.Equal(t, maxLogLines, b.first)
+	assert.Equal(t, "end", b.lines[maxLogLines-1].text)
 	assert.True(t, b.dropped)
 
 	b.append(progress.Stdout, strings.Repeat("x", 2*maxPartialLine))
@@ -308,4 +316,120 @@ func TestModel_LogMasksOutput(t *testing.T) {
 	m.query = "secret"
 	m.firstMatch()
 	assert.Empty(t, m.matches, "searches see the masked output")
+}
+
+func TestModel_OutputIsDrawnOncePerFrame(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(testPlan(t), t0)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	m.Update(eventMsg{event: ev(progress.KindStarted, "0", 0)})
+
+	_, cmd := m.Update(eventMsg{event: out("0", progress.Stdout, "one\n")})
+	require.NotNil(t, cmd, "output asks for a redraw")
+
+	_, again := m.Update(eventMsg{event: out("0", progress.Stdout, "two\n")})
+	assert.Nil(t, again, "a redraw is already on its way")
+	assert.NotContains(t, m.logView.View(), "one", "output is not drawn as it arrives")
+
+	m.Update(logRenderMsg{})
+	assert.Contains(t, m.logView.View(), "one")
+	assert.Contains(t, m.logView.View(), "two")
+
+	_, cmd = m.Update(eventMsg{event: out("0", progress.Stdout, "three\n")})
+	assert.NotNil(t, cmd, "the next output asks for the next redraw")
+
+	_, cmd = m.Update(eventMsg{event: out("1/0", progress.Stdout, "elsewhere\n")})
+	assert.Nil(t, cmd, "output of another node is not drawn")
+}
+
+func TestModel_SearchFindsNewOutput(t *testing.T) {
+	t.Parallel()
+
+	m := longRun(t, 5)
+	m.query = "needle"
+	m.firstMatch()
+	assert.Empty(t, m.matches)
+
+	send(m, out("0", progress.Stdout, "a needle\nhay\nNEEDLE again\npartial needle"))
+	assert.Equal(t, []int{5, 7, 8}, m.matches, "new lines and the unfinished one are searched")
+
+	m.query = "hay"
+	m.firstMatch()
+	assert.Equal(t, []int{6}, m.matches)
+}
+
+func TestModel_SearchAfterTrimming(t *testing.T) {
+	t.Parallel()
+
+	m := longRun(t, 0)
+	m.query = "x"
+	m.firstMatch()
+
+	send(m, out("0", progress.Stdout, "x\n"+strings.Repeat("y\n", maxLogLines)))
+	assert.Equal(t, []int{0}, m.matches)
+
+	send(m, out("0", progress.Stdout, strings.Repeat("y\n", maxLogLines-2)+"x\n"))
+	assert.Equal(t, []int{maxLogLines - 1}, m.matches, "the match in the dropped lines is gone")
+	assert.True(t, m.log.dropped)
+}
+
+func TestModel_OutputIsMaskedAgain(t *testing.T) {
+	t.Parallel()
+
+	secret := ""
+	mask := func(s string) string {
+		if secret == "" {
+			return s
+		}
+
+		return strings.ReplaceAll(s, secret, "***")
+	}
+
+	m := NewModel(testPlan(t), t0, WithMask(mask))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	send(m, ev(progress.KindStarted, "0", 0), out("0", progress.Stdout, "token=abc\n"))
+	require.Contains(t, m.logView.View(), "token=abc")
+
+	secret = "abc" // Masked during the run.
+
+	m.Update(tickMsg(t0))
+	assert.NotContains(t, m.logView.View(), "abc")
+	assert.Contains(t, m.logView.View(), "token=***")
+}
+
+func TestModel_LogKeepsDroppedFlag(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{}
+	store.add(out("0", progress.Stdout, strings.Repeat("line\n", 2*maxLogLines)))
+
+	m := NewModel(testPlan(t), t0, WithOutput(store.output))
+	m.seen["0"] = 1
+	press(m, "j", "k")
+
+	assert.True(t, m.log.dropped, "the store dropped nothing, but the buffer did")
+
+	press(m, "j")
+	assert.False(t, m.log.dropped, "another node starts afresh")
+}
+
+func TestModel_ClickDoesNotFollow(t *testing.T) {
+	t.Parallel()
+
+	m := longRun(t, 50)
+
+	press(m, "f")
+	require.False(t, m.follow)
+	require.True(t, m.logView.AtBottom())
+
+	click := tea.MouseMsg{X: 80, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
+	m.Update(click)
+	assert.False(t, m.follow, "a click leaves following off")
+
+	m.Update(tea.MouseMsg{X: 80, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelUp})
+	assert.False(t, m.follow)
+
+	m.Update(tea.MouseMsg{X: 80, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
+	assert.True(t, m.follow, "scrolling the wheel to the end follows again")
 }

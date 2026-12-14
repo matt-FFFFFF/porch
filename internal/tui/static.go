@@ -42,16 +42,24 @@ func NewPlanModel(p *plan.Plan, opts ...Option) *Model {
 // ShowPlan shows the plan in the terminal until the user quits or ctx is cancelled. mask masks the
 // text it shows (see WithMask).
 func ShowPlan(ctx context.Context, p *plan.Plan, mask func(string) string) error {
+	// Bubble Tea's signal handler stays: nothing runs, so a SIGTERM or SIGINT only closes the
+	// preview, which porch's own handling would not do until a second signal.
 	prog := tea.NewProgram(NewPlanModel(p, WithMask(mask)),
-		tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx), tea.WithoutSignalHandler())
+		tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
 
-	// Ctrl+C closes the preview as q does; being interrupted or cancelled is no error either.
 	_, err := prog.Run()
-	if err != nil && !errors.Is(err, tea.ErrProgramKilled) && !errors.Is(err, tea.ErrInterrupted) {
-		return fmt.Errorf("showing the plan: %w", err)
+
+	return planExitErr(err)
+}
+
+// planExitErr returns the error of a plan preview that ended with err: none when it was closed, as
+// Ctrl+C, a signal or a cancelled context close it as q does.
+func planExitErr(err error) error {
+	if err == nil || errors.Is(err, tea.ErrProgramKilled) || errors.Is(err, tea.ErrInterrupted) {
+		return nil
 	}
 
-	return nil
+	return fmt.Errorf("showing the plan: %w", err)
 }
 
 // WritePlan writes the tree ShowPlan shows to w once, fitted to width columns, for when porch plan

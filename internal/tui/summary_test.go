@@ -614,3 +614,55 @@ func TestModel_SplitSecretsStayMasked(t *testing.T) {
 	assert.Equal(t, ansi.SetSystemClipboard("login hunt\x1b[0mer22\n\ntoken ***"), clip.String(),
 		"the command is copied as written, its secret not joined; stderr is stripped, then masked")
 }
+
+// The summary masks a node's stderr once, when it is picked, not on every frame: stderr can be
+// megabytes long.
+func TestModel_SummaryMasksStderrOnce(t *testing.T) {
+	t.Parallel()
+
+	big := strings.Repeat("noise line\n", 100000) + "the end secret\n"
+	calls := 0
+	mask := func(s string) string {
+		if len(s) >= len(big)/2 {
+			calls++
+		}
+
+		return maskSecret(s)
+	}
+
+	m := NewModel(summaryPlan(t), t0, WithMask(mask))
+	m.Update(tea.WindowSizeMsg{Width: 70, Height: 20})
+
+	unit := fin("1/0", 3*time.Second, runbatch.ResultStatusError)
+	unit.Stderr = big
+	send(m, unit, fin(plan.RootID, 3*time.Second, runbatch.ResultStatusError))
+	m.Update(runDoneMsg{})
+
+	picked := calls
+
+	for range 3 {
+		m.Update(tickMsg(t0))
+		m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+		_ = m.View()
+	}
+
+	assert.Equal(t, picked, calls, "no more masking of the whole stderr after it is picked")
+	assert.Contains(t, m.View(), "the end ***")
+}
+
+// The copy's notice is drawn safely: masked, on one row.
+func TestModel_CopyNoticeIsSafe(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(summaryPlan(t), t0, WithMask(maskSecret))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	failedRun(m)
+
+	m.Update(copiedMsg{err: errors.New("write /dev/secret:\nbroken\x1b]52;c;aGk=\x07 pipe")})
+
+	view := m.View()
+	assert.Contains(t, view, "copy failed: write /dev/***:\\nbroken pipe")
+	assert.NotContains(t, view, "secret")
+	assert.NotContains(t, view, "\x1b]")
+	assert.Len(t, strings.Split(view, "\n"), 30)
+}

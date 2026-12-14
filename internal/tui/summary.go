@@ -28,6 +28,11 @@ type summary struct {
 	id string
 	// notice says how the last copy to the clipboard went.
 	notice string
+	// stderr is the end of the node's stderr as the summary shows it, at most summaryStderrLines
+	// lines: masked, without escape sequences, and masked again. It is made once, when the summary
+	// is picked, as stderr can be megabytes long; the run is over by then, so neither it nor the
+	// masks change.
+	stderr string
 }
 
 // copiedMsg says how copying to the clipboard went.
@@ -102,6 +107,9 @@ func (m *Model) showSummary() {
 	}
 
 	m.summary.id = n.ID
+	// Masked before its lines are trimmed, so a masked value that ends in a space still matches,
+	// and again once escape sequences are stripped, which can join the parts of one.
+	m.summary.stderr = tailLines(m.mask(ansi.Strip(m.mask(n.Stderr))), summaryStderrLines)
 	m.keys.Copy.SetEnabled(true)
 	m.autoSelect = false
 
@@ -187,9 +195,8 @@ func (m *Model) summaryLines() []string {
 
 	// The output: the end of stderr, which says last what went wrong, or else the error.
 	output := func(limit int) []string {
-		// Masked before its lines are trimmed, so a masked value that ends in a space still matches,
-		// and again once escape sequences are stripped, which can join the parts of one.
-		if stderr := tailLines(m.mask(ansi.Strip(m.mask(n.Stderr))), limit); stderr != "" {
+		// Masked and cut to its last lines once, by showSummary.
+		if stderr := tailLines(m.summary.stderr, limit); stderr != "" {
 			return prefixed("stderr", stderr, limit, field, m.styles.Error)
 		}
 
@@ -198,7 +205,7 @@ func (m *Model) summaryLines() []string {
 
 	hint := "y copy the command and stderr"
 	if m.summary.notice != "" {
-		hint += " · " + m.summary.notice
+		hint += " · " + m.safe(m.summary.notice)
 	}
 
 	// Fit the command and the output into the room the rest leaves: shorten the command first, then

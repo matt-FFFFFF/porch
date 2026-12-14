@@ -4,6 +4,8 @@
 package tui
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -240,4 +242,14 @@ func TestPlan_SplitSecretsStayMasked(t *testing.T) {
 		assert.Contains(t, out, "split ***", name)
 		assert.Contains(t, out, "login ***", name)
 	}
+}
+
+// A preview closed by Ctrl+C, a signal or a cancelled context ends without an error.
+func TestPlanExitErr(t *testing.T) {
+	t.Parallel()
+
+	require.NoError(t, planExitErr(nil))
+	require.NoError(t, planExitErr(tea.ErrInterrupted))
+	require.NoError(t, planExitErr(fmt.Errorf("%w: context canceled", tea.ErrProgramKilled)))
+	require.ErrorContains(t, planExitErr(errors.New("no tty")), "showing the plan: no tty")
 }

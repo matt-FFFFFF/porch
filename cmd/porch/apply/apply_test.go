@@ -84,7 +84,7 @@ commands:
 	return path
 }
 
-var durations = regexp.MustCompile(`\(\d[^)]*\)`)
+var durations = regexp.MustCompile(`\(<?\d[^)]*\)`)
 
 func TestPlanApply_SameAsRun(t *testing.T) {
 	dir := t.TempDir()

@@ -145,16 +145,31 @@ func isMasked(mask []string, name string) bool {
 	return slices.ContainsFunc(mask, func(m string) bool { return envNameEqual(m, name) })
 }
 
-// secretValues returns every value of a masked variable, longest first, for hiding them in text.
-func (p *Plan) secretValues() []string {
+// allValues returns the values of values, longest first, so that a value that contains another is
+// replaced whole.
+func allValues(values map[string][]string) []string {
 	var out []string
-	for _, vs := range p.maskedValues() {
+	for _, vs := range values {
 		out = append(out, vs...)
 	}
 
 	slices.SortFunc(out, func(a, b string) int { return len(b) - len(a) })
 
 	return slices.Compact(out)
+}
+
+// hideSecrets replaces each of secrets in s with secretMask. secrets should be longest first.
+func hideSecrets(s string, secrets []string) string {
+	for _, v := range secrets {
+		s = strings.ReplaceAll(s, v, secretMask)
+	}
+
+	return s
+}
+
+// secretValues returns every value of a masked variable, longest first, for hiding them in text.
+func (p *Plan) secretValues() []string {
+	return allValues(p.maskedValues())
 }
 
 // checkSecrets returns ErrSecretInPlan if a string value in a node of the (redacted) plan contains
@@ -176,8 +191,9 @@ func (p *Plan) checkSecrets(values map[string][]string) error {
 		for _, name := range names {
 			for _, v := range values[name] {
 				if containsString(doc, v) {
+					// The ID can hold a secret too, for example one set from an HCL variable.
 					return fmt.Errorf("%w: node %s contains the value of masked variable %s; reference $%s instead",
-						ErrSecretInPlan, n.ID, name, name)
+						ErrSecretInPlan, hideSecrets(n.ID, allValues(values)), name, name)
 				}
 			}
 		}

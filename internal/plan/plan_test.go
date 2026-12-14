@@ -375,6 +375,31 @@ func TestWrite_MaskedLiteralExpressions(t *testing.T) {
 	}
 }
 
+func TestWriteText_HidesMultiLineSecrets(t *testing.T) {
+	c := shell("", "c", "printf '%s' 's3cr3t-first\ns3cr3t-second' | login")
+	c.Env = map[string]string{"TOKEN": "s3cr3t-first\ns3cr3t-second"}
+
+	p, err := Finalize("masked", []string{"TOKEN"}, batch(TypeSerial, "root", c))
+	require.NoError(t, err)
+
+	var buf bytes.Buffer
+	require.NoError(t, p.WriteText(&buf))
+	assert.NotContains(t, buf.String(), "s3cr3t-first")
+	assert.NotContains(t, buf.String(), "s3cr3t-second")
+}
+
+func TestWrite_SecretInIDIsNotInTheError(t *testing.T) {
+	c := shell("s3cr3t-value", "c", "echo hi")
+	c.Env = map[string]string{"TOKEN": "s3cr3t-value"}
+
+	p, err := Finalize("masked", []string{"TOKEN"}, batch(TypeSerial, "root", c))
+	require.NoError(t, err)
+
+	err = p.Write(new(bytes.Buffer))
+	require.ErrorIs(t, err, ErrSecretInPlan)
+	assert.NotContains(t, err.Error(), "s3cr3t-value")
+}
+
 func TestCombine(t *testing.T) {
 	a := samplePlan(t)
 	b := maskedPlan(t, "echo $TOKEN")

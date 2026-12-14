@@ -52,12 +52,12 @@ func (t *textWriter) printf(format string, args ...any) {
 		return
 	}
 
-	s := fmt.Sprintf(format, args...)
-	for _, v := range t.secrets {
-		s = strings.ReplaceAll(s, v, secretMask)
-	}
+	_, t.err = io.WriteString(t.w, t.hide(fmt.Sprintf(format, args...)))
+}
 
-	_, t.err = io.WriteString(t.w, s)
+// hide replaces the value of every masked variable in s.
+func (t *textWriter) hide(s string) string {
+	return hideSecrets(s, t.secrets)
 }
 
 func (p *Plan) writeNode(tw *textWriter, n Node, depth int) {
@@ -87,7 +87,8 @@ func (p *Plan) writeNode(tw *textWriter, n Node, depth int) {
 
 	for _, cmd := range commandText(n) {
 		// A multi-line command is printed as a block, indented under its label.
-		tw.printf("%s%s\n", detail, strings.ReplaceAll(cmd, "\n", "\n"+detail+"  "))
+		// Secrets are hidden before indenting, which would change a multi-line value.
+		tw.printf("%s%s\n", detail, strings.ReplaceAll(tw.hide(cmd), "\n", "\n"+detail+"  "))
 	}
 
 	if n.If != "" {

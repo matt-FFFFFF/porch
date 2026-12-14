@@ -1,14 +1,14 @@
 🏗️  Porch · demo
 ████████████████████████ 5/5 · ⚡ 0  ✅ 3  ❌ 1  ⏩ 1 · 00:07
-╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│├── ✅ build (1s)                                                                                 │
-│├── ✅ each                                                                                       │
-││   └── ✅ [a]                                                                                    │
-││       └── ✅ lint (1s)                                                                          │
-│├── ❌ checks                                                                                     │
-││   ├── ❌ unit (4s)                                       │ FAIL: TestThing                      │
-││   └── ✅ db (4s)                                                                                │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭────────────────────────────────────────────────╮╭────────────────────────────────────────────────╮
+│  ├── ✅ build (1s)                             ││unit · failed · following                       │
+│  ├── ✅ each                                   ││FAIL: TestThing                                 │
+│  │   └── ✅ [a]                                ││                                                │
+│  │       └── ✅ lint (1s)                      ││                                                │
+│  ├── ❌ checks                                 ││                                                │
+│› │   ├── ❌ unit (4s)       │ FAIL: TestThing  ││                                                │
+│  │   └── ✅ db (4s)                            ││                                                │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
 ╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
 │❌ First failure: checks › unit                                                                   │
 │cwd      .                                                                                        │
@@ -16,5 +16,5 @@
 │error    FAIL: TestThing                                                                          │
 │y copy the command and stderr                                                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-⚠️  Finished with errors, press q to see full details
-↑/↓ or j/k to scroll, PgUp/PgDn for pages, q to quit
+⚠️  Finished with errors, press e for the failures, q to see full details
+↑/↓ move • ←/→ fold • tab switch pane • e next failure • y copy failure • F filter • / search …

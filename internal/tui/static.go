@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/matt-FFFFFF/porch/internal/plan"
@@ -21,6 +22,18 @@ import (
 func NewPlanModel(p *plan.Plan, opts ...Option) *Model {
 	m := NewModel(p, time.Time{}, opts...)
 	m.static = true
+	m.autoSelect = false
+
+	// Nothing runs, so there is no output, nothing fails and Ctrl+C only closes the preview: the
+	// tree's keys stay, the others go (and leave the help).
+	for _, k := range []*key.Binding{
+		&m.keys.SwitchPane, &m.keys.ShowOutput, &m.keys.NextFailure, &m.keys.Filter, &m.keys.Copy,
+		&m.keys.Follow, &m.keys.Search, &m.keys.NextMatch, &m.keys.PrevMatch,
+	} {
+		k.SetEnabled(false)
+	}
+
+	m.keys.Interrupt.SetHelp("ctrl+c", "quit")
 	m.resize(m.width, m.height)
 
 	return m
@@ -46,6 +59,8 @@ func ShowPlan(ctx context.Context, p *plan.Plan, mask func(string) string) error
 func WritePlan(w io.Writer, p *plan.Plan, mask func(string) string, width int) error {
 	m := NewPlanModel(p, WithMask(mask))
 	m.viewport.Width = max(width, 1)
+	m.rows = m.visibleRows()
+	m.selected = "" // No cursor: nothing can be selected in print.
 
 	var b strings.Builder
 

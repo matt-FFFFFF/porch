@@ -102,3 +102,30 @@ func TestPlanModel_QuitKeys(t *testing.T) {
 		assert.Equal(t, tea.QuitMsg{}, cmd(), key.String())
 	}
 }
+
+
+// The plan preview keeps the tree's keys, and has no output pane: the keys for it do nothing.
+func TestPlanModel_Keys(t *testing.T) {
+	t.Parallel()
+
+	m := NewPlanModel(staticPlan(t))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+
+	first := m.selected
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("j")})
+	assert.NotEqual(t, first, m.selected, "j moves the selection")
+
+	for _, k := range []tea.KeyMsg{
+		{Type: tea.KeyTab}, {Type: tea.KeyEnter}, {Type: tea.KeyRunes, Runes: []rune("/")},
+	} {
+		_, cmd := m.Update(k)
+		assert.Nil(t, cmd, k.String())
+		assert.Equal(t, paneTree, m.focus, k.String())
+		assert.False(t, m.searching, k.String())
+	}
+
+	view := m.View()
+	assert.NotContains(t, view, "following", "no output pane")
+	assert.NotContains(t, view, "switch pane")
+	assert.Len(t, strings.Split(view, "\n"), 24)
+}

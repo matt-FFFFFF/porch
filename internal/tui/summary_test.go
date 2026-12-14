@@ -292,3 +292,52 @@ func TestModel_CopyFailure(t *testing.T) {
 	m.Update(copiedMsg{err: errors.New("broken pipe")})
 	assert.Contains(t, m.View(), "copy failed: broken pipe")
 }
+
+
+// The summary fits the two-pane layout and the narrow one, where one pane shows at a time: the
+// view is as high as the terminal.
+//
+//nolint:paralleltest // The colour profile is global.
+func TestView_SummaryLayouts(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	for _, size := range []struct{ width, height int }{{120, 30}, {100, 24}, {89, 30}, {70, 20}, {60, 14}} {
+		m := NewModel(summaryPlan(t), t0, WithMask(maskSecret))
+		m.now = func() time.Time { return t0.Add(3 * time.Second) }
+		m.Update(tea.WindowSizeMsg{Width: size.width, Height: size.height})
+		failedRun(m)
+
+		view := m.View()
+		assert.Len(t, strings.Split(view, "\n"), size.height, "%dx%d\n%s", size.width, size.height, view)
+		assert.Contains(t, view, "First failure", "%dx%d", size.width, size.height)
+
+		if size.width == 70 {
+			assertGolden(t, "summary_narrow", view)
+		}
+	}
+}
+
+// When the run fails, the first failure is selected and shown: the batches above it are expanded
+// and a filter that hides it is cleared, so the output pane shows its output.
+func TestModel_SummarySelectsFirstFailure(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(summaryPlan(t), t0)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	// Collapse the batch, then show only running nodes.
+	m.selected, m.autoSelect = "1", false
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("h")})
+	require.True(t, m.collapse["1"])
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("F")})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("F")})
+	require.Equal(t, filterRunning, m.filter)
+
+	failedRun(m)
+
+	assert.Equal(t, "1/0", m.selected)
+	assert.False(t, m.collapse["1"], "the batch above it is expanded")
+	assert.Equal(t, filterAll, m.filter, "the filter that hid it is cleared")
+	assert.Equal(t, "1/0", m.logNode, "the output pane shows its output")
+	assert.True(t, m.keys.Copy.Enabled())
+}

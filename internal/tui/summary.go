@@ -19,7 +19,6 @@ const (
 	summaryCommandLines = 3 // The lines of a multi-line command the summary shows.
 	summaryFieldWidth   = 9 // The width of the field names in the summary.
 	minTreeLines        = 3 // The tree keeps at least this many lines when the summary is shown.
-	tabWidth            = 4
 )
 
 // summary is the panel shown under the tree once a run has finished with a failure. It is about the
@@ -83,7 +82,8 @@ func (s *State) Path(n *Node) []string {
 	return out
 }
 
-// showSummary picks the failure the summary is about, once the run is over, and scrolls the tree to it.
+// showSummary picks the failure the summary is about, once the run is over, and selects it, so the
+// output pane shows its output; y can copy it from then on.
 func (m *Model) showSummary() {
 	n, ok := m.state.FirstFailure()
 	if !ok {
@@ -91,19 +91,11 @@ func (m *Model) showSummary() {
 	}
 
 	m.summary.id = n.ID
+	m.keys.Copy.SetEnabled(true)
+	m.selected = n.ID
+	m.autoSelect = false
+	m.reveal(n)
 	m.resize(m.width, m.height)
-
-	line, found := 0, false
-
-	m.state.Walk(func(w *Node, _ int, _ bool) {
-		if found = found || w.ID == n.ID; !found {
-			line++
-		}
-	})
-
-	if found && (line < m.viewport.YOffset || line >= m.viewport.YOffset+m.viewport.Height) {
-		m.viewport.SetYOffset(line - m.viewport.Height/2) //nolint:mnd // Centre it.
-	}
 }
 
 // summaryHeight returns the number of lines the summary takes, with its border, 0 without one.
@@ -135,11 +127,8 @@ func (m *Model) summaryLines() []string {
 		return nil
 	}
 
-	room := m.height - headerLines - footerLines - 2*borderSize - minTreeLines
-	if m.signalCount > 0 {
-		room--
-	}
-
+	// The panes keep their borders and minTreeLines rows; the summary's box takes a border too.
+	room := m.height - m.baseChromeHeight() - (borderSize + minTreeLines) - borderSize
 	if room < minTreeLines {
 		return nil
 	}

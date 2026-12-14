@@ -22,7 +22,8 @@ type Runner struct {
 }
 
 // NewRunner returns a runner for a run of the plan that started at start. Signals porch receives
-// while ctx lasts are shown. mask masks the text it shows (see WithMask); opts configure the model further.
+// while ctx lasts are shown. mask masks the text it shows (see WithMask); opts configure the model
+// further, e.g. WithOutput and WithMaskEnv. y copies to the clipboard through stdout.
 func NewRunner(ctx context.Context, p *plan.Plan, start time.Time, mask func(string) string, opts ...Option) *Runner {
 	m := NewModel(p, start, append([]Option{WithMask(mask), WithClipboard(os.Stdout)}, opts...)...)
 	m.signals = signalbroker.New(ctx)

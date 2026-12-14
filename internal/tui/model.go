@@ -17,6 +17,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/lipgloss/table"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/matt-FFFFFF/porch/internal/signalbroker"
@@ -159,10 +160,15 @@ func (cn *CommandNode) GetDisplayInfo() (CommandStatus, string, string, string, 
 
 // Model represents the TUI application state.
 type Model struct {
-	ctx       context.Context
-	reporter  progress.Reporter
-	rootNode  *CommandNode
-	nodeMap   map[string]*CommandNode // Maps path strings to nodes for quick lookup
+	ctx      context.Context
+	reporter progress.Reporter
+	rootNode *CommandNode
+	nodeMap  map[string]*CommandNode // Maps node keys (see nodeKey) to nodes for quick lookup
+	// pathNodes maps label paths to the nodes with that path, which can be several (#72).
+	pathNodes map[string][]*CommandNode
+	// claimed holds the nodes that belong to a plan node ID, so a second command with the same
+	// label path gets a node of its own.
+	claimed   map[*CommandNode]bool
 	width     int
 	height    int
 	quitting  bool
@@ -249,9 +255,11 @@ func NewStyles() *Styles {
 // NewModel creates a new TUI model.
 func NewModel(ctx context.Context) *Model {
 	model := &Model{
-		ctx:      ctx,
-		rootNode: NewCommandNode([]string{}, "Root"),
-		nodeMap:  make(map[string]*CommandNode),
+		ctx:       ctx,
+		rootNode:  NewCommandNode([]string{}, "Root"),
+		nodeMap:   make(map[string]*CommandNode),
+		pathNodes: make(map[string][]*CommandNode),
+		claimed:   make(map[*CommandNode]bool),
 		viewport: viewport.New(
 			defaultViewportWidth,
 			defaultViewportHeight), // Default size, will be updated on window resize
@@ -297,22 +305,84 @@ func pathToString(path []string) string {
 	return strings.Join(path, "/")
 }
 
+// nodeIDKeyPrefix starts the key of a node that has a plan node ID, so it cannot clash with a label path.
+const nodeIDKeyPrefix = "\x00id:"
+
+// nodeKey returns the key of the node for an event: its plan node ID when it has one, which is
+// unique in the run, otherwise its label path.
+func nodeKey(path []string, nodeID string) string {
+	if nodeID != "" {
+		return nodeIDKeyPrefix + nodeID
+	}
+
+	return pathToString(path)
+}
+
+// parentNodeID returns the plan node ID of the batch the node with the given ID is in, or "" for the root.
+func parentNodeID(id string) string {
+	if id == plan.RootID {
+		return ""
+	}
+
+	i := strings.LastIndex(id, "/")
+	if i < 0 {
+		return plan.RootID
+	}
+
+	return id[:i]
+}
+
 // getOrCreateNode safely gets or creates a command node and ensures the full hierarchy exists.
+// Nodes are keyed by label path; see getOrCreateNodeID for nodes with a plan node ID.
 func (m *Model) getOrCreateNode(path []string, name string) *CommandNode {
+	return m.getOrCreateNodeID(path, "", name)
+}
+
+// getOrCreateNodeID gets or creates the node for a command. A command with a plan node ID has its
+// own node even when another command has the same label path, and is put under its batch's node.
+func (m *Model) getOrCreateNodeID(path []string, nodeID, name string) *CommandNode {
 	m.mutex.Lock()
 	defer m.mutex.Unlock()
 
-	pathKey := pathToString(path)
-	if node, exists := m.nodeMap[pathKey]; exists {
+	key := nodeKey(path, nodeID)
+	if node, exists := m.nodeMap[key]; exists {
 		return node
+	}
+
+	pathKey := pathToString(path)
+
+	if nodeID != "" {
+		// A node made for this path before, as the parent of a command that reported first,
+		// is this command's node unless another command has claimed it.
+		if node, exists := m.nodeMap[pathKey]; exists && !m.claimed[node] {
+			m.claimed[node] = true
+			m.nodeMap[key] = node
+
+			return node
+		}
+	}
+
+	node := NewCommandNode(path, name)
+	m.nodeMap[key] = node
+	m.pathNodes[pathKey] = append(m.pathNodes[pathKey], node)
+
+	if nodeID != "" {
+		m.claimed[node] = true
+
+		// Children that have no node ID find their parent by path.
+		if _, exists := m.nodeMap[pathKey]; !exists {
+			m.nodeMap[pathKey] = node
+		}
+
+		if parent, ok := m.nodeMap[nodeKey(nil, parentNodeID(nodeID))]; ok && len(path) > 1 {
+			parent.Children = append(parent.Children, node)
+
+			return node
+		}
 	}
 
 	// Ensure all parent nodes exist
 	m.ensureParentNodes(path)
-
-	// Create new node
-	node := NewCommandNode(path, name)
-	m.nodeMap[pathKey] = node
 
 	// Add to parent's children
 	if len(path) > 1 {
@@ -350,6 +420,7 @@ func (m *Model) ensureParentNodes(path []string) {
 			parentName := parentPath[len(parentPath)-1]
 			parentNode := NewCommandNode(parentPath, parentName)
 			m.nodeMap[parentKey] = parentNode
+			m.pathNodes[parentKey] = append(m.pathNodes[parentKey], parentNode)
 
 			// Add to its parent
 			if len(parentPath) > 1 {
@@ -380,15 +451,15 @@ func (m *Model) processProgressEvent(event progress.Event) tea.Cmd {
 
 	switch event.Type {
 	case progress.EventStarted:
-		node := m.getOrCreateNode(event.CommandPath, commandName)
+		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
 		node.UpdateStatus(StatusRunning)
 
 	case progress.EventCompleted:
-		node := m.getOrCreateNode(event.CommandPath, commandName)
+		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
 		node.UpdateStatus(StatusSuccess)
 
 	case progress.EventFailed:
-		node := m.getOrCreateNode(event.CommandPath, commandName)
+		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
 		node.UpdateStatus(StatusFailed)
 
 		// Set error message from either stderr output or error message
@@ -401,14 +472,14 @@ func (m *Model) processProgressEvent(event progress.Event) tea.Cmd {
 		}
 
 	case progress.EventProgress:
-		node := m.getOrCreateNode(event.CommandPath, commandName)
+		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
 		// Update the node with the latest output
 		if event.Data.OutputLine != "" {
 			node.UpdateOutput(event.Data.OutputLine)
 		}
 
 	case progress.EventCancelled:
-		node := m.getOrCreateNode(event.CommandPath, commandName)
+		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
 		node.UpdateStatus(StatusCancelled)
 
 		if event.Data.Error != nil {
@@ -416,7 +487,7 @@ func (m *Model) processProgressEvent(event progress.Event) tea.Cmd {
 		}
 
 	case progress.EventSkipped:
-		node := m.getOrCreateNode(event.CommandPath, commandName)
+		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
 		node.UpdateStatus(StatusSkipped)
 
 		if event.Data.OutputLine != "" {
@@ -616,9 +687,10 @@ func (m *Model) updateNodeErrorsFromResults(basePath []string, results runbatch.
 			commandPath = append(basePath, result.Label)
 		}
 
-		// Find the corresponding node
-		pathKey := pathToString(commandPath)
-		if node, exists := m.nodeMap[pathKey]; exists {
+		// Find the corresponding node. Results carry no node ID, so a result is matched by its label
+		// path, and only when one node has that path; the others got their errors from their events.
+		if nodes := m.pathNodes[pathToString(commandPath)]; len(nodes) == 1 {
+			node := nodes[0]
 			// Update error message if this result has a specific error
 			if result.Error != nil && result.Status.IsFailure() {
 				// Only update if we have a more specific error than the generic one

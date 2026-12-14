@@ -49,7 +49,36 @@ func Finalize(name string, maskEnv []string, root *Node) (*Plan, error) {
 
 	p.lookup()
 
+	if err := p.checkIDSecrets(); err != nil {
+		return nil, err
+	}
+
 	return p, nil
+}
+
+// checkIDSecrets returns ErrSecretInPlan when a command's id contains the value of a masked
+// variable. IDs are not masked where they appear, such as the nodeId of --events, so such an id
+// is refused when the plan is made.
+func (p *Plan) checkIDSecrets() error {
+	values := p.maskedValues()
+	if len(values) == 0 {
+		return nil
+	}
+
+	all := allValues(values)
+
+	for _, n := range p.Nodes {
+		for name, vs := range values {
+			for _, v := range vs {
+				if strings.Contains(n.LocalID, v) {
+					return fmt.Errorf("%w: the id of command %q contains the value of masked variable %s; use another id",
+						ErrSecretInPlan, hideSecrets(strings.Join(n.LabelPath, " > "), all), name)
+				}
+			}
+		}
+	}
+
+	return nil
 }
 
 // add appends n and, depth first, its children to the plan. n's ID and label path are set.

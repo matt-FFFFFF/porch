@@ -71,8 +71,8 @@ const minSecretLen = 4
 func (p *Plan) maskedValues() map[string][]string {
 	out := map[string][]string{}
 
-	add := func(name, v string) {
-		for _, s := range secretParts(v) {
+	add := func(name string, parts []string) {
+		for _, s := range parts {
 			if !slices.Contains(out[name], s) {
 				out[name] = append(out[name], s)
 			}
@@ -80,12 +80,15 @@ func (p *Plan) maskedValues() map[string][]string {
 	}
 
 	for _, name := range p.MaskEnv {
-		add(name, os.Getenv(name))
+		// porch's own environment is not interpolated, so its value is looked for whole.
+		if v := os.Getenv(name); len(v) >= minSecretLen {
+			add(name, []string{v})
+		}
 
 		for _, n := range p.Nodes {
 			for k, v := range n.Env {
 				if envNameEqual(k, name) {
-					add(name, v)
+					add(name, secretParts(v))
 				}
 			}
 		}

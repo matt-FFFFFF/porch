@@ -573,3 +573,44 @@ func TestModel_CopyKeepsCommandVerbatim(t *testing.T) {
 	cmd()
 	assert.Equal(t, ansi.SetSystemClipboard(command+"\n\nboom"), clip.String())
 }
+
+// Removing a control or an escape sequence can join the parts of a masked value: what is drawn and
+// copied is masked again afterwards.
+func TestModel_SplitSecretsStayMasked(t *testing.T) {
+	t.Parallel()
+
+	mask := func(s string) string { return strings.ReplaceAll(s, "hunter22", "***") }
+
+	p := summaryPlan(t)
+	for i := range p.Nodes {
+		if p.Nodes[i].Label == unitLabel {
+			p.Nodes[i].Label = "unit hunt\x07er22"
+			p.Nodes[i].Spec = &plan.ShellSpec{CommandLine: "login hunt\x1b[0mer22"}
+			p.Nodes[i].Env["PASS"] = "hunt\x07er22"
+		}
+	}
+
+	clip := new(bytes.Buffer)
+	m := NewModel(p, t0, WithMask(mask), WithClipboard(clip))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	unit := fin("1/0", 3*time.Second, runbatch.ResultStatusError)
+	unit.Cwd = "/work/hunt\x07er22"
+	unit.Stderr = "token hunt\x1b[31mer22\n"
+	send(m, unit, fin(plan.RootID, 3*time.Second, runbatch.ResultStatusError))
+	m.Update(runDoneMsg{})
+
+	view := m.View()
+	assert.Contains(t, view, "First failure: checks › unit ***")
+	assert.Contains(t, view, "+PASS=***")
+	assert.Contains(t, view, "login ***")
+	assert.Contains(t, view, "token ***")
+	assert.Contains(t, view, "/work/***")
+	assert.NotContains(t, ansi.Strip(view), "hunter22")
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	require.NotNil(t, cmd)
+	cmd()
+	assert.Equal(t, ansi.SetSystemClipboard("login hunt\x1b[0mer22\n\ntoken ***"), clip.String(),
+		"the command is copied as written, its secret not joined; stderr is stripped, then masked")
+}

@@ -153,18 +153,18 @@ func (m *Model) summaryLines() []string {
 	width := max(m.width-borderSize, 1)
 
 	// Each field is one row: a value is split into lines before it gets here (see prefixed), masked,
-	// and made safe to draw (oneLine), so the row is no wider than it is measured.
+	// and made safe to draw (safe), so the row is no wider than it is measured.
 	field := func(name, value string, style lipgloss.Style) string {
-		value = oneLine(value)
+		value = m.safe(value)
 
 		return m.styles.Help.Render(fmt.Sprintf("%-*s", summaryFieldWidth, name)) + style.Render(value)
 	}
 
 	// Labels are masked whole, then their line breaks escaped, so the title is one row.
-	title := "❌ First failure: " + oneLine(m.mask(strings.Join(m.state.Path(n), " › ")))
+	title := "❌ First failure: " + m.safe(strings.Join(m.state.Path(n), " › "))
 	if n.ID == m.state.Root {
 		// Only the run itself failed: no command did.
-		title = "❌ Run failed: " + oneLine(m.mask(n.Label))
+		title = "❌ Run failed: " + m.safe(n.Label)
 	}
 
 	if n.ExitCode != 0 {
@@ -187,8 +187,9 @@ func (m *Model) summaryLines() []string {
 
 	// The output: the end of stderr, which says last what went wrong, or else the error.
 	output := func(limit int) []string {
-		// Masked before its lines are trimmed, so a masked value that ends in a space still matches.
-		if stderr := tailLines(m.mask(n.Stderr), limit); stderr != "" {
+		// Masked before its lines are trimmed, so a masked value that ends in a space still matches,
+		// and again once escape sequences are stripped, which can join the parts of one.
+		if stderr := tailLines(m.mask(ansi.Strip(m.mask(n.Stderr))), limit); stderr != "" {
 			return prefixed("stderr", stderr, limit, field, m.styles.Error)
 		}
 
@@ -286,7 +287,7 @@ func envDiffText(diff []plan.EnvChange, mask func(string) string) string {
 	parts := make([]string, 0, len(diff))
 
 	for _, c := range diff {
-		value := "=" + oneLine(mask(c.Value))
+		value := "=" + mask(oneLine(mask(c.Value)))
 		if c.Masked {
 			value = "=" + plan.Masked
 		}
@@ -339,7 +340,8 @@ func (m *Model) copyText(n *Node) string {
 		}
 	}
 
-	switch stderr := strings.TrimSpace(ansi.Strip(m.mask(n.Stderr))); {
+	// Masked again once escape sequences are stripped, which can join the parts of a masked value.
+	switch stderr := strings.TrimSpace(m.mask(ansi.Strip(m.mask(n.Stderr)))); {
 	case stderr != "":
 		parts = append(parts, stderr)
 	case strings.TrimSpace(n.Message) != "":

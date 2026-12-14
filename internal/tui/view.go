@@ -139,7 +139,7 @@ func (m *Model) renderFooter() string {
 func (m *Model) renderTitle() string {
 	title := "🏗️  Porch"
 	if m.name != "" {
-		title += " · " + oneLine(m.mask(m.name))
+		title += " · " + m.safe(m.name)
 	}
 
 	return m.styles.Title.Render(title)
@@ -193,7 +193,7 @@ func (m *Model) renderStatus() string {
 	case m.state.Failed() && !m.failureShown():
 		// Only the run itself failed, as when a foreach at the root cannot list its items: the tree
 		// has no row for it, and the summary no room, so say why here.
-		status = m.styles.Failed.Render(ansi.Truncate("⚠️  Run failed: "+oneLine(m.mask(m.rootMessage()))+
+		status = m.styles.Failed.Render(ansi.Truncate("⚠️  Run failed: "+m.safe(m.rootMessage())+
 			", press q to see full details", max(m.width, 1), "…"))
 	case m.state.Failed():
 		status = m.styles.Failed.Render("⚠️  Finished with errors, press e for the failures, q to see full details")
@@ -254,11 +254,11 @@ func (m *Model) treeLine(r row) string {
 	icon, style := m.look(n)
 
 	mark := strings.Repeat(" ", lipgloss.Width(cursorMark))
-	label := style.Render(oneLine(m.mask(n.Label)))
+	label := style.Render(m.safe(n.Label))
 
 	if n.ID == m.selected {
 		mark = cursorMark
-		label = m.styles.Selected.Inherit(style).Render(oneLine(m.mask(n.Label)))
+		label = m.styles.Selected.Inherit(style).Render(m.safe(n.Label))
 	}
 
 	line := mark + m.styles.TreeBranch.Render(r.prefix) + icon + " " + label
@@ -320,7 +320,7 @@ func (m *Model) detail(n *Node) string {
 		return ""
 	}
 
-	return style.Render(oneLine(m.mask(text)))
+	return style.Render(m.safe(text))
 }
 
 // detailText returns the text of the node's detail column and its style.
@@ -355,6 +355,13 @@ func (m *Model) detailText(n *Node) (string, lipgloss.Style) {
 	return "", m.styles.Output
 }
 
+// safe returns text from the configuration or the run, masked and made safe to draw on one row:
+// masked whole first (a masked value can span lines), then without controls (oneLine), then masked
+// again, as removing a control or an escape sequence can join the parts of a masked value.
+func (m *Model) safe(s string) string {
+	return m.mask(oneLine(m.mask(s)))
+}
+
 // lineBreaks escapes line breaks as \n and \r (see oneLine).
 var lineBreaks = strings.NewReplacer("\n", `\n`, "\r", `\r`, "\t", strings.Repeat(" ", tabWidth))
 
@@ -362,6 +369,9 @@ var lineBreaks = strings.NewReplacer("\n", `\n`, "\r", `\r`, "\t", strings.Repea
 // a command or a value. Escape sequences (which could set the clipboard or move the cursor) and
 // other control characters are removed, line breaks are shown as \n and \r, and tabs become
 // spaces. Mask the text first: a masked value can span lines, or hold what is removed here.
+//
+// Removing controls can join the parts of a secret ("hunt\aer22"): use Model.safe, which masks the
+// text again afterwards.
 func oneLine(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r < ' ' || r == 0x7f || r >= 0x80 && r < 0xa0 { // C0, DEL and C1 controls.

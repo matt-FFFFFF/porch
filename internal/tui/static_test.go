@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/muesli/termenv"
@@ -213,5 +214,30 @@ func TestWritePlan_FitsWidth(t *testing.T) {
 		for _, l := range strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n") {
 			assert.LessOrEqual(t, lipgloss.Width(l), width, "%d: %q", width, l)
 		}
+	}
+}
+
+// The preview masks what removing controls joins, interactive and printed.
+func TestPlan_SplitSecretsStayMasked(t *testing.T) {
+	t.Parallel()
+
+	mask := func(s string) string { return strings.ReplaceAll(s, "hunter22", "***") }
+
+	cmd := planNode(plan.TypeShell, "login hunt\x07er22")
+	cmd.Spec = &plan.ShellSpec{CommandLine: "login hunt\x1b[1mer22"}
+
+	p, err := plan.Finalize("split hunt\x07er22", nil, planNode(plan.TypeSerial, "root", cmd))
+	require.NoError(t, err)
+
+	m := NewPlanModel(p, WithMask(mask))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+
+	var b strings.Builder
+	require.NoError(t, WritePlan(&b, p, mask, 120))
+
+	for name, out := range map[string]string{"view": m.View(), "print": b.String()} {
+		assert.NotContains(t, ansi.Strip(out), "hunter22", name)
+		assert.Contains(t, out, "split ***", name)
+		assert.Contains(t, out, "login ***", name)
 	}
 }

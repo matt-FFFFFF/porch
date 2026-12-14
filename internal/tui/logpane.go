@@ -531,7 +531,7 @@ func (m *Model) logTitle() string {
 		return m.styles.Title.Render("Output")
 	}
 
-	parts := []string{m.styles.Title.Render(oneLine(m.mask(n.Label))), n.Status.String()}
+	parts := []string{m.styles.Title.Render(m.safe(n.Label)), n.Status.String()}
 
 	if m.query != "" {
 		parts = append(parts, fmt.Sprintf("/%s %d/%d", m.query, min(m.match+1, len(m.matches)), len(m.matches)))

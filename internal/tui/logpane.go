@@ -42,8 +42,12 @@ type logRenderMsg struct{}
 
 // logLine is a line of output, cleaned up to be drawn (see cleanLine).
 type logLine struct {
-	text string
-	// masked is text masked, as it is drawn; lower is masked without escape sequences, in lower
+	// raw is the line as it was written, from its last carriage return. Lines are masked again
+	// from it, as a value masked during the run can hold what cleaning changes, such as a tab. It
+	// is a second copy of each line next to masked; a line is bounded by the output's chunks and
+	// maxPartialLine, and the buffer by 2*maxLogLines lines.
+	raw string
+	// masked is raw masked and cleaned up, as it is drawn; lower is masked without escape sequences, in lower
 	// case, as searches see it. Both are kept so a redraw need not mask every line again.
 	masked, lower string
 	ready         bool // masked and lower are set.
@@ -54,15 +58,16 @@ type logLine struct {
 
 // newLogLine returns a line of output, cleaned up and masked with mask.
 func newLogLine(text string, stderr bool, mask func(string) string) logLine {
-	l := logLine{text: cleanLine(text), stderr: stderr}
+	l := logLine{raw: lastRedraw(text), stderr: stderr}
 	l.remask(mask)
 
 	return l
 }
 
-// remask masks the line again with mask, and reports whether that changed it.
+// remask masks the line again with mask, and reports whether that changed it. The line as written
+// is masked, then cleaned up, then masked again, as cleaning can join the parts of a masked value.
 func (l *logLine) remask(mask func(string) string) bool {
-	masked := maskANSI(l.text, mask)
+	masked := maskANSI(sanitize(mask(l.raw), true), mask)
 	if l.ready && masked == l.masked {
 		return false
 	}
@@ -193,27 +198,46 @@ func (b *logBuffer) all() []logLine {
 }
 
 // cleanLine makes a line of output safe to draw in a pane: only the text after its last carriage
-// return is kept, as a terminal would show a line that redraws itself, tabs become spaces, and
-// escape sequences other than colours and other control characters are removed, as they would move
-// the cursor out of the pane. A line that sets colours ends by resetting them.
+// return is kept, as a terminal would show a line that redraws itself, and the rest is sanitized
+// (see sanitize), keeping colours.
 func cleanLine(line string) string {
+	return sanitize(lastRedraw(line), true)
+}
+
+// lastRedraw returns what a terminal shows of a line that redraws itself with carriage returns: the
+// text after the last one that has text after it.
+func lastRedraw(line string) string {
 	line = strings.TrimRight(line, "\r")
 	if i := strings.LastIndexByte(line, '\r'); i >= 0 {
 		line = line[i+1:]
 	}
 
+	return line
+}
+
+// sanitize removes from text what would make a terminal do something other than show it: escape
+// sequences and control characters, in their 7-bit (ESC [) and 8-bit (C1, as a byte or a UTF-8
+// rune) forms, and bytes that are not UTF-8. Tabs become spaces. With keepSGR, sequences that only
+// set colours are kept, and the text ends by resetting them.
+func sanitize(text string, keepSGR bool) string {
 	var (
 		b      strings.Builder
 		styled bool
 	)
 
-	for i := 0; i < len(line); {
-		c := line[i]
+	for i := 0; i < len(text); {
+		c := text[i]
+
+		if code, size, ok := c1At(text, i); ok {
+			i += c1Sequence(text[i:], code, size)
+
+			continue
+		}
 
 		switch {
 		case c == esc:
-			seq, n := escapeSequence(line[i:])
-			if seq != "" {
+			seq, n := escapeSequence(text[i:])
+			if seq != "" && keepSGR {
 				b.WriteString(seq)
 
 				styled = true
@@ -226,10 +250,17 @@ func cleanLine(line string) string {
 			i++
 		case c < ' ' || c == 0x7f:
 			i++
-		default:
+		case c < utf8.RuneSelf:
 			b.WriteByte(c)
 
 			i++
+		default:
+			r, n := utf8.DecodeRuneInString(text[i:])
+			if r != utf8.RuneError || n > 1 {
+				b.WriteString(text[i : i+n])
+			}
+
+			i += n
 		}
 	}
 
@@ -238,6 +269,76 @@ func cleanLine(line string) string {
 	}
 
 	return b.String()
+}
+
+// C1 control codes that begin a sequence.
+const (
+	c1DCS = 0x90 // Device control string.
+	c1SOS = 0x98 // Start of string.
+	c1CSI = 0x9b // Control sequence introducer.
+	c1ST  = 0x9c // String terminator.
+	c1OSC = 0x9d // Operating system command.
+	c1PM  = 0x9e // Privacy message.
+	c1APC = 0x9f // Application program command.
+
+	c1First, c1Last = 0x80, 0x9f
+	utf8C1Lead      = 0xc2 // The first byte of U+0080 to U+009F in UTF-8.
+)
+
+// c1At reports whether text has a C1 control at i, as the byte itself (which UTF-8 never starts a
+// rune with) or as its UTF-8 rune, U+0080 to U+009F, and returns its code and size.
+func c1At(text string, i int) (byte, int, bool) {
+	switch c := text[i]; {
+	case c >= c1First && c <= c1Last:
+		return c, 1, true
+	case c == utf8C1Lead && i+1 < len(text) && text[i+1] >= c1First && text[i+1] <= c1Last:
+		return text[i+1], 2, true //nolint:mnd // The two bytes of the rune.
+	default:
+		return 0, 0, false
+	}
+}
+
+// c1Sequence returns the number of bytes the C1 control code at the start of text takes, with the
+// sequence it begins: the parameters of a CSI, or the string of an OSC, DCS, SOS, PM or APC up to its
+// terminator (ST, BEL or ESC \).
+func c1Sequence(text string, code byte, size int) int {
+	switch code {
+	case c1CSI:
+		for i := size; i < len(text); i++ {
+			switch c := text[i]; {
+			case c >= '@' && c <= '~':
+				return i + 1
+			case c < ' ' || c > '?':
+				// Not a control sequence: only the CSI is dropped.
+				return i
+			}
+		}
+
+		return len(text)
+	case c1OSC, c1DCS, c1SOS, c1PM, c1APC:
+		return size + stringLength(text[size:])
+	default:
+		return size
+	}
+}
+
+// stringLength returns the length of a control string up to and with its terminator: BEL, ST as
+// a byte or a rune, or ESC \; or the length of s if it has none.
+func stringLength(s string) int {
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == bel:
+			return i + 1
+		case s[i] == esc && i+1 < len(s) && s[i+1] == '\\':
+			return i + 2 //nolint:mnd // ESC \.
+		}
+
+		if code, size, ok := c1At(s, i); ok && code == c1ST {
+			return i + size
+		}
+	}
+
+	return len(s)
 }
 
 // escapeSequence reads the escape sequence at the start of s and returns it if it only sets colours
@@ -270,19 +371,9 @@ func escapeSequence(s string) (string, int) {
 		}
 
 		return "", len(s)
-	case ']', 'P', '_', '^':
-		// An operating system command or a string, ended by BEL or ESC \.
-		for i := 2; i < len(s); i++ {
-			if s[i] == bel {
-				return "", i + 1
-			}
-
-			if s[i] == esc && i+1 < len(s) && s[i+1] == '\\' {
-				return "", i + 2 //nolint:mnd // ESC \.
-			}
-		}
-
-		return "", len(s)
+	case ']', 'P', '_', '^', 'X':
+		// An operating system command or a string, ended by BEL or ST.
+		return "", 2 + stringLength(s[2:]) //nolint:mnd // ESC and the byte after it.
 	default:
 		return "", 2 //nolint:mnd // ESC and the byte after it.
 	}

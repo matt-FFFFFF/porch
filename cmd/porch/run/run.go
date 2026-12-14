@@ -571,8 +571,6 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 	}
 
 	// Execute with TUI or regular mode based on flag
-	var res runbatch.Results
-
 	var execErr error
 
 	switch cmd.Bool(tuiFlag) {
@@ -586,23 +584,21 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		tuiCtx := ctxlog.WithMask(ctxlog.NewForTUI(ctx, tuiLog), masks.Mask)
 
 		runner := tui.NewRunner(tuiCtx)
-		// The final results, set when the runnable finishes. Runner.Run can return provisional
-		// results before that when the run is cancelled.
-		var finalRes runbatch.Results
 
 		following := events != nil || tracing.Reporter() != nil
 
 		if following {
-			// The run is over when the runnable finishes, not when the user closes the TUI.
-			runner.OnFinished(func(r runbatch.Results) {
-				finalRes = r
+			// The run is over when the runnable finishes, not when the user closes the TUI. Every
+			// event has been reported by then, so the store holds the run's results.
+			runner.OnFinished(func(runbatch.Results) {
+				r := store.Results(p)
 
 				finishEvents(r)
 				finishTracing(r.OverallStatus().String())
 			})
 		}
 
-		res, execErr = runner.Run(tuiCtx, topRunnable, store)
+		_, execErr = runner.Run(tuiCtx, topRunnable, store)
 
 		_ = tuiLog.Close()
 
@@ -616,8 +612,6 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		if following {
 			select {
 			case <-runner.Done():
-				// Done is closed after the callback ran, so finalRes is set.
-				res = finalRes
 			case <-time.After(eventsDrainTimeout):
 			}
 		}
@@ -625,13 +619,18 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		// Run in standard mode
 		topRunnable.SetProgressReporter(store)
 
-		res = topRunnable.Run(ctx)
+		topRunnable.Run(ctx)
 	}
+
+	// The results shown and written are built from the run's events, which the store masked as
+	// they were reported. A node that had not finished when the TUI returned says so.
+	res := store.Results(p)
 
 	finishEvents(res)
 	finishTracing(res.OverallStatus().String())
 
-	// Labels, working directories and errors can contain masked values too (#74).
+	// Labels, working directories and errors can contain masked values too (#74). The store masked
+	// them with the values known when each event was reported; this adds those registered since.
 	res.Mask(masks.Mask)
 
 	var eventsErr error

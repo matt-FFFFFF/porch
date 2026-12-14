@@ -69,7 +69,7 @@ For comprehensive documentation, including:
 - Getting started guide and core concepts
 - Path inheritance and working directory resolution
 - Flow control (conditional execution, skip codes, error handling)
-- Complete command type reference (shell, pwsh, serial, parallel, foreachdirectory, copycwdtotemp)
+- Complete command type reference (shell, pwsh, service, serial, parallel, graph, foreachdirectory, copycwdtotemp)
 - Output control (LOG_LEVEL, stdout/stderr, color configuration)
 - Terminal User Interface (TUI) guide
 
@@ -660,6 +660,22 @@ This command is particularly useful for:
 - Testing builds without affecting the source directory
 - Creating clean environments for packaging
 - Isolating potentially destructive operations
+
+### 8. Service Commands (`service`)
+
+Start a long-running process, such as `dockerd` or a mock server, that later steps need. Porch runs the `ready` check until it exits 0 (or one of `ready.success_exit_codes`), retrying every `interval` for up to `timeout`, then continues. The service keeps running until its enclosing batch, or the whole run, ends; porch then stops it with SIGTERM, then SIGKILL after the grace period. A service that exits early or never becomes ready fails.
+
+```yaml
+- type: "service"
+  name: "Docker daemon"
+  command_line: "dockerd"
+  ready:
+    command_line: "docker info"
+    interval: "250ms"
+    timeout: "60s"
+```
+
+See [Service Command](https://matt-ffffff.github.io/porch/commands/service/) for details.
 
 ## ⚙️ Common Configuration Options
 

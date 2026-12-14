@@ -22,6 +22,23 @@ func cloneRunnable(r Runnable) Runnable {
 			prepare:          cmd.prepare, // creates fresh per-run state, so it can be shared
 			// sigCh is left nil - it will be initialized during run if needed
 		}
+	case *ServiceCommand:
+		var ready *ReadinessCheck
+
+		if cmd.Ready != nil {
+			r := *cmd.Ready
+			r.Args = slices.Clone(cmd.Ready.Args)
+			r.SuccessExitCodes = slices.Clone(cmd.Ready.SuccessExitCodes)
+			ready = &r
+		}
+
+		return &ServiceCommand{
+			BaseCommand: cloneBaseCommand(cmd.BaseCommand),
+			Path:        cmd.Path,
+			Args:        slices.Clone(cmd.Args),
+			OutputFile:  cmd.OutputFile,
+			Ready:       ready,
+		}
 	case *FunctionCommand:
 		return &FunctionCommand{
 			BaseCommand: cloneBaseCommand(cmd.BaseCommand),

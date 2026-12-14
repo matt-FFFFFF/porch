@@ -3,7 +3,7 @@ title = "Commands"
 weight = 2
 +++
 
-Porch provides seven built-in command types for different execution patterns. Each command type serves a specific purpose and has its own configuration options.
+Porch provides eight built-in command types for different execution patterns. Each command type serves a specific purpose and has its own configuration options.
 
 ## Overview
 
@@ -11,6 +11,7 @@ Porch provides seven built-in command types for different execution patterns. Ea
 | -------------------------------------- | -------------------------------------------- | -------------- |
 | [Shell](shell/)                        | Execute shell commands                       | Single         |
 | [PowerShell](pwsh/)                    | Execute PowerShell scripts                   | Single         |
+| [Service](service/)                    | Run a background service for later steps     | Single         |
 | [Serial](serial/)                      | Run commands sequentially                    | Container      |
 | [Parallel](parallel/)                  | Run commands concurrently                    | Container      |
 | [Graph](graph/)                        | Run commands as a dependency graph           | Container      |
@@ -23,6 +24,7 @@ Single commands execute a single task:
 
 - **[Shell](shell/)**: Execute any shell command or script
 - **[PowerShell](pwsh/)**: Execute PowerShell scripts (Windows, Linux, macOS)
+- **[Service](service/)**: Start a background service, wait until it is ready, and stop it when its batch ends
 
 ## Container Commands
 

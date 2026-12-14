@@ -69,9 +69,14 @@ func (l *logPathClaims) claim(path string) string {
 // when there is one, otherwise against porch's working directory. Without output_file, the
 // path is the command's label path under the log directory.
 func logFilePath(c *OSCommand, o *RunOptions) string {
+	return logFilePathFor(c, c.OutputFile, o)
+}
+
+// logFilePathFor returns the log file path for the runnable r with the given output_file, see logFilePath.
+func logFilePathFor(c Runnable, outputFile string, o *RunOptions) string {
 	switch {
-	case c.OutputFile != "":
-		p := c.OutputFile
+	case outputFile != "":
+		p := outputFile
 		if !filepath.IsAbs(p) && o.LogDir != "" {
 			p = filepath.Join(o.LogDir, p)
 		}

@@ -547,6 +547,15 @@ func (s *runningService) stop(ctx context.Context) {
 	s.stopOnce.Do(func() {
 		logger := ctxlog.Logger(ctx)
 
+		// A service that has already exited, but whose waiter has not recorded it yet, exited on its
+		// own: let the waiter record that before the stop is marked as intentional.
+		if processExited(s.ps.Pid) {
+			select {
+			case <-s.exited:
+			case <-time.After(serviceDrainWait):
+			}
+		}
+
 		s.stopping.Store(true)
 
 		if signalbroker.IsForceStopped(ctx) {

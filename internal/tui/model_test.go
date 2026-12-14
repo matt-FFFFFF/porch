@@ -304,3 +304,20 @@ func Test_formatColumn(t *testing.T) {
 		})
 	}
 }
+
+func TestModel_FailureDiagnostic(t *testing.T) {
+	model := NewModel(context.Background())
+	path := []string{"cmd"}
+
+	model.processProgressEvent(progress.Event{LabelPath: path, NodeID: "a", Kind: progress.KindStarted})
+	model.processProgressEvent(progress.Event{
+		LabelPath: path, NodeID: "a", Kind: progress.KindFinished, Status: "error",
+		Err: assert.AnError, Diagnostic: "missing file",
+	})
+
+	node := model.nodeMap[nodeKey(path, "a")]
+	require.NotNil(t, node)
+
+	_, _, _, errMsg, _, _ := node.GetDisplayInfo()
+	assert.Equal(t, "missing file", errMsg, "stderr's first line is preferred over the error")
+}

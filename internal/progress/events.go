@@ -30,6 +30,9 @@ type Event struct {
 	ExitCode int
 	// Err is the error the command or batch finished with, if any. Set for KindFinished.
 	Err error
+	// Diagnostic is the first line of a failed command's stderr, masked, if it wrote any.
+	// Set for KindFinished.
+	Diagnostic string
 	// Reason says why the node was skipped. Set for KindSkipped.
 	Reason string
 	// Duration is how long the node ran, zero if it never started. Set for KindFinished.

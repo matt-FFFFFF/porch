@@ -484,7 +484,11 @@ func (m *Model) processProgressEvent(event progress.Event) tea.Cmd {
 			node.UpdateStatus(StatusSuccess)
 		}
 
-		if event.Err != nil {
+		// Prefer the command's own explanation on stderr over porch's error.
+		switch {
+		case event.Diagnostic != "":
+			node.UpdateError(event.Diagnostic)
+		case event.Err != nil:
 			node.UpdateError(event.Err.Error())
 		}
 

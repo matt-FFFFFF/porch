@@ -434,3 +434,18 @@ func assertFileContent(t *testing.T, path, want string) {
 	require.NoError(t, err)
 	assert.Equal(t, want, string(data))
 }
+
+func TestOSCommand_FailureDiagnosticInEvent(t *testing.T) {
+	rep := &recordingReporter{}
+	cmd := shCmd("fails", "echo 'missing file' >&2; echo more >&2; exit 1")
+	cmd.SetProgressReporter(rep)
+
+	cmd.Run(testCtx(t, RunOptions{}))
+
+	events := rep.Events()
+	require.NotEmpty(t, events)
+
+	last := events[len(events)-1]
+	assert.Equal(t, progress.KindFinished, last.Kind)
+	assert.Equal(t, "missing file", last.Diagnostic)
+}

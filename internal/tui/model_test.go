@@ -108,10 +108,9 @@ func TestModel_ProcessProgressEvent(t *testing.T) {
 
 	// Test EventStarted
 	event := progress.Event{
-		CommandPath: commandPath,
-		Type:        progress.EventStarted,
-		Message:     "Starting test",
-		Timestamp:   time.Now(),
+		LabelPath: commandPath,
+		Kind:      progress.KindStarted,
+		Time:      time.Now(),
 	}
 
 	model.processProgressEvent(event)
@@ -125,10 +124,9 @@ func TestModel_ProcessProgressEvent(t *testing.T) {
 
 	// Test EventCompleted
 	event = progress.Event{
-		CommandPath: commandPath,
-		Type:        progress.EventCompleted,
-		Message:     "Test completed",
-		Timestamp:   time.Now(),
+		LabelPath: commandPath,
+		Kind:      progress.KindFinished,
+		Time:      time.Now(),
 	}
 
 	model.processProgressEvent(event)
@@ -138,13 +136,10 @@ func TestModel_ProcessProgressEvent(t *testing.T) {
 
 	// Test EventFailed
 	event = progress.Event{
-		CommandPath: commandPath,
-		Type:        progress.EventFailed,
-		Message:     "Test failed",
-		Timestamp:   time.Now(),
-		Data: progress.EventData{
-			Error: assert.AnError,
-		},
+		LabelPath: commandPath,
+		Kind:      progress.KindFinished, Status: "error",
+		Time: time.Now(),
+		Err:  assert.AnError,
 	}
 
 	model.processProgressEvent(event)
@@ -161,13 +156,13 @@ func TestModel_SameLabelPathDifferentNodeIDs(t *testing.T) {
 	path := []string{"root", "build", "test"}
 
 	// The child reports before its batch, so the batch's node starts as a placeholder.
-	model.processProgressEvent(progress.Event{CommandPath: path, NodeID: "0/0", Type: progress.EventStarted})
-	model.processProgressEvent(progress.Event{CommandPath: path, NodeID: "0/1", Type: progress.EventStarted})
-	model.processProgressEvent(progress.Event{CommandPath: path[:2], NodeID: "0", Type: progress.EventStarted})
-	model.processProgressEvent(progress.Event{CommandPath: path, NodeID: "0/0", Type: progress.EventCompleted})
+	model.processProgressEvent(progress.Event{LabelPath: path, NodeID: "0/0", Kind: progress.KindStarted})
+	model.processProgressEvent(progress.Event{LabelPath: path, NodeID: "0/1", Kind: progress.KindStarted})
+	model.processProgressEvent(progress.Event{LabelPath: path[:2], NodeID: "0", Kind: progress.KindStarted})
+	model.processProgressEvent(progress.Event{LabelPath: path, NodeID: "0/0", Kind: progress.KindFinished})
 	model.processProgressEvent(progress.Event{
-		CommandPath: path, NodeID: "0/1", Type: progress.EventFailed,
-		Data: progress.EventData{Error: assert.AnError},
+		LabelPath: path, NodeID: "0/1", Kind: progress.KindFinished, Status: "error",
+		Err: assert.AnError,
 	})
 
 	first := model.nodeMap[nodeKey(nil, "0/0")]
@@ -194,10 +189,9 @@ func TestTUIReporter(t *testing.T) {
 
 	// Test that reporting on a nil program doesn't panic
 	event := progress.Event{
-		CommandPath: []string{"test"},
-		Type:        progress.EventStarted,
-		Message:     "Test message",
-		Timestamp:   time.Now(),
+		LabelPath: []string{"test"},
+		Kind:      progress.KindStarted,
+		Time:      time.Now(),
 	}
 
 	assert.NotPanics(t, func() {

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -407,11 +408,10 @@ func TestOSCommand_MaskedInProgressEvents(t *testing.T) {
 	sawOutput := false
 
 	for _, e := range events {
-		for _, s := range []string{e.Message, e.Data.OutputLine, e.Data.ProgressMessage} {
-			assert.NotContains(t, s, secret)
-		}
+		assert.NotContains(t, e.Chunk, secret)
+		assert.NotContains(t, e.Reason, secret)
 
-		if e.Data.OutputLine == "value ***" {
+		if e.Kind == progress.KindOutput && e.Chunk == "value ***" {
 			sawOutput = true
 		}
 	}

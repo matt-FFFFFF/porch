@@ -443,65 +443,52 @@ func (m *Model) ensureParentNodes(path []string) {
 
 // processProgressEvent handles incoming progress events.
 func (m *Model) processProgressEvent(event progress.Event) tea.Cmd {
-	// Extract command name from the last element of the path
-	commandName := "Unknown"
-	if len(event.CommandPath) > 0 {
-		commandName = event.CommandPath[len(event.CommandPath)-1]
+	if event.Kind == progress.KindExpanded {
+		return nil
 	}
 
-	switch event.Type {
-	case progress.EventStarted:
-		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
+	// Extract command name from the last element of the path
+	commandName := "Unknown"
+	if len(event.LabelPath) > 0 {
+		commandName = event.LabelPath[len(event.LabelPath)-1]
+	}
+
+	node := m.getOrCreateNodeID(event.LabelPath, event.NodeID, commandName)
+
+	switch event.Kind {
+	case progress.KindStarted:
 		node.UpdateStatus(StatusRunning)
 
-	case progress.EventCompleted:
-		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
-		node.UpdateStatus(StatusSuccess)
+	case progress.KindReady:
+		node.UpdateOutput("ready")
 
-	case progress.EventFailed:
-		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
-		node.UpdateStatus(StatusFailed)
-
-		// Set error message from either stderr output or error message
-		if event.Data.OutputLine != "" {
-			// Prefer stderr output line if available
-			node.UpdateError(event.Data.OutputLine)
-		} else if event.Data.Error != nil {
-			// Fall back to error message if no stderr output
-			node.UpdateError(event.Data.Error.Error())
+	case progress.KindOutput:
+		if event.Chunk != "" {
+			node.UpdateOutput(event.Chunk)
 		}
 
-	case progress.EventProgress:
-		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
-		// Update the node with the latest output
-		if event.Data.OutputLine != "" {
-			node.UpdateOutput(event.Data.OutputLine)
-		}
-
-	case progress.EventCancelled:
-		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
-		node.UpdateStatus(StatusCancelled)
-
-		if event.Data.Error != nil {
-			node.UpdateError(event.Data.Error.Error())
-		}
-
-	case progress.EventSkipped:
-		node := m.getOrCreateNodeID(event.CommandPath, event.NodeID, commandName)
+	case progress.KindSkipped:
 		node.UpdateStatus(StatusSkipped)
 
-		if event.Data.OutputLine != "" {
-			node.UpdateOutput(event.Data.OutputLine)
+		if event.Reason != "" {
+			node.UpdateError(event.Reason)
 		}
 
-		// Set error message from either stderr output or error message (for skip reasons)
-		if event.Data.OutputLine != "" {
-			// Prefer stderr output line if available
-			node.UpdateError(event.Data.OutputLine)
-		} else if event.Data.Error != nil {
-			// Fall back to error message if no stderr output
-			node.UpdateError(event.Data.Error.Error())
+	case progress.KindFinished:
+		switch event.Status {
+		case runbatch.ResultStatusCancelled.String():
+			node.UpdateStatus(StatusCancelled)
+		case runbatch.ResultStatusError.String(), runbatch.ResultStatusTimedOut.String():
+			node.UpdateStatus(StatusFailed)
+		default:
+			node.UpdateStatus(StatusSuccess)
 		}
+
+		if event.Err != nil {
+			node.UpdateError(event.Err.Error())
+		}
+
+	case progress.KindExpanded:
 	}
 
 	// Trigger immediate UI update

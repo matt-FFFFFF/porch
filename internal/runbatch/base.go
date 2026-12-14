@@ -231,10 +231,6 @@ func (c *BaseCommand) SetProgressReporter(reporter progress.Reporter) {
 	c.reporterMu.Lock()
 	defer c.reporterMu.Unlock()
 
-	if reporter != nil && c.NodeID != "" {
-		reporter = &nodeReporter{parent: reporter, id: c.NodeID}
-	}
-
 	c.reporter = reporter
 }
 

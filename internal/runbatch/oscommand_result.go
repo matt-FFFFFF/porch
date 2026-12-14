@@ -51,8 +51,7 @@ func (c *OSCommand) failBeforeStart(ctx context.Context, res *Result, err error,
 		close(logCh)
 	}
 
-	ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
-		"", "Command failed: "+c.GetLabel())
+	reportFinished(ctx, c, Results{res})
 
 	return Results{res}
 }
@@ -70,8 +69,7 @@ func (c *OSCommand) stoppedBeforeStart(ctx context.Context, res *Result, reason 
 		close(logCh)
 	}
 
-	ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{stopped},
-		"", "Command stopped before it started")
+	reportFinished(ctx, c, Results{stopped})
 
 	return Results{stopped}
 }

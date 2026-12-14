@@ -218,8 +218,8 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 			}}
 			res[0].markTimes(start)
 
-			reportStartedAt(b.GetProgressReporter(), b.Label, b.GetType(), start)
-			ReportExecutionComplete(ctx, b.GetProgressReporter(), b.Label, res, "", err.Error())
+			reportStartedAt(b, start)
+			reportFinished(ctx, b, res)
 
 			return res
 		}
@@ -242,10 +242,10 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 	defer cancel(nil)
 
 	if rep := b.GetProgressReporter(); rep != nil {
-		ReportBatchStarted(rep, b.Label, "graph", b.GetType())
+		reportStarted(b)
 	}
 
-	PropagateReporterToChildren(b.GetProgressReporter(), b.Label, b.Commands)
+	prepareChildren(b, b.Commands)
 
 	var sem chan struct{}
 	if b.MaxParallel > 0 {
@@ -319,9 +319,7 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 	res[0].markTimes(start)
 
 	if rep := b.GetProgressReporter(); rep != nil {
-		ReportExecutionComplete(ctx, rep, b.Label, res,
-			"Graph batch completed successfully",
-			"Graph batch failed")
+		reportFinished(ctx, b, res)
 	}
 
 	return res
@@ -397,8 +395,7 @@ func (b *GraphBatch) runChild(
 // notStarted builds and reports the result of a child that was stopped before it started.
 func (b *GraphBatch) notStarted(ctx context.Context, c Runnable, reason error) Results {
 	r := stoppedResultFor(ctx, c, statusForStopCause(reason), reason)
-	ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{r},
-		"", "Command stopped before it started")
+	reportFinished(ctx, c, Results{r})
 
 	return Results{r}
 }

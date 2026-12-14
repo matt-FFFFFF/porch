@@ -65,11 +65,11 @@ func (b *SerialBatch) Run(ctx context.Context) Results {
 
 	// Report that this batch is starting if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {
-		ReportBatchStarted(rep, b.Label, "serial", b.GetType())
+		reportStarted(b)
 	}
 
 	// Propagate reporter to child commands
-	PropagateReporterToChildren(b.GetProgressReporter(), b.Label, b.Commands)
+	prepareChildren(b, b.Commands)
 
 	results := make(Results, 0, len(b.Commands))
 	// runCwd is the working directory the children run in; a copycwdtotemp changes it for the
@@ -108,8 +108,7 @@ OuterLoop:
 					r = stoppedResultFor(remCtx, rem, statusForStopCause(reason), reason)
 				}
 
-				ReportExecutionComplete(ctx, rem.GetProgressReporter(), rem.GetLabel(), Results{r},
-					"", "Command stopped before it started")
+				reportFinished(ctx, rem, Results{r})
 
 				results = append(results, r)
 			}
@@ -186,9 +185,7 @@ OuterLoop:
 
 	// Report completion based on results if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {
-		ReportExecutionComplete(ctx, rep, b.Label, res,
-			"Serial batch completed successfully",
-			"Serial batch failed")
+		reportFinished(ctx, b, res)
 	}
 
 	return res

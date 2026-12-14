@@ -113,19 +113,19 @@ func TestSpanReporterNesting(t *testing.T) {
 	rep := tr.Reporter()
 	now := time.Now()
 
-	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventStarted, Timestamp: now,
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: ".", LabelPath: []string{"top"}, Time: now,
 		RunnableType: "SerialBatch"})
-	rep.Report(progress.Event{CommandPath: []string{"top", "build"}, Type: progress.EventStarted,
-		Timestamp: now, RunnableType: "OSCommand"})
-	rep.Report(progress.Event{CommandPath: []string{"top", "build"}, Type: progress.EventFailed,
-		Timestamp: now.Add(time.Second), RunnableType: "OSCommand",
-		Data: progress.EventData{ExitCode: 2, Status: "error", Error: errors.New("exit status 2"), Cwd: "/src"}})
-	rep.Report(progress.Event{CommandPath: []string{"top", "deploy"}, Type: progress.EventSkipped,
-		Timestamp: now.Add(time.Second), RunnableType: "OSCommand", Message: "Command skipped due to previous error",
-		Data: progress.EventData{Status: "skipped"}})
-	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventFailed,
-		Timestamp: now.Add(2 * time.Second), RunnableType: "SerialBatch",
-		Data: progress.EventData{ExitCode: -1, Status: "error", Cwd: "/src"}})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "build", LabelPath: []string{"top", "build"},
+		Time: now, RunnableType: "OSCommand"})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: "build", LabelPath: []string{"top", "build"},
+		Time: now.Add(time.Second), RunnableType: "OSCommand",
+		ExitCode: 2, Status: "error", Err: errors.New("exit status 2"), Cwd: "/src"})
+	rep.Report(progress.Event{Kind: progress.KindSkipped, NodeID: "deploy", LabelPath: []string{"top", "deploy"},
+		Time: now.Add(time.Second), RunnableType: "OSCommand", Reason: "Command skipped due to previous error",
+		Status: "skipped"})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: ".", LabelPath: []string{"top"},
+		Time: now.Add(2 * time.Second), RunnableType: "SerialBatch",
+		ExitCode: -1, Status: "error", Cwd: "/src"})
 
 	require.NoError(t, tr.Shutdown(context.Background(), "error"))
 
@@ -142,6 +142,7 @@ func TestSpanReporterNesting(t *testing.T) {
 	ba := attrs(build)
 	assert.Equal(t, "build", ba[attrLabel].AsString())
 	assert.Equal(t, []string{"top", "build"}, ba[attrPath].AsStringSlice())
+	assert.Equal(t, "build", ba[attrNodeID].AsString())
 	assert.Equal(t, "OSCommand", ba[attrType].AsString())
 	assert.Equal(t, "error", ba[attrStatus].AsString())
 	assert.Equal(t, int64(2), ba[attrExitCode].AsInt64())
@@ -156,8 +157,42 @@ func TestSpanReporterNesting(t *testing.T) {
 	assert.Equal(t, deploy.StartTime, deploy.EndTime, "a skipped command's span has no duration")
 	assert.NotEqual(t, codes.Error, deploy.Status.Code)
 
+	assert.Equal(t, ".", attrs(top)[attrNodeID].AsString())
 	assert.Equal(t, "error", attrs(root)[attrStatus].AsString())
 	assert.Equal(t, codes.Error, root.Status.Code)
+}
+
+func TestSpanReporterDeepNesting(t *testing.T) {
+	tr, exp := newTestTracing(t, nil)
+	rep := tr.Reporter()
+	now := time.Now()
+
+	// A foreach item's child, with no span open for the item: it nests under the foreach.
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "~3", LabelPath: []string{"each"}, Time: now})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "~3/0/1", LabelPath: []string{"each", "[a]", "cmd"},
+		Time: now})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: "~3/0/1", Time: now.Add(time.Second)})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: "~3", Time: now.Add(time.Second)})
+	require.NoError(t, tr.Shutdown(context.Background(), "success"))
+
+	spans := spansByName(exp.GetSpans())
+	require.Len(t, spans, 3)
+	assert.Equal(t, spans["each"].SpanContext.SpanID(), spans["cmd"].Parent.SpanID())
+	assert.Equal(t, "success", attrs(spans["cmd"])[attrStatus].AsString())
+	assert.Equal(t, codes.Unset, spans["cmd"].Status.Code)
+}
+
+func TestParentID(t *testing.T) {
+	for id, want := range map[string]string{
+		".":      "",
+		"build":  ".",
+		"0":      ".",
+		"a/b":    "a",
+		"~3":     ".",
+		"~3/0/1": "~3/0",
+	} {
+		assert.Equal(t, want, parentID(id), id)
+	}
 }
 
 func TestSpanReporterJoinsOuterTrace(t *testing.T) {
@@ -175,9 +210,9 @@ func TestSpanReporterCloseEndsOpenSpans(t *testing.T) {
 	tr, exp := newTestTracing(t, nil)
 	rep := tr.Reporter()
 
-	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventStarted, Timestamp: time.Now()})
-	rep.Report(progress.Event{CommandPath: []string{"top", "long"}, Type: progress.EventStarted,
-		Timestamp: time.Now()})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: ".", LabelPath: []string{"top"}, Time: time.Now()})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "long", LabelPath: []string{"top", "long"},
+		Time: time.Now()})
 
 	require.NoError(t, tr.Shutdown(context.Background(), "cancelled"))
 
@@ -187,26 +222,41 @@ func TestSpanReporterCloseEndsOpenSpans(t *testing.T) {
 	assert.Equal(t, "cancelled", attrs(spans["top"])[attrStatus].AsString())
 
 	// Events after Close are dropped.
-	rep.Report(progress.Event{CommandPath: []string{"late"}, Type: progress.EventStarted, Timestamp: time.Now()})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "late", LabelPath: []string{"late"},
+		Time: time.Now()})
 	assert.Len(t, exp.GetSpans(), 3)
+}
+
+func TestSpanReporterCancelledBeforeStart(t *testing.T) {
+	tr, exp := newTestTracing(t, nil)
+	rep := tr.Reporter()
+	now := time.Now()
+
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: "never", LabelPath: []string{"top", "never"},
+		Time: now, Status: "cancelled"})
+	require.NoError(t, tr.Shutdown(context.Background(), "cancelled"))
+
+	span := spansByName(exp.GetSpans())["never"]
+	assert.Equal(t, "cancelled", attrs(span)[attrStatus].AsString())
+	assert.Equal(t, span.StartTime, span.EndTime)
+	assert.NotEqual(t, codes.Error, span.Status.Code)
 }
 
 func TestSpanReporterTraceContext(t *testing.T) {
 	tr, exp := newTestTracing(t, nil)
 	rep := tr.Reporter()
 
-	// The command reports, and asks, through the wrappers the batches use, with the path relative to
-	// the batch.
-	child := runbatch.NewChildReporter(progress.NewMultiReporter(progress.NewNullReporter(), rep), []string{"top"})
-	cmdRep := runbatch.NewTransparentReporter(child)
+	// The command reports, and asks, through a wrapper.
+	cmdRep := progress.NewMultiReporter(progress.NewNullReporter(), rep)
 
-	tp, _ := progress.TraceContextFor(cmdRep, []string{"cmd"}, nil)
+	tp, _ := progress.TraceContextFor(cmdRep, "cmd")
 	assert.Empty(t, tp, "no span open yet")
 
-	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventStarted, Timestamp: time.Now()})
-	cmdRep.Report(progress.Event{CommandPath: []string{"cmd"}, Type: progress.EventStarted, Timestamp: time.Now()})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: ".", LabelPath: []string{"top"}, Time: time.Now()})
+	cmdRep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "cmd", LabelPath: []string{"top", "cmd"},
+		Time: time.Now()})
 
-	tp, _ = progress.TraceContextFor(cmdRep, []string{"cmd"}, nil)
+	tp, _ = progress.TraceContextFor(cmdRep, "cmd")
 	require.NotEmpty(t, tp)
 
 	require.NoError(t, tr.Shutdown(context.Background(), "success"))
@@ -251,26 +301,23 @@ func TestSpanReporterSiblingsWithSameLabel(t *testing.T) {
 	rep := tr.Reporter()
 	now := time.Now()
 
-	// Two children of a parallel batch with the same label, each with its own child reporter.
-	a := runbatch.NewChildReporter(rep, []string{"top"})
-	b := runbatch.NewChildReporter(rep, []string{"top"})
+	// Two children of a parallel batch with the same label and their own node IDs.
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: ".", LabelPath: []string{"top"}, Time: now})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "0", LabelPath: []string{"top", "same"}, Time: now})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "1", LabelPath: []string{"top", "same"},
+		Time: now.Add(time.Second)})
 
-	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventStarted, Timestamp: now})
-	a.Report(progress.Event{CommandPath: []string{"same"}, Type: progress.EventStarted, Timestamp: now})
-	b.Report(progress.Event{CommandPath: []string{"same"}, Type: progress.EventStarted,
-		Timestamp: now.Add(time.Second)})
-
-	tpA, _ := progress.TraceContextFor(a, []string{"same"}, nil)
-	tpB, _ := progress.TraceContextFor(b, []string{"same"}, nil)
+	tpA, _ := rep.TraceContext("0")
+	tpB, _ := rep.TraceContext("1")
 	assert.NotEqual(t, tpA, tpB)
 
 	// A finishes first, with an error; B succeeds later.
-	a.Report(progress.Event{CommandPath: []string{"same"}, Type: progress.EventFailed,
-		Timestamp: now.Add(2 * time.Second), Data: progress.EventData{Status: "error", ExitCode: 1}})
-	b.Report(progress.Event{CommandPath: []string{"same"}, Type: progress.EventCompleted,
-		Timestamp: now.Add(4 * time.Second), Data: progress.EventData{Status: "success"}})
-	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventFailed,
-		Timestamp: now.Add(5 * time.Second), Data: progress.EventData{Status: "error"}})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: "0", LabelPath: []string{"top", "same"},
+		Time: now.Add(2 * time.Second), Status: "error", ExitCode: 1})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: "1", LabelPath: []string{"top", "same"},
+		Time: now.Add(4 * time.Second), Status: "success"})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: ".", LabelPath: []string{"top"},
+		Time: now.Add(5 * time.Second), Status: "error"})
 	require.NoError(t, tr.Shutdown(context.Background(), "error"))
 
 	var spanA, spanB tracetest.SpanStub
@@ -285,31 +332,67 @@ func TestSpanReporterSiblingsWithSameLabel(t *testing.T) {
 	}
 
 	assert.Equal(t, "error", attrs(spanA)[attrStatus].AsString())
+	assert.Equal(t, "0", attrs(spanA)[attrNodeID].AsString())
 	assert.Equal(t, 2*time.Second, spanA.EndTime.Sub(spanA.StartTime))
 	assert.Equal(t, "00-"+spanA.SpanContext.TraceID().String()+"-"+spanA.SpanContext.SpanID().String()+"-01", tpA)
 	assert.Equal(t, "success", attrs(spanB)[attrStatus].AsString())
+	assert.Equal(t, "1", attrs(spanB)[attrNodeID].AsString())
 	assert.Equal(t, 3*time.Second, spanB.EndTime.Sub(spanB.StartTime))
+}
+
+func TestSpanReporterServiceStaysOpenUntilFinished(t *testing.T) {
+	tr, exp := newTestTracing(t, nil)
+	rep := tr.Reporter()
+	now := time.Now()
+
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: ".", LabelPath: []string{"top"}, Time: now})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "db", LabelPath: []string{"top", "db"}, Time: now,
+		RunnableType: runbatch.ServiceCommandType})
+	rep.Report(progress.Event{Kind: progress.KindReady, NodeID: "db", LabelPath: []string{"top", "db"},
+		Time: now.Add(time.Second), RunnableType: runbatch.ServiceCommandType})
+
+	assert.Empty(t, exp.GetSpans(), "the service span stays open after ready")
+
+	tp, _ := rep.TraceContext("db")
+	assert.NotEmpty(t, tp, "the ready service's span is still open")
+
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: "db", LabelPath: []string{"top", "db"},
+		Time: now.Add(2 * time.Second), RunnableType: runbatch.ServiceCommandType, Status: "success"})
+
+	got := exp.GetSpans()
+	require.Len(t, got, 1, "the service span ends when it finishes")
+
+	db := got[0]
+	assert.Equal(t, "db", db.Name)
+	assert.Equal(t, 2*time.Second, db.EndTime.Sub(db.StartTime))
+	assert.Equal(t, "success", attrs(db)[attrStatus].AsString())
+	require.Len(t, db.Events, 1)
+	assert.Equal(t, "ready", db.Events[0].Name)
+	assert.Equal(t, now.Add(time.Second), db.Events[0].Time)
+
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: ".", LabelPath: []string{"top"},
+		Time: now.Add(3 * time.Second), Status: "success"})
+	require.NoError(t, tr.Shutdown(context.Background(), "success"))
+	assert.Len(t, exp.GetSpans(), 3, "no second span for the service")
 }
 
 func TestSpanReporterServiceLastsUntilBatchEnds(t *testing.T) {
 	tr, exp := newTestTracing(t, nil)
 	rep := tr.Reporter()
 	now := time.Now()
-	svc := runbatch.NewChildReporter(rep, []string{"top"})
-	ok := runbatch.NewChildReporter(rep, []string{"top"})
 
-	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventStarted, Timestamp: now})
-	svc.Report(progress.Event{CommandPath: []string{"db"}, Type: progress.EventStarted, Timestamp: now,
-		RunnableType: runbatch.ServiceCommandType})
-	svc.Report(progress.Event{CommandPath: []string{"db"}, Type: progress.EventCompleted,
-		Timestamp: now.Add(time.Second), RunnableType: runbatch.ServiceCommandType,
-		Data: progress.EventData{Status: "success"}})
-	ok.Report(progress.Event{CommandPath: []string{"test"}, Type: progress.EventStarted,
-		Timestamp: now.Add(time.Second)})
-	ok.Report(progress.Event{CommandPath: []string{"test"}, Type: progress.EventCompleted,
-		Timestamp: now.Add(2 * time.Second), Data: progress.EventData{Status: "success"}})
-	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventCompleted,
-		Timestamp: now.Add(3 * time.Second), Data: progress.EventData{Status: "success"}})
+	// The service never reports finished: the batch's end stops it.
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "~1", LabelPath: []string{"top"}, Time: now})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "~1/0", LabelPath: []string{"top", "db"},
+		Time: now, RunnableType: runbatch.ServiceCommandType})
+	rep.Report(progress.Event{Kind: progress.KindReady, NodeID: "~1/0", LabelPath: []string{"top", "db"},
+		Time: now.Add(time.Second), RunnableType: runbatch.ServiceCommandType})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "~1/1", LabelPath: []string{"top", "test"},
+		Time: now.Add(time.Second)})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: "~1/1", LabelPath: []string{"top", "test"},
+		Time: now.Add(2 * time.Second), Status: "success"})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: "~1", LabelPath: []string{"top"},
+		Time: now.Add(3 * time.Second), Status: "success"})
 	require.NoError(t, tr.Shutdown(context.Background(), "success"))
 
 	spans := spansByName(exp.GetSpans())
@@ -327,19 +410,17 @@ func TestSpanReporterServiceFailsAfterReady(t *testing.T) {
 	tr, exp := newTestTracing(t, nil)
 	rep := tr.Reporter()
 	now := time.Now()
-	svc := runbatch.NewChildReporter(rep, []string{"top"})
 
-	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventStarted, Timestamp: now})
-	svc.Report(progress.Event{CommandPath: []string{"db"}, Type: progress.EventStarted, Timestamp: now,
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: ".", LabelPath: []string{"top"}, Time: now})
+	rep.Report(progress.Event{Kind: progress.KindStarted, NodeID: "db", LabelPath: []string{"top", "db"}, Time: now,
 		RunnableType: runbatch.ServiceCommandType})
-	svc.Report(progress.Event{CommandPath: []string{"db"}, Type: progress.EventCompleted,
-		Timestamp: now.Add(time.Second), RunnableType: runbatch.ServiceCommandType,
-		Data: progress.EventData{Status: "success"}})
-	svc.Report(progress.Event{CommandPath: []string{"db"}, Type: progress.EventFailed,
-		Timestamp: now.Add(2 * time.Second), RunnableType: runbatch.ServiceCommandType,
-		Data: progress.EventData{Status: "error", ExitCode: 1, Error: errors.New("service exited")}})
-	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventFailed,
-		Timestamp: now.Add(3 * time.Second), Data: progress.EventData{Status: "error"}})
+	rep.Report(progress.Event{Kind: progress.KindReady, NodeID: "db", LabelPath: []string{"top", "db"},
+		Time: now.Add(time.Second), RunnableType: runbatch.ServiceCommandType})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: "db", LabelPath: []string{"top", "db"},
+		Time: now.Add(2 * time.Second), RunnableType: runbatch.ServiceCommandType,
+		Status: "error", ExitCode: 1, Err: errors.New("service exited")})
+	rep.Report(progress.Event{Kind: progress.KindFinished, NodeID: ".", LabelPath: []string{"top"},
+		Time: now.Add(3 * time.Second), Status: "error"})
 	require.NoError(t, tr.Shutdown(context.Background(), "error"))
 
 	got := exp.GetSpans()
@@ -348,5 +429,6 @@ func TestSpanReporterServiceFailsAfterReady(t *testing.T) {
 	db := spansByName(got)["db"]
 	assert.Equal(t, 2*time.Second, db.EndTime.Sub(db.StartTime))
 	assert.Equal(t, "error", attrs(db)[attrStatus].AsString())
+	assert.Equal(t, "service exited", attrs(db)[attrError].AsString())
 	assert.Equal(t, codes.Error, db.Status.Code)
 }

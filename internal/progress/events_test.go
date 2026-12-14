@@ -11,49 +11,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestEventType_String(t *testing.T) {
-	tests := []struct {
-		name      string
-		eventType EventType
-		expected  string
-	}{
-		{
-			name:      "EventStarted",
-			eventType: EventStarted,
-			expected:  "started",
-		},
-		{
-			name:      "EventProgress",
-			eventType: EventProgress,
-			expected:  "progress",
-		},
-		{
-			name:      "EventCompleted",
-			eventType: EventCompleted,
-			expected:  "completed",
-		},
-		{
-			name:      "EventFailed",
-			eventType: EventFailed,
-			expected:  "failed",
-		},
-		{
-			name:      "EventSkipped",
-			eventType: EventSkipped,
-			expected:  "skipped",
-		},
-		{
-			name:      "Unknown event type",
-			eventType: EventType(999),
-			expected:  "unknown",
-		},
+func TestKind_String(t *testing.T) {
+	tests := map[Kind]string{
+		KindStarted:  "started",
+		KindReady:    "ready",
+		KindOutput:   "output",
+		KindSkipped:  "skipped",
+		KindFinished: "finished",
+		KindExpanded: "expanded",
+		Kind(999):    "unknown",
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.expected, tt.eventType.String())
-		})
+	for k, want := range tests {
+		assert.Equal(t, want, k.String())
 	}
+}
+
+func TestStream_String(t *testing.T) {
+	assert.Equal(t, "stdout", Stdout.String())
+	assert.Equal(t, "stderr", Stderr.String())
 }
 
 func TestNullReporter(t *testing.T) {
@@ -62,10 +38,10 @@ func TestNullReporter(t *testing.T) {
 
 	// These should not panic
 	reporter.Report(Event{
-		CommandPath: []string{"test"},
-		Type:        EventStarted,
-		Message:     "test message",
-		Timestamp:   time.Now(),
+		Kind:      KindStarted,
+		NodeID:    "test",
+		LabelPath: []string{"test"},
+		Time:      time.Now(),
 	})
 
 	reporter.Close()

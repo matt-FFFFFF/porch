@@ -71,10 +71,11 @@ func TestFunctionCommandRun_Failure(t *testing.T) {
 	// The failure must reach the progress reporter, otherwise the TUI shows the command running forever.
 	events := rep.Events()
 	require.Len(t, events, 2)
-	assert.Equal(t, progress.EventStarted, events[0].Type)
-	assert.Equal(t, progress.EventFailed, events[1].Type)
-	assert.Equal(t, -1, events[1].Data.ExitCode)
-	require.ErrorIs(t, events[1].Data.Error, testErr)
+	assert.Equal(t, progress.KindStarted, events[0].Kind)
+	assert.Equal(t, progress.KindFinished, events[1].Kind)
+	assert.Equal(t, ResultStatusError.String(), events[1].Status)
+	assert.Equal(t, -1, events[1].ExitCode)
+	require.ErrorIs(t, events[1].Err, testErr)
 	require.ErrorIs(t, res.Error, testErr, "expected specific error")
 }
 

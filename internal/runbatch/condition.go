@@ -139,12 +139,12 @@ func checkRun(ctx context.Context, cmd Runnable, prev CommandStatus, checkRunsOn
 		switch cmd.ShouldRun(prev) {
 		case ShouldRunActionSkip:
 			r := skippedResult(ctx, cmd, ErrSkipIntentional)
-			ReportSkipped(cmd.GetProgressReporter(), r, "Command skipped intentionally")
+			reportSkipped(cmd, r, "Command skipped intentionally")
 
 			return r
 		case ShouldRunActionError:
 			r := skippedResult(ctx, cmd, ErrSkipOnError)
-			ReportSkipped(cmd.GetProgressReporter(), r, onErrorMsg)
+			reportSkipped(cmd, r, onErrorMsg)
 
 			return r
 		}
@@ -204,14 +204,14 @@ func evalIf(ctx context.Context, cmd Runnable, prog *expression.Program) *Result
 			Cwd:      cwdFor(ctx, cmd),
 			Type:     cmd.GetType(),
 		}
-		ReportExecutionComplete(ctx, cmd.GetProgressReporter(), cmd.GetLabel(), Results{r}, "", err.Error())
+		reportFinished(ctx, cmd, Results{r})
 
 		return r
 	}
 
 	if !ok {
 		r := skippedResult(ctx, cmd, &ConditionFalseError{Expr: runOptionsFrom(ctx).Masks.Mask(prog.String())})
-		ReportSkipped(cmd.GetProgressReporter(), r, r.Error.Error())
+		reportSkipped(cmd, r, r.Error.Error())
 
 		return r
 	}

@@ -6,7 +6,6 @@ package telemetry
 import (
 	"context"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +16,6 @@ import (
 	"go.opentelemetry.io/otel/trace"
 
 	"github.com/matt-FFFFFF/porch/internal/progress"
-	"github.com/matt-FFFFFF/porch/internal/runbatch"
 )
 
 // Attribute keys of the command and batch spans.
@@ -25,6 +23,7 @@ const (
 	attrLabel      = "porch.label"
 	attrPath       = "porch.path"
 	attrType       = "porch.type"
+	attrNodeID     = "porch.node_id"
 	attrStatus     = "porch.status"
 	attrExitCode   = "porch.exit_code"
 	attrCwd        = "porch.cwd"
@@ -41,8 +40,8 @@ const (
 	statusCancelled = "cancelled"
 )
 
-// keySeparator separates the elements of a span key. It cannot appear in a label.
-const keySeparator = "\x00"
+// rootNodeID is the ID of the root node of a plan (see plan.RootID).
+const rootNodeID = "."
 
 var _ progress.Reporter = (*SpanReporter)(nil)
 
@@ -52,25 +51,24 @@ var _ progress.TraceContextProvider = (*SpanReporter)(nil)
 type openSpan struct {
 	span trace.Span
 	// ready is the event that reported a service ready. A service's span stays open until the
-	// service stops: when it fails, or when the batch it belongs to ends.
+	// service finishes.
 	ready *progress.Event
 }
 
 // SpanReporter is a progress.Reporter that makes a span for each command and batch:
-// it starts the span when the started event arrives and ends it when the command finishes.
-// A command skipped without starting gets a span with no duration. A service's span lasts until
-// the service stops, not just until it is ready.
-// A span's parent is the span open for the enclosing path, or the root span of the run.
-// Spans are told apart by their path and node IDs (see progress.Event.NodeIDs), so siblings with
-// the same label get their own spans.
+// it starts the span when the started event arrives and ends it when the node finishes.
+// A node skipped or finished without starting gets a span with no duration. A service's span
+// lasts until the service stops, not just until it is ready.
+// Spans are keyed by node ID. A span's parent is the span open for the closest ancestor node,
+// or the root span of the run.
 type SpanReporter struct {
 	rootCtx context.Context //nolint:containedctx // the root span the command spans nest under
 	tracer  trace.Tracer
 
 	mu   sync.Mutex
 	open map[string][]*openSpan
-	// readyServices counts the ready services' spans open for each key, so ending a batch only
-	// looks at those rather than every open span.
+	// readyServices counts the ready services' spans open for each node ID, so ending a batch
+	// only looks at those rather than every open span.
 	readyServices map[string]int
 	closed        bool
 }
@@ -87,7 +85,7 @@ func newSpanReporter(rootCtx context.Context, tracer trace.Tracer) *SpanReporter
 
 // Report implements progress.Reporter.
 func (r *SpanReporter) Report(event progress.Event) {
-	if len(event.CommandPath) == 0 {
+	if event.NodeID == "" {
 		return
 	}
 
@@ -98,21 +96,23 @@ func (r *SpanReporter) Report(event progress.Event) {
 		return
 	}
 
-	switch event.Type {
-	case progress.EventStarted:
+	switch event.Kind {
+	case progress.KindStarted:
 		r.startSpan(event)
-	case progress.EventCompleted, progress.EventFailed, progress.EventCancelled, progress.EventSkipped:
+	case progress.KindReady:
+		r.markReady(event)
+	case progress.KindFinished, progress.KindSkipped:
 		r.endSpan(event)
-	case progress.EventProgress:
+	case progress.KindOutput, progress.KindExpanded:
 	}
 }
 
-// TraceContext implements progress.TraceContextProvider with the span open for path.
-func (r *SpanReporter) TraceContext(path []string, nodeIDs []uint64) (traceparent, tracestate string) {
+// TraceContext implements progress.TraceContextProvider with the span open for the node.
+func (r *SpanReporter) TraceContext(nodeID string) (traceparent, tracestate string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	spans := r.open[spanKey(path, nodeIDs)]
+	spans := r.open[nodeID]
 	if len(spans) == 0 {
 		return "", ""
 	}
@@ -137,7 +137,7 @@ func (r *SpanReporter) Close() {
 	r.closed = true
 	now := time.Now()
 
-	for key, spans := range r.open {
+	for id, spans := range r.open {
 		// End the innermost spans first.
 		for _, entry := range slices.Backward(spans) {
 			if entry.ready != nil {
@@ -149,7 +149,7 @@ func (r *SpanReporter) Close() {
 			entry.span.End(trace.WithTimestamp(now))
 		}
 
-		delete(r.open, key)
+		delete(r.open, id)
 	}
 
 	clear(r.readyServices)
@@ -157,88 +157,91 @@ func (r *SpanReporter) Close() {
 
 func (r *SpanReporter) startSpan(event progress.Event) {
 	span := r.newSpan(event)
-	key := eventKey(event)
-	r.open[key] = append(r.open[key], &openSpan{span: span})
+	r.open[event.NodeID] = append(r.open[event.NodeID], &openSpan{span: span})
+}
+
+// markReady records that the service of the event is ready, keeping its span open.
+func (r *SpanReporter) markReady(event progress.Event) {
+	spans := r.open[event.NodeID]
+
+	var entry *openSpan
+
+	// The innermost span not ready yet.
+	for _, s := range slices.Backward(spans) {
+		if s.ready == nil {
+			entry = s
+
+			break
+		}
+	}
+
+	if entry == nil {
+		// Ready without starting: open a span for it now.
+		entry = &openSpan{span: r.newSpan(event)}
+		r.open[event.NodeID] = append(r.open[event.NodeID], entry)
+	}
+
+	ready := event
+	entry.ready = &ready
+	r.readyServices[event.NodeID]++
+
+	entry.span.AddEvent("ready", trace.WithTimestamp(timestamp(event)))
 }
 
 func (r *SpanReporter) endSpan(event progress.Event) {
-	key := eventKey(event)
 	ts := timestamp(event)
 
-	entry := r.pop(key, event.RunnableType == runbatch.ServiceCommandType && event.Type != progress.EventCompleted)
+	entry := r.pop(event.NodeID)
 	if entry == nil {
-		// Finished without starting, for example skipped or stopped before it started.
+		// Finished without starting, for example skipped or cancelled before it started.
 		entry = &openSpan{span: r.newSpan(event)}
 	}
 
-	// A service is ready, not finished: keep its span open until it stops.
-	if event.RunnableType == runbatch.ServiceCommandType && event.Type == progress.EventCompleted {
-		ready := event
-		entry.ready = &ready
-		r.readyServices[key]++
-
-		entry.span.AddEvent("ready", trace.WithTimestamp(ts))
-		r.open[key] = append(r.open[key], entry)
-
-		return
-	}
-
-	// Services stop when the batch they belong to ends.
-	r.endServicesUnder(key, ts)
+	// Services inside a batch stop by the time it ends; end any still open.
+	r.endServicesUnder(event.NodeID, ts)
 
 	setOutcome(entry.span, event)
 	entry.span.End(trace.WithTimestamp(ts))
 }
 
-// pop removes and returns the innermost span open for key, or nil. With readyFirst, a ready
-// service's span is preferred, so a service that stops after it was ready ends that span.
-func (r *SpanReporter) pop(key string, readyFirst bool) *openSpan {
-	spans := r.open[key]
+// pop removes and returns the innermost span open for the node, or nil.
+func (r *SpanReporter) pop(nodeID string) *openSpan {
+	spans := r.open[nodeID]
 	if len(spans) == 0 {
 		return nil
 	}
 
 	i := len(spans) - 1
-
-	if readyFirst {
-		for j := len(spans) - 1; j >= 0; j-- {
-			if spans[j].ready != nil {
-				i = j
-
-				break
-			}
-		}
-	}
-
 	entry := spans[i]
+
 	if entry.ready != nil {
-		r.forgetReady(key)
+		r.forgetReady(nodeID)
 	}
 
 	if spans = slices.Delete(spans, i, i+1); len(spans) == 0 {
-		delete(r.open, key)
+		delete(r.open, nodeID)
 	} else {
-		r.open[key] = spans
+		r.open[nodeID] = spans
 	}
 
 	return entry
 }
 
-// endServicesUnder ends the spans of the ready services inside the batch with the given key,
+// endServicesUnder ends the spans of the ready services inside the batch with the given node ID,
 // as successful at ts.
-func (r *SpanReporter) endServicesUnder(key string, ts time.Time) {
+func (r *SpanReporter) endServicesUnder(nodeID string, ts time.Time) {
 	if len(r.readyServices) == 0 {
 		return
 	}
 
-	prefix := key + keySeparator
+	prefix := nodeID + "/"
 
-	for k := range r.readyServices {
-		if !strings.HasPrefix(k, prefix) {
+	for id := range r.readyServices {
+		if nodeID != rootNodeID && !strings.HasPrefix(id, prefix) {
 			continue
 		}
 
-		spans := r.open[k]
+		spans := r.open[id]
 		kept := spans[:0]
 
 		for _, entry := range spans {
@@ -250,41 +253,44 @@ func (r *SpanReporter) endServicesUnder(key string, ts time.Time) {
 
 			setOutcome(entry.span, *entry.ready)
 			entry.span.End(trace.WithTimestamp(ts))
-			r.forgetReady(k)
+			r.forgetReady(id)
 		}
 
 		if len(kept) == 0 {
-			delete(r.open, k)
+			delete(r.open, id)
 		} else {
-			r.open[k] = kept
+			r.open[id] = kept
 		}
 	}
 }
 
-// forgetReady records that one ready service's span for key is no longer open.
-func (r *SpanReporter) forgetReady(key string) {
-	if r.readyServices[key] <= 1 {
-		delete(r.readyServices, key)
+// forgetReady records that one ready service's span for the node is no longer open.
+func (r *SpanReporter) forgetReady(nodeID string) {
+	if r.readyServices[nodeID] <= 1 {
+		delete(r.readyServices, nodeID)
 	} else {
-		r.readyServices[key]--
+		r.readyServices[nodeID]--
 	}
 }
 
-// newSpan starts a span for the command or batch of the event, under the span of the closest
-// enclosing path that has one open.
+// newSpan starts a span for the node of the event, under the span of the closest ancestor node
+// that has one open.
 func (r *SpanReporter) newSpan(event progress.Event) trace.Span {
-	path := event.CommandPath
-	label := path[len(path)-1]
+	label := event.NodeID
+	if n := len(event.LabelPath); n > 0 {
+		label = event.LabelPath[n-1]
+	}
 
 	attrs := []attribute.KeyValue{
 		attribute.String(attrLabel, label),
-		attribute.StringSlice(attrPath, path),
+		attribute.StringSlice(attrPath, event.LabelPath),
+		attribute.String(attrNodeID, event.NodeID),
 	}
 	if event.RunnableType != "" {
 		attrs = append(attrs, attribute.String(attrType, event.RunnableType))
 	}
 
-	_, span := r.tracer.Start(r.parentCtx(path, event.NodeIDs), label,
+	_, span := r.tracer.Start(r.parentCtx(event.NodeID), label,
 		trace.WithTimestamp(timestamp(event)),
 		trace.WithSpanKind(trace.SpanKindInternal),
 		trace.WithAttributes(attrs...),
@@ -293,9 +299,9 @@ func (r *SpanReporter) newSpan(event progress.Event) trace.Span {
 	return span
 }
 
-func (r *SpanReporter) parentCtx(path []string, nodeIDs []uint64) context.Context {
-	for i := len(path) - 1; i > 0; i-- {
-		if spans := r.open[spanKey(path[:i], nodeIDs)]; len(spans) > 0 {
+func (r *SpanReporter) parentCtx(nodeID string) context.Context {
+	for id := parentID(nodeID); id != ""; id = parentID(id) {
+		if spans := r.open[id]; len(spans) > 0 {
 			return trace.ContextWithSpan(r.rootCtx, spans[len(spans)-1].span)
 		}
 	}
@@ -303,63 +309,76 @@ func (r *SpanReporter) parentCtx(path []string, nodeIDs []uint64) context.Contex
 	return r.rootCtx
 }
 
+// parentID returns the ID of the parent of the node: "" for the root, the ID up to the last "/"
+// for a nested node, else the root ID.
+func parentID(nodeID string) string {
+	if nodeID == rootNodeID || nodeID == "" {
+		return ""
+	}
+
+	if i := strings.LastIndex(nodeID, "/"); i >= 0 {
+		return nodeID[:i]
+	}
+
+	return rootNodeID
+}
+
 // setOutcome records how the command or batch finished on its span.
 func setOutcome(span trace.Span, event progress.Event) {
-	status := event.Data.Status
+	status := event.Status
 	if status == "" {
-		switch event.Type {
-		case progress.EventCompleted:
-			status = statusSuccess
-		case progress.EventSkipped:
+		switch {
+		case event.Kind == progress.KindSkipped:
 			status = statusSkipped
-		case progress.EventCancelled:
-			status = statusCancelled
-		default:
+		case event.Err != nil:
 			status = statusError
+		default:
+			status = statusSuccess
 		}
 	}
 
 	attrs := []attribute.KeyValue{
 		attribute.String(attrStatus, status),
-		attribute.Int(attrExitCode, event.Data.ExitCode),
+		attribute.Int(attrExitCode, event.ExitCode),
 	}
 
-	if event.Data.Cwd != "" {
-		attrs = append(attrs, attribute.String(attrCwd, event.Data.Cwd))
+	if event.Cwd != "" {
+		attrs = append(attrs, attribute.String(attrCwd, event.Cwd))
 	}
 
 	if event.RunnableType != "" {
 		attrs = append(attrs, attribute.String(attrType, event.RunnableType))
 	}
 
-	reason := ""
-	if event.Data.Error != nil {
-		reason = event.Data.Error.Error()
-	}
-
-	if reason == "" && event.Type == progress.EventSkipped {
-		reason = event.Message
+	errMsg := ""
+	if event.Err != nil {
+		errMsg = event.Err.Error()
 	}
 
 	switch {
 	case status == statusSkipped:
+		reason := event.Reason
+		if reason == "" {
+			reason = errMsg
+		}
+
 		if reason != "" {
 			attrs = append(attrs, attribute.String(attrSkipReason, reason))
 		}
-	case reason != "":
-		attrs = append(attrs, attribute.String(attrError, reason))
+	case errMsg != "":
+		attrs = append(attrs, attribute.String(attrError, errMsg))
 	}
 
 	span.SetAttributes(attrs...)
 
 	if isFailure(status) {
-		msg := reason
+		msg := errMsg
 		if msg == "" {
 			msg = status
 		}
 
-		if event.Data.Error != nil {
-			span.RecordError(event.Data.Error)
+		if event.Err != nil {
+			span.RecordError(event.Err)
 		}
 
 		span.SetStatus(codes.Error, msg)
@@ -372,39 +391,9 @@ func isFailure(status string) bool {
 }
 
 func timestamp(event progress.Event) time.Time {
-	if event.Timestamp.IsZero() {
+	if event.Time.IsZero() {
 		return time.Now()
 	}
 
-	return event.Timestamp
-}
-
-func eventKey(event progress.Event) string {
-	return spanKey(event.CommandPath, event.NodeIDs)
-}
-
-// spanKey identifies the span of a path: its labels, each but the first with its node ID.
-// nodeIDs[i] names path[i+1]; a missing ID counts as zero.
-func spanKey(path []string, nodeIDs []uint64) string {
-	var sb strings.Builder
-
-	for i, label := range path {
-		if i > 0 {
-			sb.WriteString(keySeparator)
-		}
-
-		sb.WriteString(label)
-
-		if i > 0 {
-			var id uint64
-			if i-1 < len(nodeIDs) {
-				id = nodeIDs[i-1]
-			}
-
-			sb.WriteString("#")
-			sb.WriteString(strconv.FormatUint(id, 10))
-		}
-	}
-
-	return sb.String()
+	return event.Time
 }

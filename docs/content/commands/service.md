@@ -85,6 +85,8 @@ In a `parallel` batch, siblings start straight away and don't wait for the servi
 - **The check doesn't pass within `ready.timeout`**: porch stops the service and the service times out. The error shows the last check's exit code and output.
 - **The service exits on its own after it became ready**: the rest of the batch keeps running. When the batch ends, the service is reported as failed with its exit code and output, and the batch fails.
 
+With `--events`, a service has a `ready` event when it becomes ready, and a `finished` event when it stops at the end of its batch: `success` when porch stopped it, or a failure when it exited on its own first.
+
 A service that porch stops when its batch ends has succeeded, whatever its exit code.
 
 ## Stopping and Ctrl-C

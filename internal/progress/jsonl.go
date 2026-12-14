@@ -15,6 +15,7 @@ import (
 // Values of the event field of the JSON Lines events.
 const (
 	JSONEventStarted     = "started"
+	JSONEventReady       = "ready"
 	JSONEventFinished    = "finished"
 	JSONEventSkipped     = "skipped"
 	JSONEventRunFinished = "run_finished"
@@ -23,10 +24,9 @@ const (
 // Status strings used when an event carries no status of its own.
 // They are the same strings as the result statuses.
 const (
-	statusSuccess   = "success"
-	statusError     = "error"
-	statusSkipped   = "skipped"
-	statusCancelled = "cancelled"
+	statusSuccess = "success"
+	statusError   = "error"
+	statusSkipped = "skipped"
 )
 
 // LabelSeparator joins the parts of a command path into the label of a JSON event.
@@ -134,52 +134,55 @@ func (r *JSONLReporter) write(je JSONEvent) {
 // toJSON converts a progress event to its JSON form. It returns false for events that are not written.
 func (r *JSONLReporter) toJSON(event Event) (JSONEvent, bool) {
 	je := JSONEvent{
-		Label:  strings.Join(event.CommandPath, LabelSeparator),
-		Path:   event.CommandPath,
+		Label:  strings.Join(event.LabelPath, LabelSeparator),
+		Path:   event.LabelPath,
 		NodeID: event.NodeID,
 		Type:   event.RunnableType,
-		Time:   event.Timestamp.UTC(),
-		Status: event.Data.Status,
+		Time:   event.Time.UTC(),
 	}
 
-	if event.Data.Error != nil {
-		je.Error = event.Data.Error.Error()
-	}
-
-	switch event.Type {
-	case EventStarted:
+	switch event.Kind {
+	case KindStarted:
 		je.Event = JSONEventStarted
-		je.Status = ""
-		je.Error = ""
 
 		return je, true
-	case EventSkipped:
+	case KindReady:
+		je.Event = JSONEventReady
+
+		return je, true
+	case KindSkipped:
 		je.Event = JSONEventSkipped
+		je.Status = event.Status
+		je.Error = event.Reason
+
 		if je.Status == "" {
 			je.Status = statusSkipped
 		}
 
 		return je, true
-	case EventCompleted, EventFailed, EventCancelled:
+	case KindFinished:
 		je.Event = JSONEventFinished
+		je.Status = event.Status
+	case KindOutput, KindExpanded:
+		return je, false
 	default:
 		return je, false
 	}
 
+	if event.Err != nil {
+		je.Error = event.Err.Error()
+	}
+
 	if je.Status == "" {
-		switch event.Type {
-		case EventCompleted:
+		je.Status = statusError
+		if event.Err == nil {
 			je.Status = statusSuccess
-		case EventCancelled:
-			je.Status = statusCancelled
-		default:
-			je.Status = statusError
 		}
 	}
 
 	// The duration is the result's own: zero for a command that never started.
-	exitCode := event.Data.ExitCode
-	ms := event.Data.Duration.Milliseconds()
+	exitCode := event.ExitCode
+	ms := event.Duration.Milliseconds()
 	je.ExitCode = &exitCode
 	je.DurationMs = &ms
 

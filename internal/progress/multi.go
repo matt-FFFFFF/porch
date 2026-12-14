@@ -30,10 +30,10 @@ func (mr *MultiReporter) Report(event Event) {
 }
 
 // TraceContext implements TraceContextProvider with the first reporter that has a trace context
-// for path.
-func (mr *MultiReporter) TraceContext(path []string, nodeIDs []uint64) (traceparent, tracestate string) {
+// for the node.
+func (mr *MultiReporter) TraceContext(nodeID string) (traceparent, tracestate string) {
 	for _, r := range mr.reporters {
-		if tp, ts := TraceContextFor(r, path, nodeIDs); tp != "" {
+		if tp, ts := TraceContextFor(r, nodeID); tp != "" {
 			return tp, ts
 		}
 	}

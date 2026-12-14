@@ -697,7 +697,10 @@ func lastNonEmptyLine(chunk string) string {
 		line := rest[i+1:]
 		rest = rest[:max(i, 0)]
 
-		if j := strings.LastIndexByte(line, '\r'); j >= 0 && strings.TrimSpace(line[j+1:]) != "" {
+		// A redraw can end in a carriage return (as in "50%\r100%\r\n"), so trailing white space goes
+		// first; what follows the last carriage return then has text in it.
+		line = strings.TrimRight(line, " \t\r")
+		if j := strings.LastIndexByte(line, '\r'); j >= 0 {
 			line = line[j+1:]
 		}
 

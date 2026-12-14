@@ -377,6 +377,8 @@ func TestLastNonEmptyLine(t *testing.T) {
 		"one\ntwo\n":            "two",
 		"one\n  two  \n \n":     "two",
 		"10%\r50%\r100%\n":      "100%",
+		"10%\r50%\r100%\r\n":    "100%",
+		"10%\r50%\r100%\r":      "100%",
 		"done\r   \n":           "done",
 		"\x1b[32mok\x1b[0m\n":   "\x1b[32mok\x1b[0m",
 		"first\n\npartial line": "partial line",

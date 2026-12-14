@@ -5,9 +5,11 @@ package runbatch
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,17 +24,40 @@ const generatedIDPrefix = "~"
 // lastGeneratedID numbers the node IDs made for runnables that were not built from a plan.
 var lastGeneratedID atomic.Uint64
 
+// foreignIdentity is the node ID and label path of a runnable that does not embed *BaseCommand.
+type foreignIdentity struct {
+	id   string
+	path []string
+}
+
+// foreignIdentities holds the identities given to runnables that do not embed *BaseCommand, which
+// have nowhere to keep their own. Such runnables are rare (tests, mostly), so the map stays small.
+var foreignIdentities sync.Map // Runnable -> foreignIdentity
+
+// newGeneratedID returns a node ID not used before in this process.
+func newGeneratedID() string {
+	return generatedIDPrefix + strconv.FormatUint(lastGeneratedID.Add(1), 10)
+}
+
 // identity returns the node ID and label path of r. A runnable that was not built from a plan,
 // and is not in a batch that gave it an ID (see prepareChildren), gets a generated ID.
 func identity(r Runnable) (id string, path []string) {
 	b := baseOf(r)
 	if b == nil {
-		return generatedIDPrefix + r.GetLabel(), []string{r.GetLabel()}
+		if !reflect.TypeOf(r).Comparable() {
+			// Cannot be a map key; such a runnable is a value, not one node, so a fresh ID will do.
+			return newGeneratedID(), []string{r.GetLabel()}
+		}
+
+		v, _ := foreignIdentities.LoadOrStore(r, foreignIdentity{id: newGeneratedID(), path: []string{r.GetLabel()}})
+		fi, _ := v.(foreignIdentity)
+
+		return fi.id, fi.path
 	}
 
 	b.reporterMu.Lock()
 	if b.NodeID == "" {
-		b.NodeID = generatedIDPrefix + strconv.FormatUint(lastGeneratedID.Add(1), 10)
+		b.NodeID = newGeneratedID()
 	}
 
 	id = b.NodeID
@@ -65,6 +90,11 @@ func prepareChildren(parent Runnable, children []Runnable) {
 			if len(b.LabelPath) == 0 {
 				b.LabelPath = append(slices.Clone(ppath), c.GetLabel())
 			}
+		} else if reflect.TypeOf(c).Comparable() {
+			foreignIdentities.LoadOrStore(c, foreignIdentity{
+				id:   pid + "/" + strconv.Itoa(i),
+				path: append(slices.Clone(ppath), c.GetLabel()),
+			})
 		}
 
 		// A child given its own reporter keeps it when the batch has none.

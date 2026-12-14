@@ -120,3 +120,42 @@ func TestEvents_ChildKeepsOwnReporter(t *testing.T) {
 
 	assert.NotEmpty(t, rep.Events(), "the child still reports")
 }
+
+// bareRunnable is a Runnable that does not embed *BaseCommand.
+type bareRunnable struct {
+	label string
+	rep   progress.Reporter
+}
+
+func (b *bareRunnable) Run(context.Context) Results               { return Results{{Label: b.label}} }
+func (b *bareRunnable) GetCwd() string                            { return "." }
+func (b *bareRunnable) GetLabel() string                          { return b.label }
+func (b *bareRunnable) ShouldRun(CommandStatus) ShouldRunAction   { return ShouldRunActionRun }
+func (b *bareRunnable) SetProgressReporter(rep progress.Reporter) { b.rep = rep }
+func (b *bareRunnable) GetProgressReporter() progress.Reporter    { return b.rep }
+func (b *bareRunnable) GetType() string                           { return "bare" }
+
+// TestEvents_IdentityWithoutBaseCommand checks that runnables that do not embed *BaseCommand get
+// their own node IDs and label paths under their batch, even with the same label.
+func TestEvents_IdentityWithoutBaseCommand(t *testing.T) {
+	t.Parallel()
+
+	a, b := &bareRunnable{label: "same"}, &bareRunnable{label: "same"}
+	batch := &SerialBatch{BaseCommand: NewBaseCommand("b", ".", RunOnAlways, nil, nil), Commands: []Runnable{a, b}}
+	batch.SetProgressReporter(&recordingReporter{})
+
+	prepareChildren(batch, batch.Commands)
+
+	idA, pathA := identity(a)
+	idB, pathB := identity(b)
+
+	assert.NotEqual(t, idA, idB)
+	assert.Equal(t, batch.NodeID+"/0", idA)
+	assert.Equal(t, batch.NodeID+"/1", idB)
+	assert.Equal(t, []string{"b", "same"}, pathA)
+	assert.Equal(t, []string{"b", "same"}, pathB)
+
+	lone := &bareRunnable{label: "same"}
+	idL, _ := identity(lone)
+	assert.NotEqual(t, idA, idL, "a runnable outside a batch gets a generated ID of its own")
+}

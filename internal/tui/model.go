@@ -315,8 +315,17 @@ func (m *Model) startSearch(text string) tea.Cmd {
 	m.focus = paneLog
 	m.search.SetValue(text)
 	m.search.CursorEnd()
+	// The search input takes the help's place, which can be taller.
+	m.resize(m.width, m.height)
 
 	return m.search.Focus()
+}
+
+// stopSearch closes the search input and fits the panes to the help that takes its place again.
+func (m *Model) stopSearch() {
+	m.searching = false
+	m.search.Blur()
+	m.resize(m.width, m.height)
 }
 
 // handleSearchKey handles a key while the user types a search: enter searches, esc cancels.
@@ -324,15 +333,12 @@ func (m *Model) handleSearchKey(msg tea.KeyMsg) tea.Cmd {
 	switch msg.Type {
 	case tea.KeyEnter:
 		m.query = m.search.Value()
-		m.searching = false
-		m.search.Blur()
+		m.stopSearch()
 		m.firstMatch()
 	case tea.KeyEsc:
-		m.searching = false
-		m.search.Blur()
+		m.stopSearch()
 	case tea.KeyCtrlC:
-		m.searching = false
-		m.search.Blur()
+		m.stopSearch()
 
 		return m.handleKey(msg)
 	default:

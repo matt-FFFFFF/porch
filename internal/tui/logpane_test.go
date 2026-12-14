@@ -391,14 +391,93 @@ func TestModel_OutputIsMaskedAgain(t *testing.T) {
 
 	m := NewModel(testPlan(t), t0, WithMask(mask))
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
-	send(m, ev(progress.KindStarted, "0", 0), out("0", progress.Stdout, "token=abc\n"))
+	send(m,
+		ev(progress.KindStarted, "0", 0),
+		out("0", progress.Stdout, "token=abc\n"),
+		out("0", progress.Stderr, "key=abc"),
+	)
 	require.Contains(t, m.logView.View(), "token=abc")
+	require.Contains(t, m.logView.View(), "key=abc", "a line with no newline yet")
 
 	secret = "abc" // Masked during the run.
 
 	m.Update(tickMsg(t0))
 	assert.NotContains(t, m.logView.View(), "abc")
 	assert.Contains(t, m.logView.View(), "token=***")
+	assert.Contains(t, m.logView.View(), "key=***")
+}
+
+func TestModel_UnfinishedLineIsMaskedAgain(t *testing.T) {
+	t.Parallel()
+
+	secret := ""
+	mask := func(s string) string {
+		if secret == "" {
+			return s
+		}
+
+		return strings.ReplaceAll(s, secret, "***")
+	}
+
+	m := NewModel(testPlan(t), t0, WithMask(mask))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	send(m, ev(progress.KindStarted, "0", 0), out("0", progress.Stdout, "plain\ntoken=abc"))
+	require.Contains(t, m.logView.View(), "token=abc")
+
+	secret = "abc" // Masked during the run, while only the unfinished line holds it.
+
+	m.Update(tickMsg(t0))
+	assert.NotContains(t, m.logView.View(), "abc")
+	assert.Contains(t, m.logView.View(), "token=***")
+}
+
+func TestModel_OtherNodeStartsUnscrolled(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{}
+	m := NewModel(testPlan(t), t0, WithOutput(store.output))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+
+	long := out("0", progress.Stdout, strings.Repeat("x", 300)+"\n")
+	short := out("2/0", progress.Stdout, "short\n")
+	store.add(long, short)
+	send(m, long, short)
+
+	press(m, "tab", "l", "l", "l")
+	require.Positive(t, m.logView.HorizontalScrollPercent())
+
+	press(m, "tab")
+	m.selected = "2/0"
+	m.refresh()
+
+	assert.Equal(t, "2/0", m.logNode)
+	assert.Contains(t, m.logView.View(), "short")
+}
+
+func TestModel_SearchKeepsTheViewHeight(t *testing.T) {
+	t.Parallel()
+
+	for _, end := range []string{"esc", "enter"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+
+			m := longRun(t, 50)
+			height := 20
+
+			press(m, "?")
+			require.Equal(t, height, lipgloss.Height(m.View()))
+
+			press(m, "/")
+			assert.Equal(t, height, lipgloss.Height(m.View()), "while searching")
+
+			height = 24
+			m.Update(tea.WindowSizeMsg{Width: 100, Height: height})
+
+			press(m, "l", end)
+			assert.False(t, m.searching)
+			assert.Equal(t, height, lipgloss.Height(m.View()), "after the search")
+		})
+	}
 }
 
 func TestModel_LogKeepsDroppedFlag(t *testing.T) {

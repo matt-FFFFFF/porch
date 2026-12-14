@@ -101,7 +101,8 @@ func (b *logBuffer) empty() bool {
 // remask masks every line again, as masks can be added during the run, and reports whether that
 // changed any.
 func (b *logBuffer) remask() bool {
-	changed := false
+	// Unfinished lines are masked each time they are drawn, so they are drawn again too.
+	changed := b.partial[0] != "" || b.partial[1] != ""
 
 	for i := range b.lines {
 		changed = b.lines[i].remask(b.maskFunc()) || changed
@@ -275,6 +276,8 @@ func (m *Model) loadLog() {
 	m.logNode = m.selected
 	m.log.reset(m.mask)
 	m.follow = true
+	// SetContent keeps the horizontal scroll, which could leave a short output out of view.
+	m.logView.SetXOffset(0)
 	m.match = 0
 	m.resetMatches()
 

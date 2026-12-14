@@ -26,6 +26,7 @@ func TestWantTUI(t *testing.T) {
 		{name: "forced", args: []string{"--tui"}, want: true},
 		{name: "forced in CI", args: []string{"--tui"}, ci: "true", want: true},
 		{name: "off", args: []string{"--no-tui"}, want: false},
+		{name: "--tui=false", args: []string{"--tui=false"}, ci: "", want: false},
 		{name: "auto in CI", ci: "1", want: false},
 		{name: "auto with events on stdout", toStdout: true, want: false},
 	} {

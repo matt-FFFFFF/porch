@@ -344,7 +344,7 @@ func startExecution(ctx context.Context, cmd *cli.Command) (execution, error) {
 		eventsOpts = append(eventsOpts, progress.WithOutput())
 	}
 
-	if cmd.Bool(tuiFlag) && cmd.Bool(noTUIFlag) {
+	if cmd.IsSet(tuiFlag) && cmd.Bool(tuiFlag) && cmd.Bool(noTUIFlag) {
 		logger.Error(fmt.Sprintf("--%s cannot be used with --%s", tuiFlag, noTUIFlag))
 		return execution{}, cli.Exit(cliExitStr, 1)
 	}
@@ -1043,14 +1043,14 @@ func splitFileNameFromGetterURL(url string) (string, string) {
 // writerOnly hides the Close method of a writer, so closing a Masker that writes to it does not close it.
 type writerOnly struct{ io.Writer }
 
-// wantTUI reports whether to show the run in the TUI: as --tui or --no-tui say, otherwise when
-// porch writes to a terminal, not in CI, and the events do not go to stdout.
+// wantTUI reports whether to show the run in the TUI: as --no-tui or --tui (which can be false)
+// say, otherwise when porch writes to a terminal, not in CI, and the events do not go to stdout.
 func wantTUI(cmd *cli.Command, toStdout bool) bool {
 	switch {
 	case cmd.Bool(noTUIFlag):
 		return false
-	case cmd.Bool(tuiFlag):
-		return true
+	case cmd.IsSet(tuiFlag):
+		return cmd.Bool(tuiFlag)
 	case toStdout || inCI():
 		return false
 	}

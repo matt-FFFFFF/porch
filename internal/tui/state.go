@@ -91,6 +91,8 @@ type Node struct {
 	LastLine string
 	// Template is true for the commands a foreach runs once per item, until it expands.
 	Template bool
+	// Batch is true for a batch, a foreach or a foreach item, which hold commands; it is not one.
+	Batch bool
 
 	// partial is the unfinished last line of each stream, by progress.Stream.
 	partial [2]string
@@ -98,7 +100,17 @@ type Node struct {
 
 // Leaf reports whether the node is a command rather than a batch.
 func (n *Node) Leaf() bool {
-	return len(n.Children) == 0
+	return !n.Batch
+}
+
+// isBatchType reports whether the plan's command type holds other commands.
+func isBatchType(typ string) bool {
+	switch typ {
+	case plan.TypeSerial, plan.TypeParallel, plan.TypeGraph, plan.TypeForEachDirectory:
+		return true
+	default:
+		return false
+	}
 }
 
 // State is what the TUI knows about a run: the whole plan from the start, updated by the run's
@@ -142,6 +154,7 @@ func (s *State) add(n plan.Node, id, parent, planParent, runParent string, templ
 		Type:     n.Type,
 		Parent:   parent,
 		Template: template,
+		Batch:    isBatchType(n.Type) || len(n.Children) > 0,
 	}
 
 	for _, need := range n.Needs {
@@ -211,8 +224,11 @@ func (s *State) Apply(e progress.Event) {
 		n.Status = StatusSkipped
 		n.Message = e.Reason
 		n.Finished = e.Time
+
+		s.settle(n, e.Reason)
 	case progress.KindFinished:
 		n.finish(e)
+		s.settle(n, notRun)
 	case progress.KindExpanded:
 	}
 
@@ -283,7 +299,7 @@ func (s *State) expand(e progress.Event) {
 	}
 
 	for _, it := range e.Items {
-		item := &Node{ID: it.NodeID, PlanID: f.PlanID, Label: it.Label, Type: "item", Parent: f.ID}
+		item := &Node{ID: it.NodeID, PlanID: f.PlanID, Label: it.Label, Type: "item", Parent: f.ID, Batch: true}
 		s.nodes[item.ID] = item
 		f.Children = append(f.Children, item.ID)
 
@@ -292,6 +308,27 @@ func (s *State) expand(e progress.Event) {
 			item.Children = append(item.Children, cid)
 			s.add(c, cid, item.ID, pn.ID, it.NodeID, false)
 		}
+	}
+}
+
+// notRun is the message of a command that did not run because its batch ended without it.
+const notRun = "not run"
+
+// settle marks the pending nodes under a batch that has ended as skipped, with the given reason: a
+// batch that is skipped, or a foreach that cannot list its items, reports nothing for them.
+func (s *State) settle(n *Node, reason string) {
+	for _, id := range n.Children {
+		c, ok := s.nodes[id]
+		if !ok {
+			continue
+		}
+
+		if c.Status == StatusPending {
+			c.Status = StatusSkipped
+			c.Message = reason
+		}
+
+		s.settle(c, reason)
 	}
 }
 
@@ -315,14 +352,15 @@ func (n *Node) finish(e progress.Event) {
 	n.Message = ""
 
 	switch e.Status {
+	case runbatch.ResultStatusSuccess.String(), runbatch.ResultStatusWarning.String():
+		n.Status = StatusSuccess
 	case runbatch.ResultStatusCancelled.String():
 		n.Status = StatusCancelled
-	case runbatch.ResultStatusError.String(), runbatch.ResultStatusTimedOut.String():
-		n.Status = StatusFailed
 	case runbatch.ResultStatusSkipped.String():
 		n.Status = StatusSkipped
 	default:
-		n.Status = StatusSuccess
+		// An error, a timeout, or a status the TUI does not know, which is not a success.
+		n.Status = StatusFailed
 	}
 
 	if n.Started.IsZero() && e.Duration > 0 {

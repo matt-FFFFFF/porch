@@ -143,7 +143,8 @@ func TestState_Lifecycle(t *testing.T) {
 	s.Apply(fin(plan.RootID, 6*time.Second, runbatch.ResultStatusError))
 	assert.Equal(t, t0.Add(6*time.Second), s.Finished)
 
-	assert.Equal(t, Counts{Total: 5, Pending: 1, Success: 1, Failed: 1, Skipped: 1, Cancelled: 1}, s.Counts())
+	assert.Equal(t, Counts{Total: 5, Success: 1, Failed: 1, Skipped: 2, Cancelled: 1}, s.Counts(),
+		"the foreach's command did not run")
 }
 
 func TestState_ForeachExpands(t *testing.T) {
@@ -185,6 +186,61 @@ func TestState_RootForeachExpands(t *testing.T) {
 		Kind: progress.KindExpanded, NodeID: plan.RootID, Items: []progress.Item{{NodeID: "./0", Label: "[a]"}},
 	})
 	assert.Equal(t, []string{"./0", "./0/0"}, ids(s), "the IDs the run gives the item's commands")
+}
+
+func TestState_SkippedBatchSettlesItsCommands(t *testing.T) {
+	t.Parallel()
+
+	s := NewState(testPlan(t), t0)
+
+	skipped := ev(progress.KindSkipped, "2", time.Second)
+	skipped.Reason = "if was false"
+	s.Apply(skipped)
+
+	unit, _ := s.Node("2/0")
+	assert.Equal(t, StatusSkipped, unit.Status)
+	assert.Equal(t, "if was false", unit.Message)
+
+	failed := fin("1", time.Second, runbatch.ResultStatusError)
+	failed.Err = errors.New("items provider function failed")
+	s.Apply(failed)
+
+	lint, _ := s.Node("1/0")
+	assert.Equal(t, StatusSkipped, lint.Status, "a foreach that cannot list its items runs none")
+	assert.Equal(t, notRun, lint.Message)
+
+	assert.Equal(t, Counts{Total: 5, Pending: 2, Skipped: 3}, s.Counts())
+}
+
+func TestState_EmptyForeachIsNotACommand(t *testing.T) {
+	t.Parallel()
+
+	s := NewState(testPlan(t), t0)
+
+	s.Apply(progress.Event{Kind: progress.KindExpanded, NodeID: "1"})
+	s.Apply(fin("1", time.Second, runbatch.ResultStatusSuccess))
+
+	assert.Equal(t, 4, s.Counts().Total)
+}
+
+func TestState_StatusMapping(t *testing.T) {
+	t.Parallel()
+
+	for status, want := range map[runbatch.ResultStatus]Status{
+		runbatch.ResultStatusSuccess:   StatusSuccess,
+		runbatch.ResultStatusWarning:   StatusSuccess,
+		runbatch.ResultStatusError:     StatusFailed,
+		runbatch.ResultStatusTimedOut:  StatusFailed,
+		runbatch.ResultStatusCancelled: StatusCancelled,
+		runbatch.ResultStatusSkipped:   StatusSkipped,
+		runbatch.ResultStatusUnknown:   StatusFailed,
+	} {
+		s := NewState(testPlan(t), t0)
+		s.Apply(fin("0", time.Second, status))
+
+		n, _ := s.Node("0")
+		assert.Equal(t, want, n.Status, status.String())
+	}
 }
 
 func TestState_WaitingOn(t *testing.T) {
@@ -259,7 +315,7 @@ func TestLastNonEmptyLine(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                       "",
 		"one\ntwo\n":             "two",
-		"one\n\n  \n":           "one",
+		"one\n\n  \n":            "one",
 		"50%\r100%\r\n":          "100%",
 		"  padded  ":             "padded",
 		"progress 10%\rdone\n\n": "done",

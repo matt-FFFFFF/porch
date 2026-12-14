@@ -100,7 +100,7 @@ func conditionEnv(ctx context.Context, cmd Runnable) (expression.Env, error) {
 	vars := exprVars(envToMap(procEnv), runtime.GOOS == goosWindows)
 
 	st := runOptionsFrom(ctx).state
-	cwd := cmd.GetCwd()
+	cwd := cwdFor(ctx, cmd)
 
 	return expression.Env{
 		Vars:    vars,
@@ -138,12 +138,12 @@ func checkRun(ctx context.Context, cmd Runnable, prev CommandStatus, checkRunsOn
 	if checkRunsOn && (prog == nil || !prog.UsesStatusFunc()) {
 		switch cmd.ShouldRun(prev) {
 		case ShouldRunActionSkip:
-			r := skippedResult(cmd, ErrSkipIntentional)
+			r := skippedResult(ctx, cmd, ErrSkipIntentional)
 			ReportSkipped(cmd.GetProgressReporter(), r, "Command skipped intentionally")
 
 			return r
 		case ShouldRunActionError:
-			r := skippedResult(cmd, ErrSkipOnError)
+			r := skippedResult(ctx, cmd, ErrSkipOnError)
 			ReportSkipped(cmd.GetProgressReporter(), r, onErrorMsg)
 
 			return r
@@ -201,7 +201,7 @@ func evalIf(ctx context.Context, cmd Runnable, prog *expression.Program) *Result
 			ExitCode: -1,
 			Error:    err,
 			Status:   ResultStatusError,
-			Cwd:      cmd.GetCwd(),
+			Cwd:      cwdFor(ctx, cmd),
 			Type:     cmd.GetType(),
 		}
 		ReportExecutionComplete(ctx, cmd.GetProgressReporter(), cmd.GetLabel(), Results{r}, "", err.Error())
@@ -210,7 +210,7 @@ func evalIf(ctx context.Context, cmd Runnable, prog *expression.Program) *Result
 	}
 
 	if !ok {
-		r := skippedResult(cmd, &ConditionFalseError{Expr: runOptionsFrom(ctx).Masks.Mask(prog.String())})
+		r := skippedResult(ctx, cmd, &ConditionFalseError{Expr: runOptionsFrom(ctx).Masks.Mask(prog.String())})
 		ReportSkipped(cmd.GetProgressReporter(), r, r.Error.Error())
 
 		return r
@@ -226,12 +226,12 @@ func skippedWithoutRunning(r *Result) bool {
 		(errors.Is(r.Error, ErrSelfSkipped) || errors.Is(r.Error, ErrConditionFalse))
 }
 
-func skippedResult(cmd Runnable, err error) *Result {
+func skippedResult(ctx context.Context, cmd Runnable, err error) *Result {
 	return &Result{
 		Label:  cmd.GetLabel(),
 		Status: ResultStatusSkipped,
 		Error:  err,
-		Cwd:    cmd.GetCwd(),
+		Cwd:    cwdFor(ctx, cmd),
 		Type:   cmd.GetType(),
 	}
 }

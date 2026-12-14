@@ -233,7 +233,6 @@ func TestOSCommandGetsTraceParent(t *testing.T) {
 		BaseCommand: runbatch.NewBaseCommand("top", "", runbatch.RunOnAlways, nil, nil),
 		Commands:    []runbatch.Runnable{cmd},
 	}
-	cmd.SetParent(batch)
 	batch.SetProgressReporter(tr.Reporter())
 
 	ctx := ctxlog.New(context.Background(), ctxlog.DefaultLogger)

@@ -154,6 +154,40 @@ func TestModel_ProcessProgressEvent(t *testing.T) {
 	assert.Contains(t, errMsg, "assert.AnError")
 }
 
+func TestModel_SameLabelPathDifferentNodeIDs(t *testing.T) {
+	// Two commands with the same name in the same batch get a node each (#72).
+	model := NewModel(context.Background())
+
+	path := []string{"root", "build", "test"}
+
+	// The child reports before its batch, so the batch's node starts as a placeholder.
+	model.processProgressEvent(progress.Event{CommandPath: path, NodeID: "0/0", Type: progress.EventStarted})
+	model.processProgressEvent(progress.Event{CommandPath: path, NodeID: "0/1", Type: progress.EventStarted})
+	model.processProgressEvent(progress.Event{CommandPath: path[:2], NodeID: "0", Type: progress.EventStarted})
+	model.processProgressEvent(progress.Event{CommandPath: path, NodeID: "0/0", Type: progress.EventCompleted})
+	model.processProgressEvent(progress.Event{
+		CommandPath: path, NodeID: "0/1", Type: progress.EventFailed,
+		Data: progress.EventData{Error: assert.AnError},
+	})
+
+	first := model.nodeMap[nodeKey(nil, "0/0")]
+	second := model.nodeMap[nodeKey(nil, "0/1")]
+	batch := model.nodeMap[nodeKey(nil, "0")]
+
+	require.NotNil(t, first)
+	require.NotNil(t, second)
+	require.NotNil(t, batch)
+	assert.NotSame(t, first, second)
+	assert.Same(t, model.nodeMap[pathToString(path[:2])], batch, "the batch's event reuses its placeholder")
+	assert.Len(t, batch.Children, 2)
+
+	s1, _, _, _, _, _ := first.GetDisplayInfo()
+	s2, _, _, _, _, _ := second.GetDisplayInfo()
+
+	assert.Equal(t, StatusSuccess, s1)
+	assert.Equal(t, StatusFailed, s2)
+}
+
 func TestTUIReporter(t *testing.T) {
 	// This is a basic test since we can't easily test the full bubbletea integration
 	reporter := &Reporter{}

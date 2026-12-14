@@ -21,8 +21,8 @@ type cwdCapturingCmd struct {
 	status   ResultStatus
 }
 
-func (c *cwdCapturingCmd) Run(_ context.Context) Results {
-	c.runWith = c.GetCwd() // capture what cwd was used when running
+func (c *cwdCapturingCmd) Run(ctx context.Context) Results {
+	c.runWith = cwdFor(ctx, c) // capture what cwd was used when running
 
 	return Results{&Result{
 		Label:    c.Label,
@@ -57,10 +57,6 @@ func TestSerialBatchCwdPropagation(t *testing.T) {
 	batch := &SerialBatch{
 		BaseCommand: NewBaseCommand("batch_with_cwd_changes", ".", RunOnAlways, nil, nil),
 		Commands:    []Runnable{cmd1, cmd2, cmd3},
-	}
-
-	for _, cmd := range batch.Commands {
-		cmd.SetParent(batch) // Set parent for proper context
 	}
 
 	// Initial setup - all commands should have the initial path
@@ -121,10 +117,6 @@ func TestSerialBatchCwdMultipleChanges(t *testing.T) {
 		Commands:    []Runnable{cmd1, cmd2, cmd3, cmd4},
 	}
 
-	for _, cmd := range batch.Commands {
-		cmd.SetParent(batch) // Set parent for proper context
-	}
-
 	// Run the batch
 	_ = batch.Run(t.Context())
 
@@ -154,18 +146,19 @@ func TestSerialBatchCwdNoChange(t *testing.T) {
 		status:      ResultStatusSuccess,
 	}
 
+	dir := t.TempDir()
 	batch := &SerialBatch{
-		BaseCommand: NewBaseCommand("batch_with_no_cwd_changes", t.TempDir(), RunOnAlways, nil, nil),
+		BaseCommand: NewBaseCommand("batch_with_no_cwd_changes", dir, RunOnAlways, nil, nil),
 		Commands:    []Runnable{cmd1, cmd2, cmd3},
 	}
 
 	// Run the batch
 	_ = batch.Run(context.Background())
 
-	// All commands should have run with their initial paths
-	assert.Equal(t, ".", cmd1.runWith)
-	assert.Equal(t, ".", cmd2.runWith)
-	assert.Equal(t, ".", cmd3.runWith)
+	// All commands should have run in the batch's working directory, which "." is relative to
+	assert.Equal(t, dir, cmd1.runWith)
+	assert.Equal(t, dir, cmd2.runWith)
+	assert.Equal(t, dir, cmd3.runWith)
 }
 
 // TestSerialBatchCwdErrorHandling tests that when a command returns multiple results or has an error,
@@ -188,9 +181,6 @@ func TestSerialBatchCwdErrorHandling(t *testing.T) {
 	batch2 := &SerialBatch{
 		BaseCommand: NewBaseCommand("batch_with_error", t.TempDir(), RunOnAlways, nil, nil),
 		Commands:    []Runnable{errorCmd, cmd3},
-	}
-	for _, cmd := range batch2.Commands {
-		cmd.SetParent(batch2) // Set parent for proper context
 	}
 
 	// Run the batch
@@ -218,9 +208,6 @@ func TestSerialBatchCwdWithNestedBatches(t *testing.T) {
 		BaseCommand: NewBaseCommand("inner_batch", "", RunOnAlways, nil, nil),
 		Commands:    []Runnable{innerCmd1, innerCmd2},
 	}
-	for _, cmd := range innerBatch.Commands {
-		cmd.SetParent(innerBatch) // Set parent for proper context
-	}
 
 	// Setup outer batch
 	outerCmd1 := &cwdCapturingCmd{
@@ -238,9 +225,6 @@ func TestSerialBatchCwdWithNestedBatches(t *testing.T) {
 	outerBatch := &SerialBatch{
 		BaseCommand: NewBaseCommand("outer_batch", ".", RunOnAlways, nil, nil),
 		Commands:    []Runnable{outerCmd1, innerBatch, outerCmd2},
-	}
-	for _, cmd := range outerBatch.Commands {
-		cmd.SetParent(outerBatch) // Set parent for proper context
 	}
 
 	// Run the outer batch
@@ -283,17 +267,9 @@ func TestSerialBatchCwdWithNestedNestedBatches(t *testing.T) {
 		Commands:    []Runnable{innerCmd3, innerCmd4},
 	}
 
-	for _, cmd := range innerBatch2.Commands {
-		cmd.SetParent(innerBatch2) // Set parent for proper context
-	}
-
 	innerBatch1 := &SerialBatch{
 		BaseCommand: NewBaseCommand("inner_batch_1", "", RunOnAlways, nil, nil),
 		Commands:    []Runnable{innerCmd1, innerCmd2, innerBatch2},
-	}
-
-	for _, cmd := range innerBatch1.Commands {
-		cmd.SetParent(innerBatch1) // Set parent for proper context
 	}
 
 	// Setup outer batch
@@ -312,9 +288,6 @@ func TestSerialBatchCwdWithNestedNestedBatches(t *testing.T) {
 	outerBatch := &SerialBatch{
 		BaseCommand: NewBaseCommand("outer_batch", ".", RunOnAlways, nil, nil),
 		Commands:    []Runnable{outerCmd1, innerBatch1, outerCmd2},
-	}
-	for _, cmd := range outerBatch.Commands {
-		cmd.SetParent(outerBatch) // Set parent for proper context
 	}
 
 	// Run the outer batch

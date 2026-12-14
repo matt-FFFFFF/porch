@@ -6,14 +6,13 @@ package runbatch
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 )
@@ -27,11 +26,11 @@ const (
 
 var (
 	// ErrDuplicateID is returned when two commands in the same graph batch have the same id.
-	ErrDuplicateID = errors.New("duplicate command id")
+	ErrDuplicateID = plan.ErrDuplicateID
 	// ErrUnknownDependency is returned when depends_on names an id that is not a command in the same graph batch.
-	ErrUnknownDependency = errors.New("unknown dependency")
+	ErrUnknownDependency = plan.ErrUnknownDependency
 	// ErrDependencyCycle is returned when the depends_on relationships in a graph batch form a cycle.
-	ErrDependencyCycle = errors.New("dependency cycle")
+	ErrDependencyCycle = plan.ErrDependencyCycle
 )
 
 // identified is implemented by runnables that can carry an id and dependencies.
@@ -71,46 +70,17 @@ type GraphBatch struct {
 // dependency must name a sibling, and there must be no cycles. It must be called after
 // Commands is set and before Run; Run calls it if it has not been called.
 func (b *GraphBatch) Validate() error {
-	index := make(map[string]int, len(b.Commands))
+	ids := make([]string, len(b.Commands))
+	dependsOn := make([][]string, len(b.Commands))
+	labels := make([]string, len(b.Commands))
 
 	for i, c := range b.Commands {
-		id := idOf(c)
-		if id == "" {
-			continue
-		}
-
-		if j, ok := index[id]; ok {
-			return fmt.Errorf("%w: %q is used by both %q and %q in graph %q",
-				ErrDuplicateID, id, b.Commands[j].GetLabel(), c.GetLabel(), b.GetLabel())
-		}
-
-		index[id] = i
+		ids[i], dependsOn[i], labels[i] = idOf(c), dependsOnOf(c), c.GetLabel()
 	}
 
-	deps := make([][]int, len(b.Commands))
-
-	for i, c := range b.Commands {
-		for _, d := range dependsOnOf(c) {
-			j, ok := index[d]
-			if !ok {
-				return fmt.Errorf("%w: %q depends on %q, which is not the id of a command in graph %q",
-					ErrUnknownDependency, c.GetLabel(), d, b.GetLabel())
-			}
-
-			if !slices.Contains(deps[i], j) {
-				deps[i] = append(deps[i], j)
-			}
-		}
-	}
-
-	if cycle := findCycle(deps); cycle != nil {
-		names := make([]string, len(cycle))
-		for k, n := range cycle {
-			names[k] = idOf(b.Commands[n])
-		}
-
-		return fmt.Errorf("%w in graph %q: %s (each command depends on the next)",
-			ErrDependencyCycle, b.GetLabel(), strings.Join(names, " → "))
+	deps, err := plan.CheckGraph(b.GetLabel(), ids, dependsOn, labels)
+	if err != nil {
+		return err //nolint:wrapcheck // already names the graph
 	}
 
 	b.deps = deps
@@ -206,54 +176,6 @@ func ancestorsOf(deps [][]int, order []int) [][]int {
 	return out
 }
 
-// findCycle returns the nodes of a cycle in the graph, with the first node repeated at the end,
-// or nil if there is none. deps[i] lists the nodes that node i depends on.
-func findCycle(deps [][]int) []int {
-	const (
-		white = iota
-		grey
-		black
-	)
-
-	colour := make([]int, len(deps))
-	path := make([]int, 0, len(deps))
-
-	var visit func(n int) []int
-
-	visit = func(n int) []int {
-		colour[n] = grey
-		path = append(path, n)
-
-		for _, d := range deps[n] {
-			switch colour[d] {
-			case grey:
-				start := slices.Index(path, d)
-
-				return append(slices.Clone(path[start:]), d)
-			case white:
-				if c := visit(d); c != nil {
-					return c
-				}
-			}
-		}
-
-		path = path[:len(path)-1]
-		colour[n] = black
-
-		return nil
-	}
-
-	for n := range deps {
-		if colour[n] == white {
-			if c := visit(n); c != nil {
-				return c
-			}
-		}
-	}
-
-	return nil
-}
-
 func idOf(r Runnable) string {
 	if i, ok := r.(identified); ok {
 		return i.GetID()
@@ -275,6 +197,10 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 	ctx = ensureRunOptions(ctx)
 	start := time.Now()
 
+	// The children resolve their working directory against the batch's.
+	cwd := cwdFor(ctx, b)
+	ctx = withCwd(ctx, cwd)
+
 	label := FullLabel(b)
 	logger := ctxlog.Logger(ctx).
 		With("label", label).
@@ -287,7 +213,7 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 				ExitCode: -1,
 				Error:    err,
 				Status:   ResultStatusError,
-				Cwd:      b.GetCwd(),
+				Cwd:      cwd,
 				Type:     b.GetType(),
 			}}
 			res[0].markTimes(start)
@@ -320,14 +246,6 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 	}
 
 	PropagateReporterToChildren(b.GetProgressReporter(), b.Label, b.Commands)
-
-	for _, cmd := range b.Commands {
-		cmd.InheritEnv(b.Env)
-
-		logger.Debug("setting environment for child commands",
-			"commandLabel", cmd.GetLabel(),
-			"env", runOptionsFrom(ctx).maskEnv(b.Env))
-	}
 
 	var sem chan struct{}
 	if b.MaxParallel > 0 {
@@ -384,7 +302,7 @@ func (b *GraphBatch) Run(ctx context.Context) Results {
 		Children: children,
 		Status:   status,
 		Error:    err,
-		Cwd:      b.GetCwd(),
+		Cwd:      cwd,
 		Type:     b.GetType(),
 	}}
 	if status != ResultStatusSuccess {
@@ -478,7 +396,7 @@ func (b *GraphBatch) runChild(
 
 // notStarted builds and reports the result of a child that was stopped before it started.
 func (b *GraphBatch) notStarted(ctx context.Context, c Runnable, reason error) Results {
-	r := stoppedResultFor(c, statusForStopCause(reason), reason)
+	r := stoppedResultFor(ctx, c, statusForStopCause(reason), reason)
 	ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{r},
 		"", "Command stopped before it started")
 

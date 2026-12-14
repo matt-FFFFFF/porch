@@ -54,7 +54,6 @@ func cloneRunnable(r Runnable) Runnable {
 			BaseCommand: cloneBaseCommand(cmd.BaseCommand),
 			Commands:    clonedCommands,
 		}
-		setParent(clonedCommands, clone)
 
 		return clone
 	case *ParallelBatch:
@@ -69,7 +68,6 @@ func cloneRunnable(r Runnable) Runnable {
 			MaxParallel: cmd.MaxParallel,
 			FailFast:    cmd.FailFast,
 		}
-		setParent(clonedCommands, clone)
 
 		return clone
 	case *GraphBatch:
@@ -97,8 +95,6 @@ func cloneRunnable(r Runnable) Runnable {
 			order:       cmd.order,     // never changed once set
 		}
 
-		setParent(clonedCommands, clone)
-
 		return clone
 	case *ForEachCommand:
 		clonedCommands := make([]Runnable, len(cmd.Commands))
@@ -116,7 +112,6 @@ func cloneRunnable(r Runnable) Runnable {
 			FailFast:          cmd.FailFast,
 			ItemsSkipOnErrors: slices.Clone(cmd.ItemsSkipOnErrors),
 		}
-		setParent(clonedCommands, clone)
 
 		return clone
 	default:
@@ -125,19 +120,14 @@ func cloneRunnable(r Runnable) Runnable {
 	}
 }
 
-// setParent sets the parent of each cloned child to the cloned batch, so that working directory
-// and label resolution follow the cloned tree instead of stopping at a nil parent.
-func setParent(children []Runnable, parent Runnable) {
-	for _, child := range children {
-		child.SetParent(parent)
-	}
-}
-
 // cloneBaseCommand creates a deep copy of a BaseCommand.
 func cloneBaseCommand(base *BaseCommand) *BaseCommand {
 	return &BaseCommand{
 		Label:           base.Label,
+		NodeID:          base.NodeID,
+		LabelPath:       slices.Clone(base.LabelPath),
 		cwd:             base.cwd,
+		cwdRel:          base.cwdRel,
 		RunsOnCondition: base.RunsOnCondition,
 		RunsOnExitCodes: slices.Clone(base.RunsOnExitCodes),
 		Env:             maps.Clone(base.Env),
@@ -145,6 +135,5 @@ func cloneBaseCommand(base *BaseCommand) *BaseCommand {
 		ID:              base.ID,
 		DependsOn:       slices.Clone(base.DependsOn),
 		ifProgram:       base.ifProgram, // never changed once compiled
-		// parent is intentionally not copied - it will be set later
 	}
 }

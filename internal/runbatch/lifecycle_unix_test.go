@@ -483,7 +483,6 @@ func TestOSCommand_MaxProcesses(t *testing.T) {
 
 	for _, l := range []string{"a", "b", "c"} {
 		c := shCmd(l, script)
-		c.SetParent(batch)
 		batch.Commands = append(batch.Commands, c)
 	}
 

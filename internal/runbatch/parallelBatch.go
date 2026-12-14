@@ -42,6 +42,10 @@ type ParallelBatch struct {
 func (b *ParallelBatch) Run(ctx context.Context) Results {
 	ctx = ensureRunOptions(ctx)
 
+	// The children resolve their working directory against the batch's.
+	cwd := cwdFor(ctx, b)
+	ctx = withCwd(ctx, cwd)
+
 	start := b.startedAt
 	if start.IsZero() {
 		start = time.Now()
@@ -80,14 +84,6 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 	// Propagate reporter to child commands
 	PropagateReporterToChildren(b.GetProgressReporter(), b.Label, b.Commands)
 
-	for _, cmd := range b.Commands {
-		cmd.InheritEnv(b.Env)
-
-		logger.Debug("setting environment for child commands",
-			"commandLabel", cmd.GetLabel(),
-			"env", runOptionsFrom(ctx).maskEnv(b.Env))
-	}
-
 	var sem chan struct{}
 	if b.MaxParallel > 0 {
 		sem = make(chan struct{}, b.MaxParallel)
@@ -113,7 +109,7 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 			}
 
 			if reason := notStartedReason(ctx); reason != nil {
-				r := stoppedResultFor(c, statusForStopCause(reason), reason)
+				r := stoppedResultFor(ctx, c, statusForStopCause(reason), reason)
 				ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{r},
 					"", "Command stopped before it started")
 
@@ -161,7 +157,7 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 		Children: children,
 		Status:   status,
 		Error:    err,
-		Cwd:      b.GetCwd(),
+		Cwd:      cwd,
 		Type:     b.GetType(),
 	}}
 	if status != ResultStatusSuccess {

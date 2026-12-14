@@ -6,8 +6,6 @@ package runbatch
 import (
 	"context"
 	"errors"
-	"maps"
-	"path/filepath"
 	"slices"
 	"sync"
 	"time"
@@ -45,14 +43,20 @@ type BaseCommand struct {
 	// DependsOn lists the IDs of the sibling commands that must finish before this one starts.
 	// Only a GraphBatch honours it.
 	DependsOn []string
+	// NodeID identifies the command in the plan it was built from (see plan.Node.ID). Commands made
+	// at run time, such as the copies a foreach makes for each item, get IDs made from it.
+	// It is empty for a command that was not built from a plan.
+	NodeID string
+	// LabelPath is the label of every command from the root of the run down to this one.
+	// Empty means just the label.
+	LabelPath []string
 	// ifProgram is the compiled if expression, see SetIf.
 	ifProgram *expression.Program
-	// The parent command or batch, if any
-	parent Runnable
-	// The working directory for the command,
-	// can be absolute or relative. Use GetCwd() when when executing runnable.
-	// to ensure correct resolution from parents.
+	// cwd is the working directory resolved when the plan was made, see GetCwd.
 	cwd string
+	// cwdRel is the working directory as written for this command: relative to its batch's
+	// working directory at run time, unless it is absolute. Empty means the batch's.
+	cwdRel string
 	// Mutex to protect the reporter field
 	reporterMu sync.RWMutex
 	// Optional progress reporter for real-time updates
@@ -84,6 +88,7 @@ func NewBaseCommand(
 	return &BaseCommand{
 		Label:           label,
 		cwd:             cwd,
+		cwdRel:          cwd,
 		RunsOnCondition: runsOn,
 		RunsOnExitCodes: runOnExitCodes,
 		Env:             env,
@@ -138,60 +143,46 @@ func (c *BaseCommand) GetEnv() map[string]string {
 	return c.Env
 }
 
-// GetParent returns the parent for this command or batch.
-func (c *BaseCommand) GetParent() Runnable {
-	return c.parent
+// SetCwd sets the working directory: static is the one resolved when the plan was made and rel the
+// one written for the command, which is resolved against its batch's working directory at run time.
+func (c *BaseCommand) SetCwd(static, rel string) {
+	c.cwd = static
+	c.cwdRel = rel
 }
 
-// SetParent sets the parent for this command or batch.
-func (c *BaseCommand) SetParent(parent Runnable) {
-	c.parent = parent
-}
-
-// GetCwd returns the current working directory for the command.
-// It resolves the working directory using the following rules:
-//   - If the receiver is nil, returns "."
-//   - If cwd is empty and no parent exists, returns "."
-//   - If cwd is empty and parent exists, inherits parent's cwd
-//   - If cwd is absolute, returns it directly
-//   - If cwd is relative and no parent exists, returns the relative path
-//   - If cwd is relative and parent exists, joins it with parent's cwd
+// GetCwd returns the working directory resolved when the plan was made, or "." if there is none.
+// The directory a command runs in can differ, for example after a copycwdtotemp; batches pass it
+// to their children in the context.
 func (c *BaseCommand) GetCwd() string {
-	if c == nil {
+	if c == nil || c.cwd == "" {
 		return "."
 	}
 
-	if c.cwd == "" {
-		if c.parent == nil {
-			return "."
-		}
-
-		return c.parent.GetCwd()
-	}
-
-	if filepath.IsAbs(c.cwd) {
-		return c.cwd
-	}
-
-	if c.parent == nil {
-		return c.cwd
-	}
-
-	return filepath.Join(c.parent.GetCwd(), c.cwd)
+	return c.cwd
 }
 
-// InheritEnv sets additional environment variables for the command.
-func (c *BaseCommand) InheritEnv(env map[string]string) {
-	if len(c.Env) == 0 {
-		c.Env = maps.Clone(env)
-		return
+// GetCwdRel returns the working directory as written for the command, see SetCwd.
+func (c *BaseCommand) GetCwdRel() string {
+	return c.cwdRel
+}
+
+// GetNodeID returns the node ID of the command, see NodeID.
+func (c *BaseCommand) GetNodeID() string {
+	return c.NodeID
+}
+
+// GetLabelPath returns the labels from the root of the run down to the command.
+func (c *BaseCommand) GetLabelPath() []string {
+	if len(c.LabelPath) == 0 {
+		return []string{c.GetLabel()}
 	}
 
-	for k, v := range maps.All(env) {
-		if _, ok := c.Env[k]; !ok {
-			c.Env[k] = v
-		}
-	}
+	return c.LabelPath
+}
+
+// base returns the BaseCommand itself; types that embed it get the method too.
+func (c *BaseCommand) base() *BaseCommand {
+	return c
 }
 
 // ShouldRun checks if the command should run based on the current state.
@@ -239,6 +230,10 @@ func (c *BaseCommand) Run(_ context.Context) Results {
 func (c *BaseCommand) SetProgressReporter(reporter progress.Reporter) {
 	c.reporterMu.Lock()
 	defer c.reporterMu.Unlock()
+
+	if reporter != nil && c.NodeID != "" {
+		reporter = &nodeReporter{parent: reporter, id: c.NodeID}
+	}
 
 	c.reporter = reporter
 }

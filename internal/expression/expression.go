@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/parser"
 	"github.com/expr-lang/expr/vm"
 )
 
@@ -137,6 +139,42 @@ func (p *Program) String() string {
 	return p.src
 }
 
+// IsStatic reports whether the expression reads nothing that is only known when the command runs:
+// no env, commands, $env, exists(), status function or clock (now(), date() with no arguments). A static
+// expression can be evaluated when the plan is made.
+func (p *Program) IsStatic() bool {
+	return !readsRun(p.program.Node())
+}
+
+// readsRun reports whether an expression reads something that is only known when the command runs.
+func readsRun(node ast.Node) bool {
+	// $env is expr's name for the whole environment the expression runs with.
+	v := &identFinder{names: append([]string{EnvKey, CommandsKey, FuncExists, "$env"}, statusFuncs...)}
+	ast.Walk(&node, v)
+
+	return v.found
+}
+
+type identFinder struct {
+	names []string
+	found bool
+}
+
+// Visit implements ast.Visitor.
+func (v *identFinder) Visit(node *ast.Node) {
+	switch n := (*node).(type) {
+	case *ast.IdentifierNode:
+		if slices.Contains(v.names, n.Value) {
+			v.found = true
+		}
+	case *ast.BuiltinNode:
+		// The clock is read when the expression runs.
+		if n.Name == "now" || (n.Name == "date" && len(n.Arguments) == 0) {
+			v.found = true
+		}
+	}
+}
+
 // UsesStatusFunc reports whether the expression calls success(), failure(), cancelled() or always().
 func (p *Program) UsesStatusFunc() bool {
 	return p.status
@@ -216,6 +254,90 @@ func forEachPlaceholder(s string, fn func(src string) (string, error)) (string, 
 
 		rest = rest[end+len(placeholderClose):]
 	}
+}
+
+// Literals returns the literal text in s: each segment outside its placeholders, each string
+// literal in their expressions, except member names such as the 'token' in
+// commands.x.outputs['token'], and the value of each placeholder that reads nothing from the run,
+// such as ${{ 12345678 }}. Placeholders may span lines. It returns an error for an unterminated
+// placeholder or an expression that does not parse. dynamic reports whether every placeholder
+// reads something from the run.
+func Literals(s string) (literals []string, dynamic bool, err error) {
+	dynamic = true
+	rest := s
+
+	for {
+		i := strings.Index(rest, placeholderOpen)
+		if i < 0 {
+			return append(literals, rest), dynamic, nil
+		}
+
+		literals = append(literals, rest[:i])
+		rest = rest[i+len(placeholderOpen):]
+
+		end := findClose(rest)
+		if end < 0 {
+			return nil, false, fmt.Errorf("%w in %q", ErrUnterminated, s)
+		}
+
+		src := strings.TrimSpace(rest[:end])
+
+		tree, err := parser.Parse(src)
+		if err != nil {
+			return nil, false, fmt.Errorf("%w %q: %w", ErrCompile, src, err)
+		}
+
+		v := &stringFinder{}
+		ast.Walk(&tree.Node, v)
+		literals = append(literals, v.strings...)
+
+		if !readsRun(tree.Node) {
+			dynamic = false
+
+			if out, err := Interpolate(placeholderOpen+src+placeholderClose, Env{}); err == nil {
+				literals = append(literals, out)
+			}
+		}
+
+		rest = rest[end+len(placeholderClose):]
+	}
+}
+
+// stringFinder collects the string and number literals of an expression that are not member names
+// or indices, such as the 'token' in outputs['token'] or the 0 in list[0].
+type stringFinder struct {
+	strings []string
+}
+
+// Visit implements ast.Visitor. Children are visited before their parent, so a member name is
+// collected before its member node is seen; it is removed again then.
+func (v *stringFinder) Visit(node *ast.Node) {
+	switch n := (*node).(type) {
+	case *ast.StringNode:
+		v.strings = append(v.strings, n.Value)
+	case *ast.IntegerNode:
+		v.strings = append(v.strings, strconv.Itoa(n.Value))
+	case *ast.FloatNode:
+		v.strings = append(v.strings, strconv.FormatFloat(n.Value, 'f', -1, 64))
+	case *ast.MemberNode:
+		if lit := literalText(n.Property); lit != "" {
+			if i := slices.Index(v.strings, lit); i >= 0 {
+				v.strings = slices.Delete(v.strings, i, i+1)
+			}
+		}
+	}
+}
+
+// literalText returns the text stringFinder collects for a literal node, or "".
+func literalText(n ast.Node) string {
+	switch l := n.(type) {
+	case *ast.StringNode:
+		return l.Value
+	case *ast.IntegerNode:
+		return strconv.Itoa(l.Value)
+	}
+
+	return ""
 }
 
 // findClose returns the index of the }} that ends a placeholder whose expression starts s, or -1.

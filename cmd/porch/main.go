@@ -10,8 +10,10 @@ import (
 	"os"
 
 	"github.com/matt-FFFFFF/porch"
+	"github.com/matt-FFFFFF/porch/cmd/porch/apply"
 	"github.com/matt-FFFFFF/porch/cmd/porch/config"
 	"github.com/matt-FFFFFF/porch/cmd/porch/hcl"
+	"github.com/matt-FFFFFF/porch/cmd/porch/plan"
 	"github.com/matt-FFFFFF/porch/cmd/porch/run"
 	"github.com/matt-FFFFFF/porch/cmd/porch/show"
 	"github.com/matt-FFFFFF/porch/internal/commandregistry"
@@ -35,6 +37,9 @@ var rootCmd = &cli.Command{
 		config.ConfigCmd,
 		hcl.HclCmd,
 		run.RunCmd,
+		plan.PlanCmd,
+		apply.ApplyCmd,
+		plan.ValidateCmd,
 		show.ShowCmd,
 	},
 	Writer:    os.Stdout,
@@ -44,7 +49,7 @@ var rootCmd = &cli.Command{
 designed for running and managing complex command workflows. It provides a flexible,
 YAML- or HCL-driven approach to define, compose, and execute command chains with advanced
 flow control, parallel processing, and comprehensive error handling.`,
-	Usage:     "porch run -f myfile.yaml | porch run -f ./config-dir",
+	Usage:     "porch run -f myfile.yaml | porch plan -f ./config-dir --out plan.json && porch apply plan.json",
 	Copyright: "Copyright (c) matt-FFFFFF 2025. All rights reserved.",
 	Authors: []any{
 		"Matt White (matt-FFFFFF)",

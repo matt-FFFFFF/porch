@@ -47,9 +47,9 @@ func TestSerialBatchRun_Integration_OneFailure(t *testing.T) {
 		BaseCommand: NewBaseCommand("integration-batch-fail", "", RunOnAlways, nil, nil),
 		Commands: []Runnable{
 			&OSCommand{
-			Path: "/bin/echo", Args: []string{"ok"},
-			BaseCommand: NewBaseCommand("echo-ok", "", RunOnAlways, nil, nil),
-		},
+				Path: "/bin/echo", Args: []string{"ok"},
+				BaseCommand: NewBaseCommand("echo-ok", "", RunOnAlways, nil, nil),
+			},
 			&OSCommand{Path: "/bin/false", Args: []string{}, BaseCommand: NewBaseCommand("fail-cmd", "", RunOnAlways, nil, nil)},
 		},
 	}
@@ -84,9 +84,9 @@ func TestSerialBatchRun_Integration_NestedBatch(t *testing.T) {
 		Commands: []Runnable{
 			childBatch,
 			&OSCommand{
-			Path: "/bin/echo", Args: []string{"parent"},
-			BaseCommand: NewBaseCommand("parent-echo", "", RunOnAlways, nil, nil),
-		},
+				Path: "/bin/echo", Args: []string{"parent"},
+				BaseCommand: NewBaseCommand("parent-echo", "", RunOnAlways, nil, nil),
+			},
 		},
 	}
 	results := batch.Run(ctx)

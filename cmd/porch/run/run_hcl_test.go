@@ -24,13 +24,13 @@ func Test_isHCL(t *testing.T) {
 	t.Parallel()
 
 	testCases := map[string]bool{
-		"./testdata/hcl":                                           true,
-		"./testdata/hcl/main.porch.hcl":                            true,
+		"./testdata/hcl":                true,
+		"./testdata/hcl/main.porch.hcl": true,
 		"git::https://example.com/repo//x/main.porch.hcl?ref=main": true,
-		"./testdata/test.txt":                                      false,
-		"workflow.yaml":                                            false,
-		"git::https://example.com/repo//workflow.yaml?ref=main":    false,
-		"./does-not-exist":                                         false,
+		"./testdata/test.txt": false,
+		"workflow.yaml":       false,
+		"git::https://example.com/repo//workflow.yaml?ref=main": false,
+		"./does-not-exist": false,
 	}
 
 	for in, want := range testCases {

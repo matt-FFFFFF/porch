@@ -1,0 +1,517 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/matt-FFFFFF/porch/schema/porch.plan.schema-1.json",
+  "title": "Porch Plan File, format version 1",
+  "description": "A plan written by porch plan --out and run by porch apply. porch apply refuses a plan whose format_version or checksum does not match.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format_version",
+    "porch_version",
+    "name",
+    "root",
+    "nodes",
+    "checksum"
+  ],
+  "properties": {
+    "format_version": {
+      "const": 1,
+      "description": "The version of the plan file format."
+    },
+    "porch_version": {
+      "type": "string",
+      "description": "The version of porch that made the plan."
+    },
+    "name": {
+      "type": "string",
+      "description": "The name of the configuration."
+    },
+    "mask_env": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The environment variables whose values are masked in all output."
+    },
+    "root": {
+      "type": "string",
+      "description": "The ID of the root node, \".\"."
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/node"
+      },
+      "description": "The nodes of the plan, parents before their children."
+    },
+    "checksum": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$",
+      "description": "sha256 of the compact JSON of the plan with an empty checksum."
+    }
+  },
+  "$defs": {
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "label_path",
+        "cwd",
+        "runs_on",
+        "spec"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "The node's ID: its parent's ID and its own segment, joined by \"/\". The segment is the command's id, or its index in its batch."
+        },
+        "type": {
+          "type": "string",
+          "description": "The command type.",
+          "examples": [
+            "shell",
+            "pwsh",
+            "service",
+            "serial",
+            "parallel",
+            "graph",
+            "foreachdirectory",
+            "copycwdtotemp"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "description": "The name of the command."
+        },
+        "label_path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The labels from the root down to this node."
+        },
+        "parent": {
+          "type": "string",
+          "description": "The ID of the batch the node is in; absent for the root."
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The IDs of the nodes in this batch, in definition order."
+        },
+        "needs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The IDs of the nodes that finish before this one starts."
+        },
+        "local_id": {
+          "type": "string",
+          "description": "The id the configuration gives the command."
+        },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The ids of the siblings this command depends on, as written in the configuration."
+        },
+        "cwd": {
+          "type": "string",
+          "description": "The working directory, resolved when the plan was made."
+        },
+        "cwd_rel": {
+          "type": "string",
+          "description": "The working directory as written for this command."
+        },
+        "cwd_known_after_apply": {
+          "type": "boolean",
+          "description": "The working directory is only known when the plan runs."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The environment of the command, merged with that of its batches. Masked variables are not here."
+        },
+        "env_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Masked variables whose values porch apply reads from its environment."
+        },
+        "if": {
+          "type": "string",
+          "description": "The if expression."
+        },
+        "if_static": {
+          "type": "boolean",
+          "description": "The value of the if expression, when it was known when the plan was made."
+        },
+        "runs_on": {
+          "type": "string",
+          "enum": [
+            "success",
+            "error",
+            "always",
+            "exit-codes"
+          ],
+          "description": "The runs_on_condition."
+        },
+        "runs_on_exit_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "The exit codes for runs_on_condition exit-codes."
+        },
+        "timeout": {
+          "type": "string",
+          "description": "The timeout, as a Go duration."
+        },
+        "template": {
+          "type": "boolean",
+          "description": "The node is under a foreachdirectory and runs once per item."
+        },
+        "spec": {
+          "type": "object",
+          "description": "The settings of the command type."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "shell"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/shellSpec"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "pwsh"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/pwshSpec"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "service"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/serviceSpec"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "serial"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/batchSpec"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "parallel"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/batchSpec"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "graph"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/batchSpec"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "foreachdirectory"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/forEachSpec"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "copycwdtotemp"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "spec": {
+                "$ref": "#/$defs/copyCwdSpec"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "shellSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command_line"
+      ],
+      "properties": {
+        "command_line": {
+          "type": "string",
+          "description": "The command line."
+        },
+        "success_exit_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Exit codes that mean success."
+        },
+        "skip_exit_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Exit codes that mean skipped."
+        },
+        "output_file": {
+          "type": "string",
+          "description": "The file the output is written to."
+        }
+      }
+    },
+    "pwshSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "script": {
+          "type": "string",
+          "description": "The inline script."
+        },
+        "script_file": {
+          "type": "string",
+          "description": "The script file."
+        },
+        "success_exit_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Exit codes that mean success."
+        },
+        "skip_exit_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Exit codes that mean skipped."
+        },
+        "output_file": {
+          "type": "string",
+          "description": "The file the output is written to."
+        }
+      }
+    },
+    "readySpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command_line"
+      ],
+      "properties": {
+        "command_line": {
+          "type": "string",
+          "description": "The readiness check command line."
+        },
+        "interval": {
+          "type": "string",
+          "description": "The time between checks, as a Go duration."
+        },
+        "timeout": {
+          "type": "string",
+          "description": "How long to wait for the service, as a Go duration."
+        },
+        "success_exit_codes": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "description": "Exit codes that mean ready."
+        }
+      }
+    },
+    "serviceSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "command_line"
+      ],
+      "properties": {
+        "command_line": {
+          "type": "string",
+          "description": "The command line of the service."
+        },
+        "ready": {
+          "$ref": "#/$defs/readySpec"
+        },
+        "output_file": {
+          "type": "string",
+          "description": "The file the output is written to."
+        }
+      }
+    },
+    "batchSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_parallel": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The most children that run at once."
+        },
+        "fail_fast": {
+          "type": "boolean",
+          "description": "Stop the batch on the first failure."
+        }
+      }
+    },
+    "forEachSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode"
+      ],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": [
+            "parallel",
+            "serial"
+          ],
+          "description": "How the items run."
+        },
+        "depth": {
+          "type": "integer",
+          "description": "How deep to look for directories."
+        },
+        "include_hidden": {
+          "type": "boolean",
+          "description": "Include hidden directories."
+        },
+        "cwd_strategy": {
+          "type": "string",
+          "description": "How each item's working directory is set."
+        },
+        "skip_on_not_exist": {
+          "type": "boolean",
+          "description": "Skip when the directory does not exist."
+        },
+        "max_parallel": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The most items that run at once."
+        },
+        "fail_fast": {
+          "type": "boolean",
+          "description": "Stop on the first failure."
+        }
+      }
+    },
+    "copyCwdSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    }
+  }
+}

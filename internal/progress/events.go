@@ -20,7 +20,10 @@ type Event struct {
 	// CommandPath[i+1]. It is set by the reporters that add to the path, and may be shorter than
 	// CommandPath when the event did not pass through them.
 	NodeIDs []uint64
-	Data         EventData // Type-specific data
+	// NodeID is the plan node ID (see plan.Node.ID) of the command or batch the event is about,
+	// or empty when it was not built from a plan. Unlike CommandPath it is unique in a run.
+	NodeID string
+	Data   EventData // Type-specific data
 }
 
 // EventType represents the type of progress event.

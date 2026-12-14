@@ -5,6 +5,7 @@ package foreachdirectory
 
 import (
 	"fmt"
+	"github.com/matt-FFFFFF/porch/internal/commands"
 	"os"
 	"path/filepath"
 	"testing"
@@ -99,7 +100,7 @@ commands:
 				BaseCommand: runbatch.NewBaseCommand("Test Parent", absCwd, runbatch.RunOnAlways, nil, nil),
 			}
 			yamlPayload := fmt.Sprintf(yamlPayloadFmt, tc.mode, tc.includeHidden)
-			runnable, err := commander.CreateFromYaml(t.Context(), f, []byte(yamlPayload), parent)
+			runnable, err := commands.CreateYAML(t.Context(), commander, f, []byte(yamlPayload), parent)
 			require.NoError(t, err)
 			require.NotNil(t, runnable)
 			forEachCommand, ok := runnable.(*runbatch.ForEachCommand)
@@ -171,7 +172,7 @@ commands:
 		BaseCommand: runbatch.NewBaseCommand("Test Parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 	}
 
-	runnable, err := commander.CreateFromYaml(t.Context(), f, []byte(yamlPayload), parent)
+	runnable, err := commands.CreateYAML(t.Context(), commander, f, []byte(yamlPayload), parent)
 	require.NoError(t, err)
 	require.NotNil(t, runnable)
 	forEachCommand, ok := runnable.(*runbatch.ForEachCommand)

@@ -49,7 +49,7 @@ command_line: "echo hello"
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -69,7 +69,7 @@ command_line: "ls"
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -94,7 +94,7 @@ env:
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -121,7 +121,7 @@ runs_on_condition: "error"
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -142,7 +142,7 @@ runs_on_condition: "always"
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -167,7 +167,7 @@ invalid: yaml: content
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.Error(t, err)
 		assert.Nil(t, runnable)
 	})
@@ -183,7 +183,7 @@ command_line: ""
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.Error(t, err)
 		assert.Nil(t, runnable)
 		assert.Contains(t, err.Error(), "command not found")
@@ -199,7 +199,7 @@ name: "Missing Command"
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.Error(t, err)
 		assert.Nil(t, runnable)
 		assert.Contains(t, err.Error(), "command not found")
@@ -217,7 +217,7 @@ runs_on_condition: "invalid_condition"
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.Error(t, err)
 		assert.Nil(t, runnable)
 		assert.Contains(t, err.Error(), "unknown RunCondition")
@@ -263,14 +263,14 @@ func TestCommander_Create_EdgeCases(t *testing.T) {
 		yamlPayload := []byte(`
 type: shell
 command_line: "echo test"
-environment: {}
+env: {}
 `)
 
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -289,7 +289,7 @@ command_line: "  echo test  "
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -309,7 +309,7 @@ command_line: "dir"
 				BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 			}
 
-			runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+			runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 			require.NoError(t, err)
 			require.NotNil(t, runnable)
 
@@ -388,7 +388,7 @@ runs_on_condition: "` + tc.condition + `"
 					BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 				}
 
-				runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+				runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 				require.NoError(t, err)
 				require.NotNil(t, runnable)
 
@@ -416,7 +416,7 @@ env:
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -445,7 +445,7 @@ runs_on_exit_codes: [0, 1, 2, 255]
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 

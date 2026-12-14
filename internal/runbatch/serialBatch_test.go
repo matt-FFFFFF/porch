@@ -102,7 +102,6 @@ func TestSerialBatchRun_NestedBatch(t *testing.T) {
 			},
 		},
 	}
-	childBatch.SetParent(batch)
 	results := batch.Run(context.Background())
 	assert.Len(t, results, 1)
 	res := results[0]

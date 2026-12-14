@@ -105,7 +105,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 		maskedArgs[i] = masks.Mask(a)
 	}
 
-	logger.Debug("command info", "path", masks.Mask(c.Path), "cwd", masks.Mask(c.GetCwd()), "args", maskedArgs)
+	logger.Debug("command info", "path", masks.Mask(c.Path), "cwd", masks.Mask(cwdFor(ctx, c)), "args", maskedArgs)
 
 	tickerInterval := defaultTickerSeconds * time.Second // Interval for the process watchdog ticker
 
@@ -113,7 +113,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	// Time spent waiting does not count towards the command's own timeout.
 	release, err := opts.acquireProcess(ctx)
 	if err != nil {
-		res := stoppedResultFor(c, statusForStopCause(err), err)
+		res := stoppedResultFor(ctx, c, statusForStopCause(err), err)
 		logger.Debug("command not started while waiting for a process slot", "error", res.Error)
 		ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
 			"", "Command stopped before it started")
@@ -171,7 +171,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	// An interrupt that arrived after the check in acquireProcess but before this subscription
 	// would never reach the command, so check again now that later signals are forwarded.
 	if reason := notStartedReason(ctx); reason != nil {
-		res := stoppedResultFor(c, statusForStopCause(reason), reason)
+		res := stoppedResultFor(ctx, c, statusForStopCause(reason), reason)
 		logger.Debug("command not started after a stop", "error", res.Error)
 		ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
 			"", "Command stopped before it started")
@@ -182,7 +182,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	res := &Result{
 		Label:    c.Label,
 		ExitCode: 0,
-		Cwd:      c.GetCwd(),
+		Cwd:      cwdFor(ctx, c),
 		Type:     c.GetType(),
 	}
 
@@ -299,7 +299,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	stdin, closeStdin := childStdin()
 
 	ps, err := os.StartProcess(c.Path, args, &os.ProcAttr{
-		Dir:   c.GetCwd(),
+		Dir:   cwdFor(ctx, c),
 		Env:   env,
 		Files: slices.Concat([]*os.File{stdin, wOut, wErr}, data.childFiles()),
 		Sys:   sysProcAttr(),
@@ -745,7 +745,7 @@ func (c *OSCommand) failBeforeStart(ctx context.Context, res *Result, err error,
 // setup began but before its process started: it closes the progress log channel (if any) and
 // reports the stop.
 func (c *OSCommand) stoppedBeforeStart(ctx context.Context, res *Result, reason error, logCh chan<- string) Results {
-	stopped := stoppedResultFor(c, statusForStopCause(reason), reason)
+	stopped := stoppedResultFor(ctx, c, statusForStopCause(reason), reason)
 	stopped.LogFile = res.LogFile
 
 	ctxlog.Logger(ctx).Debug("command not started after a stop", "error", stopped.Error)

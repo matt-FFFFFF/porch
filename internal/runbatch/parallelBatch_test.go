@@ -132,9 +132,7 @@ func TestParallelBatch_InheritsCwdFromSerialPredecessors(t *testing.T) {
 	}
 	// Create a parallel batch that has been updated with a new cwd (simulating what SerialBatch does)
 	cmd1 := NewBaseCommand("cmd1", tempDir, RunOnAlways, nil, nil)
-	cmd1.parent = pb
 	cmd2 := NewBaseCommand("cmd2", filepath.Join(tempDir, "relative"), RunOnAlways, nil, nil)
-	cmd2.parent = pb
 	pb.Commands = []Runnable{
 		&MockCommand{
 			BaseCommand: cmd1, // Commands should start with absolute paths (as resolved at creation)
@@ -173,9 +171,7 @@ func TestParallelBatch_CommandsDoNotInheritCwdFromSiblings(t *testing.T) {
 		BaseCommand: NewBaseCommand("parallel-batch", tempDir, RunOnAlways, nil, nil),
 	}
 	pbCmd1 := NewBaseCommand("cmd1", tempDir, RunOnAlways, nil, nil)
-	pbCmd1.parent = parallelBatch
 	pbCmd2 := NewBaseCommand("cmd2", tempDir, RunOnAlways, nil, nil)
-	pbCmd2.parent = parallelBatch
 	parallelBatch.Commands = []Runnable{
 		&MockCommand{
 			BaseCommand: pbCmd1, // Commands should have absolute paths

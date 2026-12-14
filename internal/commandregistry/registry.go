@@ -14,6 +14,7 @@ import (
 	"github.com/goccy/go-yaml"
 	"github.com/matt-FFFFFF/porch/internal/commands"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 )
 
@@ -25,7 +26,7 @@ var (
 	// ErrCommandUnmarshal is returned when a command cannot be unmarshaled.
 	ErrCommandUnmarshal = errors.New("failed to unmarshal command definition")
 	// ErrUnknownCommandGroup is returned when a command group is not found.
-	ErrUnknownCommandGroup = errors.New("unknown command group")
+	ErrUnknownCommandGroup = commands.ErrUnknownCommandGroup
 	// ErrCircularDependency is returned when a circular dependency is detected.
 	ErrCircularDependency = errors.New("circular dependency detected")
 	// ErrMaxRecursionDepth is returned when maximum recursion depth is exceeded.
@@ -72,15 +73,10 @@ func (r *Registry) Get(commandType string) (commands.Commander, bool) {
 	return commander, exists
 }
 
-// CreateRunnableFromYAML creates a runnable from YAML data using this registry.
-func (r *Registry) CreateRunnableFromYAML(
-	ctx context.Context, yamlData []byte, parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	// Check for context cancellation
-	select {
-	case <-ctx.Done():
-		return nil, fmt.Errorf("command creation cancelled: %w", ctx.Err())
-	default:
+// CompileYAML compiles a YAML command with the commander for its type.
+func (r *Registry) CompileYAML(ctx context.Context, yamlData []byte, scope plan.Scope) (*plan.Node, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("command compilation cancelled: %w", err)
 	}
 
 	var cmdType commandType
@@ -93,23 +89,18 @@ func (r *Registry) CreateRunnableFromYAML(
 		return nil, fmt.Errorf("%w: %s", ErrUnknownCommandType, cmdType.Type)
 	}
 
-	runnable, err := commander.CreateFromYaml(ctx, r, yamlData, parent)
+	node, err := commander.CompileYAML(ctx, r, yamlData, scope)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", ErrCommandCreation, cmdType.Type, err)
+		return nil, fmt.Errorf("%w: %s: %w", ErrCommandCreation, cmdType.Type, err)
 	}
 
-	return runnable, nil
+	return node, nil
 }
 
-// CreateRunnableFromHCL creates a runnable from HCL data using this registry.
-func (r *Registry) CreateRunnableFromHCL(
-	ctx context.Context, hclCommand *hcl.CommandBlock, parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	// Check for context cancellation
-	select {
-	case <-ctx.Done():
-		return nil, fmt.Errorf("command creation cancelled: %w", ctx.Err())
-	default:
+// CompileHCL compiles an HCL command block with the commander for its type.
+func (r *Registry) CompileHCL(ctx context.Context, hclCommand *hcl.CommandBlock, scope plan.Scope) (*plan.Node, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("command compilation cancelled: %w", err)
 	}
 
 	commander, exists := r.commands[hclCommand.Type]
@@ -117,12 +108,27 @@ func (r *Registry) CreateRunnableFromHCL(
 		return nil, fmt.Errorf("%w: %s", ErrUnknownCommandType, hclCommand.Type)
 	}
 
-	runnable, err := commander.CreateFromHcl(ctx, r, hclCommand, parent)
+	node, err := commander.CompileHCL(ctx, r, hclCommand, scope)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %v", ErrCommandCreation, hclCommand.Type, err)
+		return nil, fmt.Errorf("%w: %s: %w", ErrCommandCreation, hclCommand.Type, err)
 	}
 
-	return runnable, nil
+	return node, nil
+}
+
+// Build builds the runnable of a plan node with the commander for its type.
+func (r *Registry) Build(ctx context.Context, node plan.Node, children []runbatch.Runnable) (runbatch.Runnable, error) {
+	commander, exists := r.commands[node.Type]
+	if !exists {
+		return nil, fmt.Errorf("%w: %s", ErrUnknownCommandType, node.Type)
+	}
+
+	rb, err := commander.Build(ctx, node, children)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrCommandCreation, node.Type, err)
+	}
+
+	return rb, nil
 }
 
 // Iter returns an iterator over all registered command types and their commanders.

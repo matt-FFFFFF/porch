@@ -343,7 +343,7 @@ Each line is one JSON object. The field names and status values are the same as 
 | `skipped`      | It was skipped and did not run                             | `status`, `error`                               |
 | `run_finished` | The run is over; always the last line                      | `status` (overall), `durationMs`                |
 
-`label` is the label path joined with `/`, and `path` the same path as an array, in case a label contains `/`. A command cancelled before it started has a `finished` event but no `started` event, and `durationMs` 0. porch writes each line with a single write, so a follower never sees a partial line. Writes are synchronous, so no event is lost, but a reader that doesn't keep up with a pipe slows the run down. If an event can't be written, porch exits with a nonzero code even when every command succeeded.
+`label` is the label path joined with `/`, and `path` the same path as an array, in case a label contains `/`. `nodeId` is the command's ID in the plan, as `porch plan` shows it; it tells apart commands with the same label path. A command that runs once per `foreachdirectory` item has the ID `<foreach ID>/<item index>/<its ID under the foreach>`. A command cancelled before it started has a `finished` event but no `started` event, and `durationMs` 0. porch writes each line with a single write, so a follower never sees a partial line. Writes are synchronous, so no event is lost, but a reader that doesn't keep up with a pipe slows the run down. If an event can't be written, porch exits with a nonzero code even when every command succeeded.
 
 With `--tui`, `run_finished` is written when the run ends, not when you close the TUI.
 

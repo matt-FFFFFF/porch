@@ -266,6 +266,39 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 porch run -f workflow.yaml
 - Only the `http/protobuf` protocol is supported. With `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`, porch logs a warning and sends no trace.
 - porch waits at most 5 seconds at the end of the run to send the spans. A collector that can't be reached never changes the exit code.
 
+### `porch plan --file <workflow.yaml | config-dir | main.porch.hcl>`
+
+Show what `porch run` would do, without running anything: every command with its ID, the commands it waits for, its working directory, environment and command line, and whether its `if` lets it run. Values only known at run time show as *(known after apply)*.
+
+**Usage:**
+
+```bash
+# Show the plan as a tree
+porch plan --file workflow.yaml
+
+# Save the plan, then run exactly that plan
+porch plan --file ./ci --var environment=production --out plan.json
+porch apply plan.json
+
+# Print the plan file as JSON
+porch plan --file workflow.yaml --json
+```
+
+**Options:** the configuration flags of `porch run` (`--file`, `--var`, `--var-file`, `--config-timeout`), and:
+
+- `--out <file>`, `-o`: Write the plan to a file for `porch apply`. The values of masked variables are not written; `porch apply` reads them from the environment
+- `--json`: Print the plan as JSON instead of a tree
+
+### `porch apply <plan.json>`
+
+Run a plan saved by `porch plan --out`. It takes the execution flags of `porch run` (`--tui`, `--out`, `--events`, `--fail-fast` and so on), but not `--file`, `--var` or `--var-file`. It refuses a plan that was changed after it was written, or that a different plan format version wrote.
+
+### `porch validate --file <workflow.yaml | config-dir | main.porch.hcl>`
+
+Check that a configuration is valid without running it: unknown fields, unknown command groups, dependency cycles, and unknown or duplicate command IDs. Exits 1 when it is not valid.
+
+See [Plan and Apply](docs/content/basics/plan-apply.md) for details.
+
 ### `porch show <results>`
 
 Display the results of a previous workflow execution.

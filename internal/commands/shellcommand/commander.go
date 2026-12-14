@@ -6,11 +6,13 @@ package shellcommand
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 
-	"github.com/goccy/go-yaml"
 	"github.com/matt-FFFFFF/porch/internal/commands"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/matt-FFFFFF/porch/internal/schema"
 )
@@ -32,52 +34,70 @@ func NewCommander() *Commander {
 	return c
 }
 
-// CreateFromYaml creates a new runnable command and implements the commands.Commander interface.
-func (c *Commander) CreateFromYaml(
-	ctx context.Context,
-	_ commands.CommanderFactory,
-	payload []byte,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
+// CompileYAML compiles a shell command and implements the commands.Commander interface.
+func (c *Commander) CompileYAML(
+	ctx context.Context, _ commands.CommanderFactory, payload []byte, scope plan.Scope,
+) (*plan.Node, error) {
 	def := new(Definition)
-	if err := yaml.Unmarshal(payload, def); err != nil {
-		return nil, errors.Join(commands.ErrYamlUnmarshal, err)
+	if err := commands.DecodeYAML(payload, def); err != nil {
+		return nil, err //nolint:wrapcheck // DecodeYAML describes the error
 	}
 
-	base, err := def.ToBaseCommand(ctx, parent)
+	node, err := def.ToNode(ctx, commandType, scope)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	cmd, err := New(ctx, base, def.CommandLine, def.SuccessExitCodes, def.SkipExitCodes)
-	if err != nil {
-		return nil, err
-	}
-
-	cmd.OutputFile = def.OutputFile
-
-	return cmd, nil
+	return withSpec(node, def.CommandLine, def.SuccessExitCodes, def.SkipExitCodes, def.OutputFile)
 }
 
-// CreateFromHcl creates a new runnable command from an HCL command block
-// and implements the commands.Commander interface.
-func (c *Commander) CreateFromHcl(
-	ctx context.Context,
-	_ commands.CommanderFactory,
-	hclCommand *hcl.CommandBlock,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	base, err := commands.HclCommandToBaseCommand(ctx, hclCommand, parent)
+// CompileHCL compiles a shell command block and implements the commands.Commander interface.
+func (c *Commander) CompileHCL(
+	ctx context.Context, _ commands.CommanderFactory, hclCommand *hcl.CommandBlock, scope plan.Scope,
+) (*plan.Node, error) {
+	node, err := commands.HclCommandToNode(ctx, hclCommand, scope)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	cmd, err := New(ctx, base, hclCommand.CommandLine, hclCommand.SuccessExitCodes, hclCommand.SkipExitCodes)
+	return withSpec(node, hclCommand.CommandLine, hclCommand.SuccessExitCodes, hclCommand.SkipExitCodes,
+		hclCommand.OutputFile)
+}
+
+func withSpec(node *plan.Node, commandLine string, success, skip []int, outputFile string) (*plan.Node, error) {
+	if commandLine == "" {
+		return nil, ErrCommandNotFound
+	}
+
+	node.Spec = &plan.ShellSpec{
+		CommandLine:      commandLine,
+		SuccessExitCodes: slices.Clone(success),
+		SkipExitCodes:    slices.Clone(skip),
+		OutputFile:       outputFile,
+	}
+
+	return node, nil
+}
+
+// Build builds the OSCommand of a shell node and implements the commands.Commander interface.
+// The shell is looked up now, on the machine that runs the plan.
+func (c *Commander) Build(ctx context.Context, node plan.Node, _ []runbatch.Runnable) (runbatch.Runnable, error) {
+	spec, ok := node.Spec.(*plan.ShellSpec)
+	if !ok {
+		return nil, fmt.Errorf("%w: node %s has no shell spec", commands.ErrFailedToCreateRunnable, node.ID)
+	}
+
+	base, err := commands.BaseFromNode(node)
+	if err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+	}
+
+	cmd, err := New(ctx, base, spec.CommandLine, slices.Clone(spec.SuccessExitCodes), slices.Clone(spec.SkipExitCodes))
 	if err != nil {
 		return nil, err
 	}
 
-	cmd.OutputFile = hclCommand.OutputFile
+	cmd.OutputFile = spec.OutputFile
 
 	return cmd, nil
 }

@@ -117,9 +117,6 @@ func newGraph(label string, cmds ...Runnable) *GraphBatch {
 		BaseCommand: NewBaseCommand(label, "", RunOnAlways, nil, nil),
 		Commands:    cmds,
 	}
-	for _, c := range cmds {
-		c.SetParent(g)
-	}
 
 	return g
 }
@@ -362,7 +359,6 @@ func TestGraphBatch_ContainsForEach(t *testing.T) {
 		func(_ context.Context, _ string) ([]string, error) { return items, nil },
 		ForEachParallel, []Runnable{itemCmd})
 	fe.ID = "each"
-	itemCmd.SetParent(fe)
 
 	g := newGraph("graph", fe, tl.node("after", 0, withDeps("each")))
 
@@ -384,7 +380,6 @@ func TestGraphBatch_InsideForEach(t *testing.T) {
 	fe := NewForEachCommand(NewBaseCommand("foreach", "", RunOnAlways, nil, nil),
 		func(_ context.Context, _ string) ([]string, error) { return []string{"1", "2"}, nil },
 		ForEachSerial, []Runnable{g})
-	g.SetParent(fe)
 
 	res := fe.Run(context.Background())
 	require.False(t, res.HasError())
@@ -419,10 +414,6 @@ func TestCloneRunnable_GraphBatch(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, g.deps, c.deps)
 	assert.Equal(t, "g", c.ID)
-
-	for _, child := range c.Commands {
-		assert.Same(t, c, child.GetParent())
-	}
 
 	c.deps[1][0] = 99
 	assert.Equal(t, 0, g.deps[1][0], "deps are deep copied")

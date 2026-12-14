@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 )
@@ -94,13 +93,12 @@ func logFilePathFor(c Runnable, outputFile string, o *RunOptions) string {
 
 // labelSegments returns the sanitised labels from the root runnable down to r.
 func labelSegments(r Runnable) []string {
-	var segs []string
+	labels := labelPathOf(r)
+	segs := make([]string, len(labels))
 
-	for cur := r; cur != nil; cur = cur.GetParent() {
-		segs = append(segs, sanitiseLogSegment(cur.GetLabel()))
+	for i, l := range labels {
+		segs[i] = sanitiseLogSegment(l)
 	}
-
-	slices.Reverse(segs)
 
 	// Log files end in .log, so a directory never does; otherwise a batch labelled "x.log"
 	// would need a directory where a sibling command labelled "x" has its log file.

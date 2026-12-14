@@ -140,8 +140,14 @@ func TestDefinition_Validate(t *testing.T) {
 				BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 			}
 
-			// Test ToBaseCommand if it exists
-			baseCmd, err := tt.definition.ToBaseCommand(context.Background(), parent)
+			// Test ToNode if it exists
+			n, err := tt.definition.ToNode(context.Background(), commandType, commands.ScopeFor(parent))
+
+			var baseCmd *runbatch.BaseCommand
+			if err == nil {
+				baseCmd, err = commands.BaseFromNode(*n)
+			}
+
 			if tt.expectError {
 				require.Error(t, err)
 

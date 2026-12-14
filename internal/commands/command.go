@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"time"
 
+	"github.com/goccy/go-yaml"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
 	"github.com/matt-FFFFFF/porch/internal/expression"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 )
 
@@ -71,57 +74,157 @@ func NewErrCommandCreateWithDetails(cmdName string, details string) error {
 	return &ErrCommandCreate{cmdName: cmdName, details: details}
 }
 
-// ToBaseCommand converts the BaseDefinition to a runbatch.BaseCommand.
-// It resolves the working directory against the parent's cwd if available in context.
-func (d *BaseDefinition) ToBaseCommand(
-	_ context.Context, parent runbatch.Runnable,
-) (*runbatch.BaseCommand, error) {
+// ErrUnknownField is returned when a YAML command sets a field its type does not have.
+var ErrUnknownField = errors.New("unknown field")
+
+// DecodeYAML decodes a YAML command strictly: a field the definition does not have is an error
+// (ErrUnknownField), rather than being ignored.
+func DecodeYAML(payload []byte, def any) error {
+	if err := yaml.UnmarshalWithOptions(payload, def, yaml.Strict()); err != nil {
+		var ufe *yaml.UnknownFieldError
+		if errors.As(err, &ufe) {
+			return errors.Join(ErrYamlUnmarshal, ErrUnknownField, err)
+		}
+
+		return errors.Join(ErrYamlUnmarshal, err)
+	}
+
+	return nil
+}
+
+// nodeFields are the fields every command type has, as YAML or HCL gives them.
+type nodeFields struct {
+	typ, name, workingDirectory, runsOn, timeout, id, ifExpr string
+	runsOnExitCodes                                          []int
+	env                                                      map[string]string
+	dependsOn                                                []string
+}
+
+// ToNode compiles the fields every command has into a plan node of the given type: it validates
+// them, resolves the working directory against the batch's and merges the environment with it.
+func (d *BaseDefinition) ToNode(_ context.Context, typ string, scope plan.Scope) (*plan.Node, error) {
 	if d.RunsOnCondition == "" {
 		d.RunsOnCondition = runbatch.RunOnSuccess.String()
 	}
 
-	if parent == nil {
-		return nil, ErrNilParent
-	}
-
-	ro, err := runbatch.NewRunCondition(d.RunsOnCondition)
-	if err != nil {
+	n, err := newNode(nodeFields{
+		typ: typ, name: d.Name, workingDirectory: d.WorkingDirectory, runsOn: d.RunsOnCondition,
+		timeout: d.Timeout, id: d.ID, ifExpr: d.If, runsOnExitCodes: d.RunsOnExitCodes, env: d.Env,
+		dependsOn: d.DependsOn,
+	}, scope)
+	if err != nil && !errors.Is(err, ErrDependsOnOutsideGraph) {
 		return nil, errors.Join(ErrYamlUnmarshal, err)
 	}
 
-	if err := checkDependsOnParent(d.Name, d.DependsOn, parent); err != nil {
+	return n, err
+}
+
+// HclCommandToNode compiles the fields every command has from an HCL command block, see BaseDefinition.ToNode.
+func HclCommandToNode(_ context.Context, hclCommand *hcl.CommandBlock, scope plan.Scope) (*plan.Node, error) {
+	if hclCommand.RunsOnCondition == "" {
+		hclCommand.RunsOnCondition = runbatch.RunOnSuccess.String()
+	}
+
+	n, err := newNode(nodeFields{
+		typ: hclCommand.Type, name: hclCommand.Name, workingDirectory: hclCommand.WorkingDirectory,
+		runsOn: hclCommand.RunsOnCondition, timeout: hclCommand.Timeout, id: hclCommand.ID, ifExpr: hclCommand.If,
+		runsOnExitCodes: hclCommand.RunsOnExitCodes, env: hclCommand.Env, dependsOn: hclCommand.DependsOn,
+	}, scope)
+	if err != nil && !errors.Is(err, ErrDependsOnOutsideGraph) {
+		return nil, errors.Join(ErrHclConfig, err)
+	}
+
+	return n, err
+}
+
+func newNode(f nodeFields, scope plan.Scope) (*plan.Node, error) {
+	if f.runsOn == "" {
+		f.runsOn = runbatch.RunOnSuccess.String()
+	}
+
+	if _, err := runbatch.NewRunCondition(f.runsOn); err != nil {
+		return nil, err //nolint:wrapcheck // wrapped by the caller
+	}
+
+	if len(f.dependsOn) > 0 && scope.ParentType != plan.TypeGraph {
+		return nil, fmt.Errorf("%w: command %q is inside %q", ErrDependsOnOutsideGraph, f.name, scope.ParentLabel)
+	}
+
+	if _, err := ParseTimeout(f.timeout); err != nil {
 		return nil, err
 	}
 
-	base := runbatch.NewBaseCommand(
-		d.Name,
-		d.WorkingDirectory,
-		ro,
-		slices.Clone(d.RunsOnExitCodes),
-		maps.Clone(d.Env))
-	base.SetParent(parent)
-	base.ID = d.ID
-	base.DependsOn = slices.Clone(d.DependsOn)
-
-	timeout, err := ParseTimeout(d.Timeout)
-	if err != nil {
-		return nil, errors.Join(ErrYamlUnmarshal, err)
+	n := &plan.Node{
+		Type:      f.typ,
+		Label:     f.name,
+		LocalID:   f.id,
+		DependsOn: slices.Clone(f.dependsOn),
+		CwdRel:    f.workingDirectory,
+		Cwd:       resolveCwd(scope.Cwd, f.workingDirectory),
+		// An absolute working directory is known whatever the batch's is.
+		CwdKnownAfterApply: scope.CwdKnownAfterApply && !filepath.IsAbs(f.workingDirectory),
+		Env:                mergeEnv(scope.Env, f.env),
+		If:                 f.ifExpr,
+		RunsOn:             f.runsOn,
+		RunsOnExitCodes:    slices.Clone(f.runsOnExitCodes),
+		Timeout:            f.timeout,
+		Template:           scope.Template,
 	}
 
-	base.Timeout = timeout
-
-	if err := setConditions(base, d.Name, d.If, d.Env); err != nil {
-		return nil, errors.Join(ErrYamlUnmarshal, err)
+	if err := checkConditions(n, f.name, f.env); err != nil {
+		return nil, err
 	}
 
-	return base, nil
+	return n, nil
 }
 
-// setConditions compiles the if expression onto base and checks the placeholders in env values,
-// so a mistake is reported when the configuration is loaded.
-func setConditions(base *runbatch.BaseCommand, name, ifExpr string, env map[string]string) error {
-	if err := base.SetIf(ifExpr); err != nil {
-		return fmt.Errorf("%w: command %q: if: %w", ErrInvalidExpression, name, err)
+// resolveCwd resolves a command's working directory against its batch's.
+func resolveCwd(parent, rel string) string {
+	if parent == "" {
+		parent = "."
+	}
+
+	switch {
+	case rel == "":
+		return parent
+	case filepath.IsAbs(rel):
+		return rel
+	}
+
+	return filepath.Join(parent, rel)
+}
+
+// mergeEnv returns the batch's environment with the command's own on top.
+func mergeEnv(inherited, own map[string]string) map[string]string {
+	if len(inherited) == 0 && len(own) == 0 {
+		return nil
+	}
+
+	out := maps.Clone(inherited)
+	if out == nil {
+		out = make(map[string]string, len(own))
+	}
+
+	maps.Copy(out, own)
+
+	return out
+}
+
+// checkConditions compiles the if expression and checks the placeholders in the command's own env
+// values, so a mistake is reported when the configuration is loaded. A static if expression is
+// evaluated now.
+func checkConditions(n *plan.Node, name string, env map[string]string) error {
+	if n.If != "" {
+		p, err := expression.Compile(n.If)
+		if err != nil {
+			return fmt.Errorf("%w: command %q: if: %w", ErrInvalidExpression, name, err)
+		}
+
+		if p.IsStatic() {
+			if v, err := p.Eval(expression.Env{}); err == nil {
+				n.IfStatic = &v
+			}
+		}
 	}
 
 	for _, k := range slices.Sorted(maps.Keys(env)) {
@@ -133,17 +236,31 @@ func setConditions(base *runbatch.BaseCommand, name, ifExpr string, env map[stri
 	return nil
 }
 
-// checkDependsOnParent returns ErrDependsOnOutsideGraph if dependsOn is set and the parent is not a graph batch.
-func checkDependsOnParent(name string, dependsOn []string, parent runbatch.Runnable) error {
-	if len(dependsOn) == 0 {
-		return nil
+// BaseFromNode builds the BaseCommand of a plan node.
+func BaseFromNode(node plan.Node) (*runbatch.BaseCommand, error) {
+	ro, err := runbatch.NewRunCondition(node.RunsOn)
+	if err != nil {
+		return nil, fmt.Errorf("node %s: %w", node.ID, err)
 	}
 
-	if _, ok := parent.(*runbatch.GraphBatch); ok {
-		return nil
+	timeout, err := ParseTimeout(node.Timeout)
+	if err != nil {
+		return nil, fmt.Errorf("node %s: %w", node.ID, err)
 	}
 
-	return fmt.Errorf("%w: command %q is inside %q", ErrDependsOnOutsideGraph, name, parent.GetLabel())
+	base := runbatch.NewBaseCommand(node.Label, node.Cwd, ro, slices.Clone(node.RunsOnExitCodes), maps.Clone(node.Env))
+	base.SetCwd(node.Cwd, node.CwdRel)
+	base.ID = node.LocalID
+	base.DependsOn = slices.Clone(node.DependsOn)
+	base.NodeID = node.ID
+	base.LabelPath = slices.Clone(node.LabelPath)
+	base.Timeout = timeout
+
+	if err := base.SetIf(node.If); err != nil {
+		return nil, fmt.Errorf("%w: node %s: if: %w", ErrInvalidExpression, node.ID, err)
+	}
+
+	return base, nil
 }
 
 // ParseTimeout parses a timeout field. An empty string means no timeout.
@@ -167,53 +284,4 @@ func ValidateMaxParallel(n int) error {
 	}
 
 	return nil
-}
-
-// HclCommandToBaseCommand converts an HCL command block to a runbatch.BaseCommand.
-func HclCommandToBaseCommand(
-	_ context.Context,
-	hclCommand *hcl.CommandBlock,
-	parent runbatch.Runnable,
-) (*runbatch.BaseCommand, error) {
-	if parent == nil {
-		return nil, ErrNilParent
-	}
-
-	if hclCommand.RunsOnCondition == "" {
-		hclCommand.RunsOnCondition = runbatch.RunOnSuccess.String()
-	}
-
-	runsOn, err := runbatch.NewRunCondition(hclCommand.RunsOnCondition)
-	if err != nil {
-		return nil, errors.Join(ErrHclConfig, err)
-	}
-
-	if err := checkDependsOnParent(hclCommand.Name, hclCommand.DependsOn, parent); err != nil {
-		return nil, err
-	}
-
-	base := runbatch.NewBaseCommand(
-		hclCommand.Name,
-		hclCommand.WorkingDirectory,
-		runsOn,
-		slices.Clone(hclCommand.RunsOnExitCodes),
-		maps.Clone(hclCommand.Env),
-	)
-
-	base.SetParent(parent)
-	base.ID = hclCommand.ID
-	base.DependsOn = slices.Clone(hclCommand.DependsOn)
-
-	timeout, err := ParseTimeout(hclCommand.Timeout)
-	if err != nil {
-		return nil, errors.Join(ErrHclConfig, err)
-	}
-
-	base.Timeout = timeout
-
-	if err := setConditions(base, hclCommand.Name, hclCommand.If, hclCommand.Env); err != nil {
-		return nil, errors.Join(ErrHclConfig, err)
-	}
-
-	return base, nil
 }

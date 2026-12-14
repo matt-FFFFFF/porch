@@ -100,10 +100,10 @@ func TestLogFilePath_NestedSanitisedAndUnique(t *testing.T) {
 
 	parent := &SerialBatch{BaseCommand: NewBaseCommand("Build & Test", "", RunOnAlways, nil, nil)}
 	a := shCmd("unit/tests", "echo a")
-	a.SetParent(parent)
 
 	b := shCmd("unit/tests", "echo b")
-	b.SetParent(parent)
+	parent.Commands = []Runnable{a, b}
+	SetLabelPaths(parent)
 
 	ra := a.Run(ctx)[0]
 	rb := b.Run(ctx)[0]
@@ -258,7 +258,6 @@ func TestOSCommand_MaskedInDebugLogs(t *testing.T) {
 		BaseCommand: NewBaseCommand("batch", "", RunOnAlways, nil, map[string]string{"BATCH_SECRET": "batch-secret-88"}),
 		Commands:    []Runnable{cmd},
 	}
-	cmd.SetParent(batch)
 
 	res := batch.Run(ctx)
 	require.False(t, res.HasError())
@@ -270,7 +269,8 @@ func TestOSCommand_MaskedInDebugLogs(t *testing.T) {
 func TestLabelSegments_DirectoryNeverEndsInLog(t *testing.T) {
 	parent := &SerialBatch{BaseCommand: NewBaseCommand("build.log", "", RunOnAlways, nil, nil)}
 	child := shCmd("child", "true")
-	child.SetParent(parent)
+	parent.Commands = []Runnable{child}
+	SetLabelPaths(parent)
 
 	assert.Equal(t, []string{"build.log_", "child"}, labelSegments(child))
 	assert.Equal(t, []string{"build.log"}, labelSegments(shCmd("build.log", "true")))

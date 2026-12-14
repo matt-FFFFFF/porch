@@ -10,10 +10,10 @@ import (
 	"io"
 	"os"
 
-	"github.com/goccy/go-yaml"
 	"github.com/matt-FFFFFF/porch/internal/commands"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
 	"github.com/matt-FFFFFF/porch/internal/foreachproviders"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/matt-FFFFFF/porch/internal/schema"
 )
@@ -37,139 +37,130 @@ func NewCommander() *Commander {
 	return c
 }
 
-// CreateFromYaml creates a new runnable command based on the provided YAML payload.
-func (c *Commander) CreateFromYaml(
-	ctx context.Context,
-	factory commands.CommanderFactory,
-	payload []byte,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
+// CompileYAML compiles a foreachdirectory command with its children and implements the commands.Commander interface.
+func (c *Commander) CompileYAML(
+	ctx context.Context, factory commands.CommanderFactory, payload []byte, scope plan.Scope,
+) (*plan.Node, error) {
 	def := new(Definition)
-	if err := yaml.Unmarshal(payload, def); err != nil {
-		return nil, errors.Join(commands.ErrYamlUnmarshal, err)
+	if err := commands.DecodeYAML(payload, def); err != nil {
+		return nil, err //nolint:wrapcheck // DecodeYAML describes the error
 	}
 
 	if err := def.Validate(); err != nil {
-		return nil, errors.Join(commands.NewErrCommandCreate("foreachdirectory"), err)
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	var runnables []runbatch.Runnable
-
-	base, err := def.ToBaseCommand(ctx, parent)
+	node, err := def.ToNode(ctx, commandType, scope)
 	if err != nil {
-		return nil, errors.Join(commands.NewErrCommandCreate("foreachdirectory"), err)
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	forEachCommand, err := New(
-		ctx,
-		base,
-		def.Depth,
-		def.IncludeHidden,
-		def.Mode,
-		def.WorkingDirectoryStrategy,
-		def.SkipOnNotExist,
-	)
+	spec, err := newSpec(def.Mode, def.WorkingDirectoryStrategy, def.Depth, def.IncludeHidden, def.SkipOnNotExist,
+		def.MaxParallel, def.FailFast)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create foreach command: %w", err)
 	}
 
-	forEachCommand.MaxParallel = def.MaxParallel
-	forEachCommand.FailFast = def.FailFast
+	node.Spec = spec
 
-	// Determine which commands to use
-	var commandsToProcess []any
-
-	if def.CommandGroup != "" {
-		commands, err := factory.ResolveCommandGroup(def.CommandGroup)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve command group %q: %w", def.CommandGroup, err)
-		}
-
-		commandsToProcess = commands
-	} else {
-		commandsToProcess = def.Commands
+	cmds, err := commands.ResolveYAMLCommands(factory, def.Commands, def.CommandGroup)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // names the group
 	}
 
-	for i, cmd := range commandsToProcess {
-		cmdYAML, err := yaml.Marshal(cmd)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal command %d: %w", i, err)
+	if err := commands.CompileYAMLChildren(ctx, factory, node, cmds); err != nil {
+		var ce *commands.ChildError
+		if errors.As(err, &ce) {
+			return nil, fmt.Errorf("failed to create runnable for command %d: %w", ce.Index, ce.Err)
 		}
 
-		runnable, err := factory.CreateRunnableFromYAML(ctx, cmdYAML, forEachCommand)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create runnable for command %d: %w", i, err)
-		}
-
-		runnables = append(runnables, runnable)
+		return nil, err //nolint:wrapcheck // describes the child
 	}
 
-	forEachCommand.Commands = runnables
-
-	return forEachCommand, nil
+	return node, nil
 }
 
-// CreateFromHcl creates a new runnable command from an HCL command block.
-func (c *Commander) CreateFromHcl(
-	ctx context.Context,
-	factory commands.CommanderFactory,
-	hclCommand *hcl.CommandBlock,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	base, err := commands.HclCommandToBaseCommand(ctx, hclCommand, parent)
+// CompileHCL compiles a foreachdirectory command block with its children.
+// It implements the commands.Commander interface.
+func (c *Commander) CompileHCL(
+	ctx context.Context, factory commands.CommanderFactory, hclCommand *hcl.CommandBlock, scope plan.Scope,
+) (*plan.Node, error) {
+	node, err := commands.HclCommandToNode(ctx, hclCommand, scope)
 	if err != nil {
-		return nil, errors.Join(
-			commands.NewErrCommandCreate(commandType),
-			commands.ErrFailedToCreateRunnable,
-			err,
-		)
-	}
-
-	forEachCommand, err := New(
-		ctx,
-		base,
-		hclCommand.Depth,
-		hclCommand.IncludeHidden,
-		hclCommand.Mode,
-		hclCommand.WorkingDirectoryStrategy,
-		hclCommand.SkipOnNotExist,
-	)
-	if err != nil {
-		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), commands.ErrFailedToCreateRunnable, err)
 	}
 
 	if err := commands.ValidateMaxParallel(hclCommand.MaxParallel); err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	forEachCommand.MaxParallel = hclCommand.MaxParallel
-	forEachCommand.FailFast = hclCommand.FailFast
-
-	for _, cmd := range hclCommand.Commands {
-		if !cmd.IsEnabled() {
-			continue
-		}
-
-		// Check for context cancellation during command processing
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("foreach command creation cancelled while processing command: %w", ctx.Err())
-		default:
-		}
-
-		runnable, err := factory.CreateRunnableFromHCL(ctx, cmd, forEachCommand)
-		if err != nil {
-			return nil, errors.Join(
-				commands.NewErrCommandCreate(commandType),
-				commands.ErrFailedToCreateRunnable,
-				err,
-			)
-		}
-
-		forEachCommand.Commands = append(forEachCommand.Commands, runnable)
+	spec, err := newSpec(hclCommand.Mode, hclCommand.WorkingDirectoryStrategy, hclCommand.Depth,
+		hclCommand.IncludeHidden, hclCommand.SkipOnNotExist, hclCommand.MaxParallel, hclCommand.FailFast)
+	if err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	return forEachCommand, nil
+	node.Spec = spec
+
+	if err := commands.CompileHCLChildren(ctx, factory, node, hclCommand.Commands); err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), commands.ErrFailedToCreateRunnable, err)
+	}
+
+	return node, nil
+}
+
+// newSpec validates the foreach settings and returns its spec.
+func newSpec(
+	mode, cwdStrategy string, depth int, includeHidden, skipOnNotExist bool, maxParallel int, failFast *bool,
+) (*plan.ForEachSpec, error) {
+	if _, err := runbatch.ParseForEachMode(mode); err != nil {
+		return nil, fmt.Errorf("failed to parse foreach mode: %q %w", mode, err)
+	}
+
+	if cwdStrategy == "" {
+		cwdStrategy = "none"
+	}
+
+	if _, err := runbatch.ParseCwdStrategy(cwdStrategy); err != nil {
+		return nil, fmt.Errorf("failed to parse working directory strategy: %q %w", cwdStrategy, err)
+	}
+
+	return &plan.ForEachSpec{
+		Mode:           mode,
+		Depth:          depth,
+		IncludeHidden:  includeHidden,
+		CwdStrategy:    cwdStrategy,
+		SkipOnNotExist: skipOnNotExist,
+		MaxParallel:    maxParallel,
+		FailFast:       failFast,
+	}, nil
+}
+
+// Build builds the ForEachCommand of a foreachdirectory node and implements the commands.Commander interface.
+// children are the commands run for each item.
+func (c *Commander) Build(
+	ctx context.Context, node plan.Node, children []runbatch.Runnable,
+) (runbatch.Runnable, error) {
+	spec, ok := node.Spec.(*plan.ForEachSpec)
+	if !ok {
+		return nil, fmt.Errorf("%w: node %s has no foreachdirectory spec", commands.ErrFailedToCreateRunnable, node.ID)
+	}
+
+	base, err := commands.BaseFromNode(node)
+	if err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+	}
+
+	f, err := New(ctx, base, spec.Depth, spec.IncludeHidden, spec.Mode, spec.CwdStrategy, spec.SkipOnNotExist)
+	if err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+	}
+
+	f.MaxParallel = spec.MaxParallel
+	f.FailFast = spec.FailFast
+	f.Commands = children
+
+	return f, nil
 }
 
 // New creates a new ForEachCommand for iterating over directories.

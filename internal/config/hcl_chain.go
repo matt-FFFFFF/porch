@@ -13,6 +13,7 @@ import (
 	"github.com/Azure/golden"
 	"github.com/matt-FFFFFF/porch/internal/commands"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 )
 
@@ -37,9 +38,43 @@ type HCLBuildResult struct {
 	MaskEnv []string
 }
 
-// BuildFromHCL creates a runnable from the `*.porch.hcl` files in cfgDir.
-// Each workflow block becomes a serial batch. When there is more than one workflow,
-// the workflows are wrapped in a further serial batch and run in address order.
+// HCLInfo is what CompileHCL reports about an HCL configuration besides its plan.
+type HCLInfo struct {
+	// VariableNames are the names of the variables declared by the configuration.
+	VariableNames []string
+}
+
+// CompileHCL evaluates the `*.porch.hcl` files in cfgDir and compiles them into a plan.
+// Each workflow block becomes a serial batch (or a graph, when one of its commands uses depends_on).
+// When there is more than one workflow, the workflows are wrapped in a further serial batch and run
+// in address order.
+func CompileHCL(
+	ctx context.Context,
+	factory commands.CommanderFactory,
+	cfgDir string,
+	vars []golden.CliFlagAssignedVariables,
+	opts HCLBuildOptions,
+) (*plan.Plan, HCLInfo, error) {
+	var cfgOpts []hcl.ConfigOption
+	if opts.IgnoreUnknownVariables {
+		cfgOpts = append(cfgOpts, hcl.WithIgnoreUnknownVariables())
+	}
+
+	cfg, err := hcl.BuildPorchConfig(ctx, cfgDir, cfgDir, vars, cfgOpts...)
+	if err != nil {
+		return nil, HCLInfo{}, errors.Join(ErrInvalidHcl, err)
+	}
+
+	p, err := compilePorchConfig(ctx, factory, cfg)
+	if err != nil {
+		return nil, HCLInfo{}, err
+	}
+
+	return p, HCLInfo{VariableNames: cfg.VariableNames()}, nil
+}
+
+// BuildFromHCL creates a runnable from the `*.porch.hcl` files in cfgDir: it compiles the plan
+// (see CompileHCL) and builds it.
 func BuildFromHCL(
 	ctx context.Context,
 	factory commands.CommanderFactory,
@@ -63,41 +98,36 @@ func BuildFromHCLWithOptions(
 	vars []golden.CliFlagAssignedVariables,
 	opts HCLBuildOptions,
 ) (HCLBuildResult, error) {
-	var cfgOpts []hcl.ConfigOption
-	if opts.IgnoreUnknownVariables {
-		cfgOpts = append(cfgOpts, hcl.WithIgnoreUnknownVariables())
-	}
-
-	cfg, err := hcl.BuildPorchConfig(ctx, cfgDir, cfgDir, vars, cfgOpts...)
-	if err != nil {
-		return HCLBuildResult{}, errors.Join(ErrInvalidHcl, err)
-	}
-
-	rb, maskEnv, err := buildFromPorchConfig(ctx, factory, cfg)
+	p, info, err := CompileHCL(ctx, factory, cfgDir, vars, opts)
 	if err != nil {
 		return HCLBuildResult{}, err
 	}
 
-	return HCLBuildResult{Runnable: rb, VariableNames: cfg.VariableNames(), MaskEnv: maskEnv}, nil
+	rb, err := commands.FromPlan(ctx, p, factory)
+	if err != nil {
+		return HCLBuildResult{}, fmt.Errorf("%w: %w", ErrConfigBuild, err)
+	}
+
+	return HCLBuildResult{Runnable: rb, VariableNames: info.VariableNames, MaskEnv: p.MaskEnv}, nil
 }
 
-func buildFromPorchConfig(
+func compilePorchConfig(
 	ctx context.Context,
 	factory commands.CommanderFactory,
 	cfg *hcl.PorchConfig,
-) (runbatch.Runnable, []string, error) {
-	plan, err := hcl.RunPorchPlan(cfg)
+) (*plan.Plan, error) {
+	evaluated, err := hcl.Evaluate(cfg)
 	if err != nil {
-		return nil, nil, errors.Join(ErrInvalidHcl, err)
+		return nil, errors.Join(ErrInvalidHcl, err)
 	}
 
-	workflows := slices.Clone(plan.Workflows)
+	workflows := slices.Clone(evaluated.Workflows)
 	slices.SortFunc(workflows, func(a, b *hcl.WorkflowBlock) int {
 		return strings.Compare(a.Address(), b.Address())
 	})
 
 	if len(workflows) == 0 {
-		return nil, nil, ErrNoCommands
+		return nil, ErrNoCommands
 	}
 
 	var maskEnv []string
@@ -105,74 +135,68 @@ func buildFromPorchConfig(
 		maskEnv = append(maskEnv, wf.Mask...)
 	}
 
-	slices.Sort(maskEnv)
-	maskEnv = slices.Compact(maskEnv)
+	var (
+		root *plan.Node
+		name string
+	)
 
 	if len(workflows) == 1 {
-		rb, err := buildHclWorkflow(ctx, factory, workflows[0], nil)
-
-		return rb, maskEnv, err
-	}
-
-	top := &runbatch.SerialBatch{
-		BaseCommand: runbatch.NewBaseCommand(aggregateWorkflowLabel, ".", runbatch.RunOnAlways, nil, nil),
-	}
-
-	for _, wf := range workflows {
-		rb, err := buildHclWorkflow(ctx, factory, wf, top)
+		root, err = compileHclWorkflow(ctx, factory, workflows[0], plan.RootScope())
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 
-		top.Commands = append(top.Commands, rb)
+		name = workflows[0].WorkflowName
+	} else {
+		root = newRootNode(aggregateWorkflowLabel, false)
+		name = aggregateWorkflowLabel
+
+		for _, wf := range workflows {
+			n, err := compileHclWorkflow(ctx, factory, wf, root.ChildScope())
+			if err != nil {
+				return nil, err
+			}
+
+			root.AddChild(n)
+		}
 	}
 
-	return top, maskEnv, nil
+	p, err := plan.Finalize(name, maskEnv, root)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrConfigBuild, err)
+	}
+
+	return p, nil
 }
 
-func buildHclWorkflow(
+func compileHclWorkflow(
 	ctx context.Context,
 	factory commands.CommanderFactory,
 	wf *hcl.WorkflowBlock,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	batch := newTopLevelBatch(wf.WorkflowName, hclCommandsUseDependsOn(wf.Commands))
-	children := make([]runbatch.Runnable, 0, len(wf.Commands))
+	_ plan.Scope,
+) (*plan.Node, error) {
+	node := newRootNode(wf.WorkflowName, hclCommandsUseDependsOn(wf.Commands))
 
-	if parent != nil {
-		batch.SetParent(parent)
+	if err := commands.CompileHCLChildren(ctx, factory, node, wf.Commands); err != nil {
+		var ce *commands.ChildError
+		if errors.As(err, &ce) {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("%w: cancelled while processing workflow %q command %d",
+					ErrConfigurationTimeout, wf.WorkflowName, ce.Index)
+			}
+
+			return nil, fmt.Errorf("failed to create runnable for workflow %q command %d: %w",
+				wf.WorkflowName, ce.Index, ce.Err)
+		}
+
+		return nil, err //nolint:wrapcheck // describes the command
 	}
 
-	for i, cmd := range wf.Commands {
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("%w: cancelled while processing workflow %q command %d",
-				ErrConfigurationTimeout, wf.WorkflowName, i)
-		default:
-		}
-
-		if !cmd.IsEnabled() {
-			continue
-		}
-
-		runnable, err := factory.CreateRunnableFromHCL(ctx, cmd, batch)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create runnable for workflow %q command %d: %w", wf.WorkflowName, i, err)
-		}
-
-		runnable.SetParent(batch)
-		children = append(children, runnable)
-	}
-
-	if len(children) == 0 {
+	if len(node.Kids()) == 0 {
 		return nil, fmt.Errorf("%w: workflow %q", ErrNoCommands, wf.WorkflowName)
 	}
 
-	if err := setTopLevelCommands(batch, children); err != nil {
-		return nil, fmt.Errorf("workflow %q: %w", wf.WorkflowName, err)
-	}
-
-	return batch, nil
+	return node, nil
 }
 
 // hclCommandsUseDependsOn reports whether any enabled command sets depends_on.

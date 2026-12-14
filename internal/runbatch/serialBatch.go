@@ -29,11 +29,18 @@ type SerialBatch struct {
 	// inheritedTimeout, if set, is treated as the batch's own timeout. A foreach sets it on the
 	// batch it generates, so the batch reports the foreach timeout as timed out.
 	inheritedTimeout error
+	// scopeEnv, if set, is added to the environment the children inherit. A foreach sets ITEM
+	// this way on the batch it generates for each item; a command's own env still wins.
+	scopeEnv map[string]string
 }
 
 // Run implements the Runnable interface for SerialBatch.
 func (b *SerialBatch) Run(ctx context.Context) Results {
 	ctx = ensureRunOptions(ctx)
+
+	// The children resolve their working directory against the batch's.
+	cwd := cwdFor(ctx, b)
+	ctx = withCwd(ctx, cwd)
 
 	start := b.startedAt
 	if start.IsZero() {
@@ -65,8 +72,14 @@ func (b *SerialBatch) Run(ctx context.Context) Results {
 	PropagateReporterToChildren(b.GetProgressReporter(), b.Label, b.Commands)
 
 	results := make(Results, 0, len(b.Commands))
-	newCwd := ""
+	// runCwd is the working directory the children run in; a copycwdtotemp changes it for the
+	// commands after it.
+	runCwd := cwd
 	scope := scopeFrom(ctx)
+
+	if len(b.scopeEnv) > 0 {
+		scope = scope.With(&Exports{Env: b.scopeEnv})
+	}
 
 	var exports []*Exports
 
@@ -86,11 +99,13 @@ OuterLoop:
 		case reason != nil:
 			// Record the commands that will not run, rather than dropping them from the results.
 			for _, rem := range b.Commands[i:] {
+				remCtx := withCwd(ctx, runCwd)
+
 				var r *Result
 				if ctx.Err() != nil {
-					r = stoppedResult(ctx, rem)
+					r = stoppedResult(remCtx, rem)
 				} else {
-					r = stoppedResultFor(rem, statusForStopCause(reason), reason)
+					r = stoppedResultFor(remCtx, rem, statusForStopCause(reason), reason)
 				}
 
 				ReportExecutionComplete(ctx, rem.GetProgressReporter(), rem.GetLabel(), Results{r},
@@ -101,13 +116,7 @@ OuterLoop:
 
 			break OuterLoop
 		default:
-			// Inherit env and cwd from the batch if not already set
-			logger.Debug("setting environment for child commands",
-				"commandLabel", cmd.GetLabel(),
-				"env", runOptionsFrom(ctx).maskEnv(b.Env))
-			cmd.InheritEnv(b.Env)
-
-			childCtx := withScope(ctx, scope)
+			childCtx := withCwd(withScope(ctx, scope), runCwd)
 
 			if r := checkRun(childCtx, cmd, prevState, true, "Command skipped due to previous error"); r != nil {
 				recordOutcome(ctx, Results{r})
@@ -139,16 +148,12 @@ OuterLoop:
 				prevState.Err = childResults[0].Error
 			}
 
-			newCwd = childResults[0].newCwd
-
-			if newCwd != "" && i < len(b.Commands)-1 {
-				logger.Debug("newCwd is set, updating working directory on parent command",
+			if newCwd := childResults[0].newCwd; newCwd != "" && i < len(b.Commands)-1 {
+				logger.Debug("newCwd is set, the remaining commands in the batch run in it",
 					"newCwd", newCwd,
 				)
 
-				// set the newCwd for the remaining commands in the batch
-				// by updating the parent serial batch cwd.
-				b.cwd = newCwd
+				runCwd = newCwd
 			}
 
 			results = slices.Concat(results, childResults)
@@ -168,7 +173,7 @@ OuterLoop:
 		StdErr:   nil,
 		Children: results,
 		Status:   status,
-		Cwd:      b.GetCwd(),
+		Cwd:      cwd,
 		Type:     b.GetType(),
 	}}
 	if status != ResultStatusSuccess {

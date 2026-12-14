@@ -6,11 +6,13 @@ package pwshcommand
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 
-	"github.com/goccy/go-yaml"
 	"github.com/matt-FFFFFF/porch/internal/commands"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/matt-FFFFFF/porch/internal/schema"
 )
@@ -32,46 +34,74 @@ func NewCommander() *Commander {
 	return c
 }
 
-// CreateFromYaml creates a new runnable command and implements the commands.Commander interface.
-func (c *Commander) CreateFromYaml(
-	ctx context.Context,
-	_ commands.CommanderFactory,
-	payload []byte,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
+// CompileYAML compiles a pwsh command and implements the commands.Commander interface.
+func (c *Commander) CompileYAML(
+	ctx context.Context, _ commands.CommanderFactory, payload []byte, scope plan.Scope,
+) (*plan.Node, error) {
 	def := new(Definition)
-	if err := yaml.Unmarshal(payload, def); err != nil {
-		return nil, errors.Join(commands.ErrYamlUnmarshal, err)
+	if err := commands.DecodeYAML(payload, def); err != nil {
+		return nil, err //nolint:wrapcheck // DecodeYAML describes the error
 	}
 
-	base, err := def.ToBaseCommand(ctx, parent)
+	node, err := def.ToNode(ctx, commandType, scope)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	r, err := New(ctx, base, def.Script, def.ScriptFile, def.SuccessExitCodes, def.SkipExitCodes)
-
-	return setOutputFile(r, err, def.OutputFile)
+	return withSpec(node, &plan.PwshSpec{
+		Script:           def.Script,
+		ScriptFile:       def.ScriptFile,
+		SuccessExitCodes: slices.Clone(def.SuccessExitCodes),
+		SkipExitCodes:    slices.Clone(def.SkipExitCodes),
+		OutputFile:       def.OutputFile,
+	})
 }
 
-// CreateFromHcl creates a new runnable command from an HCL command block and implements
-// the commands.Commander interface.
-func (c *Commander) CreateFromHcl(
-	ctx context.Context,
-	_ commands.CommanderFactory,
-	hclCommand *hcl.CommandBlock,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	base, err := commands.HclCommandToBaseCommand(ctx, hclCommand, parent)
+// CompileHCL compiles a pwsh command block and implements the commands.Commander interface.
+func (c *Commander) CompileHCL(
+	ctx context.Context, _ commands.CommanderFactory, hclCommand *hcl.CommandBlock, scope plan.Scope,
+) (*plan.Node, error) {
+	node, err := commands.HclCommandToNode(ctx, hclCommand, scope)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	r, err := New(
-		ctx, base, hclCommand.Script, hclCommand.ScriptFile, hclCommand.SuccessExitCodes, hclCommand.SkipExitCodes,
-	)
+	return withSpec(node, &plan.PwshSpec{
+		Script:           hclCommand.Script,
+		ScriptFile:       hclCommand.ScriptFile,
+		SuccessExitCodes: slices.Clone(hclCommand.SuccessExitCodes),
+		SkipExitCodes:    slices.Clone(hclCommand.SkipExitCodes),
+		OutputFile:       hclCommand.OutputFile,
+	})
+}
 
-	return setOutputFile(r, err, hclCommand.OutputFile)
+func withSpec(node *plan.Node, spec *plan.PwshSpec) (*plan.Node, error) {
+	if spec.Script != "" && spec.ScriptFile != "" {
+		return nil, ErrBothScriptAndScriptFileSpecified
+	}
+
+	node.Spec = spec
+
+	return node, nil
+}
+
+// Build builds the OSCommand of a pwsh node and implements the commands.Commander interface.
+// pwsh is looked up now, on the machine that runs the plan.
+func (c *Commander) Build(ctx context.Context, node plan.Node, _ []runbatch.Runnable) (runbatch.Runnable, error) {
+	spec, ok := node.Spec.(*plan.PwshSpec)
+	if !ok {
+		return nil, fmt.Errorf("%w: node %s has no pwsh spec", commands.ErrFailedToCreateRunnable, node.ID)
+	}
+
+	base, err := commands.BaseFromNode(node)
+	if err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+	}
+
+	r, err := New(ctx, base, spec.Script, spec.ScriptFile, slices.Clone(spec.SuccessExitCodes),
+		slices.Clone(spec.SkipExitCodes))
+
+	return setOutputFile(r, err, spec.OutputFile)
 }
 
 // setOutputFile sets the output file on the command New returned, passing its error through.

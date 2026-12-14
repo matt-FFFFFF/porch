@@ -27,13 +27,13 @@ func TestCopyCwdToTempWithNewCwd(t *testing.T) {
 	copyCommand := New(base)
 	pwdCommand := &runbatch.OSCommand{
 		BaseCommand: runbatch.NewBaseCommand("pwd", path, runbatch.RunOnAlways, nil, nil),
-		Path: "/bin/sh",
-		Args: []string{"-c", "pwd"},
+		Path:        "/bin/sh",
+		Args:        []string{"-c", "pwd"},
 	}
 	checkFilesCommand := &runbatch.OSCommand{
 		BaseCommand: runbatch.NewBaseCommand("checkFiles", path, runbatch.RunOnAlways, nil, nil),
-		Path: "/usr/bin/find",
-		Args: []string{"."},
+		Path:        "/usr/bin/find",
+		Args:        []string{"."},
 	}
 	serialCommands := &runbatch.SerialBatch{
 		BaseCommand: runbatch.NewBaseCommand("test", path, runbatch.RunOnAlways, nil, nil),
@@ -42,10 +42,6 @@ func TestCopyCwdToTempWithNewCwd(t *testing.T) {
 			pwdCommand,
 			checkFilesCommand,
 		},
-	}
-
-	for _, cmd := range serialCommands.Commands {
-		cmd.SetParent(serialCommands)
 	}
 
 	results := serialCommands.Run(context.Background())

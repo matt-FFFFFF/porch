@@ -248,17 +248,18 @@ func statusForStopCause(cause error) ResultStatus {
 func stoppedResult(ctx context.Context, r Runnable) *Result {
 	status, err := stopStatus(ctx)
 
-	return stoppedResultFor(r, status, err)
+	return stoppedResultFor(ctx, r, status, err)
 }
 
 // stoppedResultFor builds the result for a runnable that was stopped or not started, with the given reason.
-func stoppedResultFor(r Runnable, status ResultStatus, err error) *Result {
+// ctx is the context of r's batch, which r's working directory is resolved against.
+func stoppedResultFor(ctx context.Context, r Runnable, status ResultStatus, err error) *Result {
 	return &Result{
 		Label:    r.GetLabel(),
 		ExitCode: -1,
 		Error:    err,
 		Status:   status,
-		Cwd:      r.GetCwd(),
+		Cwd:      cwdFor(ctx, r),
 		Type:     r.GetType(),
 	}
 }

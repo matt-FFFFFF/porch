@@ -10,9 +10,9 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/goccy/go-yaml"
 	"github.com/matt-FFFFFF/porch/internal/commands"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/matt-FFFFFF/porch/internal/schema"
 )
@@ -34,88 +34,43 @@ func NewCommander() *Commander {
 	return c
 }
 
-// CreateFromYaml creates a new runnable command and implements the commands.Commander interface.
-func (c *Commander) CreateFromYaml(
-	ctx context.Context,
-	factory commands.CommanderFactory,
-	payload []byte,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
+// CompileYAML compiles a parallel command with its children and implements the commands.Commander interface.
+func (c *Commander) CompileYAML(
+	ctx context.Context, factory commands.CommanderFactory, payload []byte, scope plan.Scope,
+) (*plan.Node, error) {
 	def := new(Definition)
-	if err := yaml.Unmarshal(payload, def); err != nil {
-		return nil, errors.Join(commands.ErrYamlUnmarshal, err)
+	if err := commands.DecodeYAML(payload, def); err != nil {
+		return nil, err //nolint:wrapcheck // DecodeYAML describes the error
 	}
 
 	if err := def.Validate(); err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	var runnables []runbatch.Runnable
-
-	base, err := def.ToBaseCommand(ctx, parent)
+	node, err := def.ToNode(ctx, commandType, scope)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	parallelBatch := &runbatch.ParallelBatch{
-		BaseCommand: base,
-		MaxParallel: def.MaxParallel,
-		FailFast:    def.FailFast,
+	node.Spec = &plan.BatchSpec{MaxParallel: def.MaxParallel, FailFast: def.FailFast}
+
+	cmds, err := commands.ResolveYAMLCommands(factory, def.Commands, def.CommandGroup)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // names the group
 	}
 
-	// Determine which commands to use
-	var commandsToProcess []any
-
-	if def.CommandGroup != "" {
-		commands, err := factory.ResolveCommandGroup(def.CommandGroup)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve command group %q: %w", def.CommandGroup, err)
-		}
-
-		commandsToProcess = commands
-	} else {
-		commandsToProcess = def.Commands
+	if err := commands.CompileYAMLChildren(ctx, factory, node, cmds); err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), commands.ErrFailedToCreateRunnable, err)
 	}
 
-	for i, cmd := range commandsToProcess {
-		// Check for context cancellation during command processing
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("parallel command creation cancelled while processing command %d: %w", i, ctx.Err())
-		default:
-		}
-
-		cmdYAML, err := yaml.Marshal(cmd)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal command %d: %w", i, err)
-		}
-
-		runnable, err := factory.CreateRunnableFromYAML(ctx, cmdYAML, parallelBatch)
-		if err != nil {
-			return nil, errors.Join(
-				commands.NewErrCommandCreate(commandType),
-				commands.ErrFailedToCreateRunnable,
-				err,
-			)
-		}
-
-		runnables = append(runnables, runnable)
-	}
-
-	parallelBatch.Commands = runnables
-
-	return parallelBatch, nil
+	return node, nil
 }
 
-// CreateFromHcl creates a new runnable command from an HCL command block
-// and implements the commands.Commander interface.
-func (c *Commander) CreateFromHcl(
-	ctx context.Context,
-	factory commands.CommanderFactory,
-	hclCommand *hcl.CommandBlock,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	base, err := commands.HclCommandToBaseCommand(ctx, hclCommand, parent)
+// CompileHCL compiles a parallel command block with its children and implements the commands.Commander interface.
+func (c *Commander) CompileHCL(
+	ctx context.Context, factory commands.CommanderFactory, hclCommand *hcl.CommandBlock, scope plan.Scope,
+) (*plan.Node, error) {
+	node, err := commands.HclCommandToNode(ctx, hclCommand, scope)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
@@ -124,37 +79,33 @@ func (c *Commander) CreateFromHcl(
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	parallelBatch := &runbatch.ParallelBatch{
+	node.Spec = &plan.BatchSpec{MaxParallel: hclCommand.MaxParallel, FailFast: hclCommand.FailFast}
+
+	if err := commands.CompileHCLChildren(ctx, factory, node, hclCommand.Commands); err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), commands.ErrFailedToCreateRunnable, err)
+	}
+
+	return node, nil
+}
+
+// Build builds the batch of a parallel node and implements the commands.Commander interface.
+func (c *Commander) Build(_ context.Context, node plan.Node, children []runbatch.Runnable) (runbatch.Runnable, error) {
+	spec, ok := node.Spec.(*plan.BatchSpec)
+	if !ok {
+		return nil, fmt.Errorf("%w: node %s has no batch spec", commands.ErrFailedToCreateRunnable, node.ID)
+	}
+
+	base, err := commands.BaseFromNode(node)
+	if err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+	}
+
+	return &runbatch.ParallelBatch{
 		BaseCommand: base,
-		MaxParallel: hclCommand.MaxParallel,
-		FailFast:    hclCommand.FailFast,
-	}
-
-	for _, cmd := range hclCommand.Commands {
-		if !cmd.IsEnabled() {
-			continue
-		}
-
-		// Check for context cancellation during command processing
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("parallel command creation cancelled while processing command: %w", ctx.Err())
-		default:
-		}
-
-		runnable, err := factory.CreateRunnableFromHCL(ctx, cmd, parallelBatch)
-		if err != nil {
-			return nil, errors.Join(
-				commands.NewErrCommandCreate(commandType),
-				commands.ErrFailedToCreateRunnable,
-				err,
-			)
-		}
-
-		parallelBatch.Commands = append(parallelBatch.Commands, runnable)
-	}
-
-	return parallelBatch, nil
+		Commands:    children,
+		MaxParallel: spec.MaxParallel,
+		FailFast:    spec.FailFast,
+	}, nil
 }
 
 // GetSchemaFields returns the schema fields for the parallelcommand type.

@@ -86,7 +86,7 @@ func TestBuildFromHCL_SingleWorkflow(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "Env", shell.Label)
 	assert.Contains(t, shell.Args, "echo development")
-	assert.Equal(t, batch, shell.GetParent())
+	assert.Equal(t, []string{"Build", "Env"}, shell.GetLabelPath())
 
 	nested, ok := batch.Commands[1].(*runbatch.SerialBatch)
 	require.True(t, ok)
@@ -134,7 +134,7 @@ workflow "alpha" {
 	require.Len(t, top.Commands, 2)
 	assert.Equal(t, "Alpha", top.Commands[0].GetLabel())
 	assert.Equal(t, "Zeta", top.Commands[1].GetLabel())
-	assert.Equal(t, top, top.Commands[0].GetParent())
+	assert.Equal(t, "0", runbatch.NodeIDOf(top.Commands[0]))
 }
 
 func TestBuildFromHCL_Errors(t *testing.T) {

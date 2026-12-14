@@ -73,10 +73,6 @@ func TestBuildFromYAML_TopLevelDependsOnIsGraph(t *testing.T) {
 	assert.Equal(t, "Jobs", g.Label)
 	require.Len(t, g.Commands, 4)
 
-	for _, c := range g.Commands {
-		assert.Same(t, g, c.GetParent())
-	}
-
 	res := g.Run(context.Background())
 	assert.Equal(t, runbatch.ResultStatusSuccess, res[0].Status)
 }

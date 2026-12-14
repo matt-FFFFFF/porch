@@ -14,7 +14,6 @@ command_groups:
     commands:
       - type: copycwdtotemp
         name: Copy current working directory to temp
-        cwd: "."
 
       - type: "shell"
         name: "echo pwd g2"

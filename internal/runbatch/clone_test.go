@@ -42,10 +42,11 @@ func TestCloneRunnable_CopiesPrepare(t *testing.T) {
 	assert.Equal(t, 1, calls)
 }
 
-func TestCloneRunnable_SetsParents(t *testing.T) {
+func TestCloneRunnable_CopiesTree(t *testing.T) {
 	t.Parallel()
 
 	leaf := &OSCommand{BaseCommand: NewBaseCommand("leaf", "", RunOnAlways, nil, nil)}
+	leaf.NodeID = "0/0/0"
 	inner := &ParallelBatch{BaseCommand: NewBaseCommand("parallel", "", RunOnAlways, nil, nil), Commands: []Runnable{leaf}}
 	nested := &ForEachCommand{
 		BaseCommand:       NewBaseCommand("foreach", "", RunOnAlways, nil, nil),
@@ -54,28 +55,23 @@ func TestCloneRunnable_SetsParents(t *testing.T) {
 		ItemsSkipOnErrors: []error{ErrSkipOnError},
 	}
 	top := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil), Commands: []Runnable{nested}}
-
-	for _, p := range []struct {
-		child  Runnable
-		parent Runnable
-	}{{leaf, inner}, {inner, nested}, {nested, top}} {
-		p.child.SetParent(p.parent)
-	}
+	SetLabelPaths(top)
 
 	clone, ok := cloneRunnable(top).(*SerialBatch)
 	require.True(t, ok)
 
 	cNested, ok := clone.Commands[0].(*ForEachCommand)
 	require.True(t, ok)
-	assert.Same(t, clone, cNested.GetParent())
 	assert.Equal(t, CwdStrategyItemRelative, cNested.CwdStrategy)
 	assert.Equal(t, []error{ErrSkipOnError}, cNested.ItemsSkipOnErrors)
+	assert.Equal(t, []string{"serial", "foreach"}, cNested.GetLabelPath())
 
 	cInner, ok := cNested.Commands[0].(*ParallelBatch)
 	require.True(t, ok)
-	assert.Same(t, cNested, cInner.GetParent())
 
-	cLeaf := cInner.Commands[0]
-	assert.Same(t, cInner, cLeaf.GetParent())
+	cLeaf, ok := cInner.Commands[0].(*OSCommand)
+	require.True(t, ok)
 	assert.NotSame(t, leaf, cLeaf)
+	assert.Equal(t, "0/0/0", cLeaf.NodeID)
+	assert.Equal(t, []string{"serial", "foreach", "parallel", "leaf"}, cLeaf.GetLabelPath())
 }

@@ -39,7 +39,7 @@ commands:
 		BaseCommand: runbatch.NewBaseCommand("parent", absCwd, runbatch.RunOnAlways, nil, nil),
 	}
 
-	r, err := (&Commander{}).CreateFromYaml(t.Context(), f, []byte(yamlPayload), parent)
+	r, err := commands.CreateYAML(t.Context(), (&Commander{}), f, []byte(yamlPayload), parent)
 	require.NoError(t, err)
 
 	fe := r.(*runbatch.ForEachCommand) //nolint:forcetypeassert
@@ -74,6 +74,6 @@ func TestForEachDirectory_InvalidMaxParallel(t *testing.T) {
 		BaseCommand: runbatch.NewBaseCommand("parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 	}
 
-	_, err := (&Commander{}).CreateFromYaml(t.Context(), f, []byte(yamlPayload), parent)
+	_, err := commands.CreateYAML(t.Context(), (&Commander{}), f, []byte(yamlPayload), parent)
 	require.ErrorIs(t, err, commands.ErrInvalidMaxParallel)
 }

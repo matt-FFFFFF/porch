@@ -35,9 +35,11 @@ const LabelSeparator = "/"
 // JSONEvent is one line of the JSON Lines progress events.
 // The field names are the same as in the JSON results.
 type JSONEvent struct {
-	Event      string    `json:"event"`
-	Label      string    `json:"label,omitempty"`
-	Path       []string  `json:"path,omitempty"`
+	Event string   `json:"event"`
+	Label string   `json:"label,omitempty"`
+	Path  []string `json:"path,omitempty"`
+	// NodeID is the plan node ID of the command (see porch plan), when it has one.
+	NodeID     string    `json:"nodeId,omitempty"`
 	Type       string    `json:"type,omitempty"`
 	Time       time.Time `json:"time"`
 	Status     string    `json:"status,omitempty"`
@@ -134,6 +136,7 @@ func (r *JSONLReporter) toJSON(event Event) (JSONEvent, bool) {
 	je := JSONEvent{
 		Label:  strings.Join(event.CommandPath, LabelSeparator),
 		Path:   event.CommandPath,
+		NodeID: event.NodeID,
 		Type:   event.RunnableType,
 		Time:   event.Timestamp.UTC(),
 		Status: event.Data.Status,

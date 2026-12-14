@@ -66,8 +66,8 @@ func TestNewErrCommandCreate(t *testing.T) {
 	})
 }
 
-// TestBaseDefinition_ToBaseCommand tests the ToBaseCommand method.
-func TestBaseDefinition_ToBaseCommand(t *testing.T) {
+// TestBaseDefinition_ToNode tests the ToNode method.
+func TestBaseDefinition_ToNode(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("successful conversion with all fields", func(t *testing.T) {
@@ -86,7 +86,7 @@ func TestBaseDefinition_ToBaseCommand(t *testing.T) {
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
 
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 		require.NoError(t, err)
 		require.NotNil(t, baseCmd)
 
@@ -107,7 +107,7 @@ func TestBaseDefinition_ToBaseCommand(t *testing.T) {
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
 
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 		require.NoError(t, err)
 		require.NotNil(t, baseCmd)
 
@@ -128,7 +128,7 @@ func TestBaseDefinition_ToBaseCommand(t *testing.T) {
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
 
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 		require.NoError(t, err)
 		require.NotNil(t, baseCmd)
 
@@ -157,7 +157,7 @@ func TestBaseDefinition_ToBaseCommand(t *testing.T) {
 				parent := &runbatch.SerialBatch{
 					BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 				}
-				baseCmd, err := def.ToBaseCommand(ctx, parent)
+				baseCmd, err := toBase(ctx, def, parent)
 				require.NoError(t, err)
 				assert.Equal(t, tc.expected, baseCmd.RunsOnCondition)
 			})
@@ -175,7 +175,7 @@ func TestBaseDefinition_ToBaseCommand(t *testing.T) {
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
 
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 		require.Error(t, err)
 		assert.Nil(t, baseCmd)
 		require.ErrorIs(t, err, ErrYamlUnmarshal)
@@ -193,7 +193,7 @@ func TestBaseDefinition_ToBaseCommand(t *testing.T) {
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
 
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 		require.NoError(t, err)
 		assert.Equal(t, map[string]string{}, baseCmd.Env)
 	})
@@ -208,7 +208,7 @@ func TestBaseDefinition_ToBaseCommand(t *testing.T) {
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 
 		require.NoError(t, err)
 		assert.NotNil(t, baseCmd.Env)
@@ -225,7 +225,7 @@ func TestBaseDefinition_ToBaseCommand(t *testing.T) {
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 
 		require.NoError(t, err)
 		assert.Equal(t, []int{0}, baseCmd.RunsOnExitCodes)
@@ -241,7 +241,7 @@ func TestBaseDefinition_ToBaseCommand(t *testing.T) {
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 
 		require.NoError(t, err)
 		assert.NotNil(t, baseCmd.RunsOnExitCodes)
@@ -260,7 +260,7 @@ func TestBaseDefinition_ToBaseCommand(t *testing.T) {
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 
 		require.NoError(t, err)
 		assert.Equal(t, exitCodes, baseCmd.RunsOnExitCodes)
@@ -339,7 +339,7 @@ func TestBaseDefinition_EdgeCases(t *testing.T) {
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 
 		require.NoError(t, err)
 		assert.Equal(t, string(longName), baseCmd.Label)
@@ -356,7 +356,7 @@ func TestBaseDefinition_EdgeCases(t *testing.T) {
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 
 		require.NoError(t, err)
 		assert.Equal(t, specialDir, baseCmd.GetCwd())
@@ -382,7 +382,7 @@ func TestBaseDefinition_EdgeCases(t *testing.T) {
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 
 		require.NoError(t, err)
 		assert.Equal(t, env, baseCmd.Env)
@@ -399,18 +399,18 @@ func TestBaseDefinition_EdgeCases(t *testing.T) {
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 
 		require.NoError(t, err)
 		assert.Equal(t, exitCodes, baseCmd.RunsOnExitCodes)
 	})
 }
 
-// TestBaseDefinition_Mutability tests that ToBaseCommand doesn't modify the original.
+// TestBaseDefinition_Mutability tests that ToNode does not modify the original.
 func TestBaseDefinition_Mutability(t *testing.T) {
 	ctx := context.Background()
 
-	t.Run("ToBaseCommand doesn't modify original definition", func(t *testing.T) {
+	t.Run("ToNode does not modify the original definition", func(t *testing.T) {
 		originalEnv := map[string]string{"KEY": "value"}
 		originalExitCodes := []int{0, 1}
 
@@ -426,7 +426,7 @@ func TestBaseDefinition_Mutability(t *testing.T) {
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 
 		require.NoError(t, err)
 
@@ -454,7 +454,7 @@ func TestBaseDefinition_Mutability(t *testing.T) {
 		parent := &runbatch.SerialBatch{
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnSuccess, nil, nil),
 		}
-		baseCmd, err := def.ToBaseCommand(ctx, parent)
+		baseCmd, err := toBase(ctx, def, parent)
 
 		require.NoError(t, err)
 
@@ -463,4 +463,18 @@ func TestBaseDefinition_Mutability(t *testing.T) {
 		assert.Equal(t, "success", def.RunsOnCondition)
 		assert.Equal(t, runbatch.RunOnSuccess, baseCmd.RunsOnCondition)
 	})
+}
+
+// toBase compiles the definition as if it were inside parent and builds its BaseCommand.
+func toBase(ctx context.Context, d *BaseDefinition, parent runbatch.Runnable) (*runbatch.BaseCommand, error) {
+	if parent == nil {
+		return nil, ErrNilParent
+	}
+
+	n, err := d.ToNode(ctx, d.Type, ScopeFor(parent))
+	if err != nil {
+		return nil, err
+	}
+
+	return BaseFromNode(*n)
 }

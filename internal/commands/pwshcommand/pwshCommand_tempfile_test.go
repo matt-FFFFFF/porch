@@ -137,8 +137,6 @@ func TestRun_SkippedInlineScriptLeavesNoTempFile(t *testing.T) {
 		BaseCommand: runbatch.NewBaseCommand("batch", "", runbatch.RunOnAlways, nil, nil),
 		Commands:    []runbatch.Runnable{failing, skipped},
 	}
-	failing.SetParent(batch)
-	skipped.SetParent(batch)
 
 	res := batch.Run(testContext(t))
 	require.Len(t, res, 1)
@@ -238,7 +236,6 @@ func TestRun_ForEachIterationsUseTheirOwnTempFile(t *testing.T) {
 				Commands: []runbatch.Runnable{leaf},
 				Mode:     mode,
 			}
-			leaf.SetParent(foreach)
 
 			res := foreach.Run(testContext(t))
 			require.Len(t, res, 1)

@@ -185,10 +185,9 @@ func TestBoundedBuffer(t *testing.T) {
 	assert.True(t, bytes.Equal([]byte("abcd"), got))
 }
 
-func setParents(parent Runnable, children []Runnable) {
-	for _, c := range children {
-		c.SetParent(parent)
-	}
+// setParents sets the label paths of the tree under parent; children are already in it.
+func setParents(parent Runnable, _ []Runnable) {
+	SetLabelPaths(parent)
 }
 
 // ifCmd is a function command with an if expression.
@@ -210,10 +209,6 @@ func TestIf_SkippedWithReason(t *testing.T) {
 		ifCmd(t, tl, "skipped", "env.PORCH_TEST_UNSET == 'yes'"),
 		ifCmd(t, tl, "runs", "!exists('no-such-file')"),
 		tl.node("after", 0),
-	}
-
-	for _, c := range serial.Commands {
-		c.SetParent(serial)
 	}
 
 	res, events := runWithEvents(t, serial)
@@ -258,7 +253,6 @@ func TestIf_EvalErrorFails(t *testing.T) {
 	tl := newTimeline()
 	serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
 	serial.Commands = []Runnable{ifCmd(t, tl, "bad", "int(env.X) > 1")}
-	serial.Commands[0].SetParent(serial)
 
 	res := serial.Run(context.Background())
 	assert.Equal(t, ResultStatusError, res[0].Children[0].Status)
@@ -287,16 +281,6 @@ func TestIf_StatusFunctionsSeeTheWholeRun(t *testing.T) {
 	outer := &SerialBatch{BaseCommand: NewBaseCommand("outer", "", RunOnAlways, nil, nil)}
 	outer.Commands = []Runnable{top, cleanup}
 
-	for _, b := range []*SerialBatch{failing, cleanup} {
-		for _, c := range b.Commands {
-			c.SetParent(b)
-		}
-	}
-
-	failing.SetParent(top)
-	top.SetParent(outer)
-	cleanup.SetParent(outer)
-
 	// The cleanup batch would be skipped after the failure by runs_on_condition: success,
 	// so run it on always.
 	cleanup.RunsOnCondition = RunOnAlways
@@ -320,10 +304,6 @@ func TestIf_StatusFunctionReplacesRunsOnCondition(t *testing.T) {
 		ifCmd(t, tl, "cleanup", "failure()"),
 	}
 
-	for _, c := range serial.Commands {
-		c.SetParent(serial)
-	}
-
 	serial.Run(context.Background())
 
 	assert.False(t, tl.ran("default"))
@@ -337,10 +317,6 @@ func TestIf_ParallelChildren(t *testing.T) {
 	tl := newTimeline()
 	par := &ParallelBatch{BaseCommand: NewBaseCommand("par", "", RunOnAlways, nil, nil)}
 	par.Commands = []Runnable{ifCmd(t, tl, "no", "false"), ifCmd(t, tl, "yes", "true")}
-
-	for _, c := range par.Commands {
-		c.SetParent(par)
-	}
 
 	res := par.Run(context.Background())
 	assert.Equal(t, ResultStatusSuccess, res[0].Status)
@@ -375,10 +351,6 @@ func TestIf_EvalErrorUpdatesPreviousState(t *testing.T) {
 		tl.node("on-error", 0, withCondition(RunOnError)),
 	}
 
-	for _, c := range serial.Commands {
-		c.SetParent(serial)
-	}
-
 	serial.Run(context.Background())
 
 	assert.False(t, tl.ran("default"), "the failed if is the previous result")
@@ -397,7 +369,6 @@ func TestIf_ConditionEnvMatchesProcessEnv(t *testing.T) {
 
 		serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
 		serial.Commands = []Runnable{f}
-		f.SetParent(serial)
 
 		ctx := withScope(context.Background(), &Scope{Env: map[string]string{"A": "base"}})
 		serial.Run(ctx)
@@ -415,7 +386,6 @@ func TestIf_EnvInterpolationErrorFails(t *testing.T) {
 
 	serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
 	serial.Commands = []Runnable{f}
-	f.SetParent(serial)
 
 	res := serial.Run(context.Background())
 	assert.Equal(t, ResultStatusError, res[0].Children[0].Status)
@@ -471,7 +441,6 @@ func TestIf_MasksSecretsInReasonsAndErrors(t *testing.T) {
 
 		serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
 		serial.Commands = []Runnable{f}
-		f.SetParent(serial)
 
 		return serial.Run(ctx)[0].Children[0]
 	}
@@ -518,7 +487,6 @@ func TestIf_SeesProcessPath(t *testing.T) {
 
 	serial := &SerialBatch{BaseCommand: NewBaseCommand("serial", "", RunOnAlways, nil, nil)}
 	serial.Commands = []Runnable{f}
-	f.SetParent(serial)
 
 	serial.Run(withScope(context.Background(), &Scope{Path: []string{"/tools"}}))
 	assert.True(t, tl.ran("c"), "PATH entries from earlier commands go in front of the command's own PATH")

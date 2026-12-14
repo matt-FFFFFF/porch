@@ -31,7 +31,7 @@ func TestCreateFromYaml(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("block style ready", func(t *testing.T) {
-		r, err := NewCommander().CreateFromYaml(ctx, testRegistry, []byte(`
+		r, err := commands.CreateYAML(ctx, NewCommander(), testRegistry, []byte(`
 type: service
 name: docker daemon
 command_line: dockerd
@@ -61,7 +61,7 @@ ready:
 	})
 
 	t.Run("flow style ready", func(t *testing.T) {
-		r, err := NewCommander().CreateFromYaml(ctx, testRegistry, []byte(`
+		r, err := commands.CreateYAML(ctx, NewCommander(), testRegistry, []byte(`
 type: service
 name: docker daemon
 command_line: dockerd
@@ -75,7 +75,7 @@ ready: { command_line: "docker info", interval: 250ms, timeout: 60s }
 	})
 
 	t.Run("no ready uses defaults", func(t *testing.T) {
-		r, err := NewCommander().CreateFromYaml(ctx, testRegistry, []byte(`
+		r, err := commands.CreateYAML(ctx, NewCommander(), testRegistry, []byte(`
 type: service
 command_line: sleep 100
 `), parent())
@@ -102,14 +102,14 @@ command_line: sleep 100
 
 	for name, tc := range errCases {
 		t.Run(name, func(t *testing.T) {
-			_, err := NewCommander().CreateFromYaml(ctx, testRegistry, []byte(tc.yaml), parent())
+			_, err := commands.CreateYAML(ctx, NewCommander(), testRegistry, []byte(tc.yaml), parent())
 			require.ErrorIs(t, err, tc.err)
 		})
 	}
 }
 
 func TestCreateFromYaml_ViaRegistry(t *testing.T) {
-	r, err := testRegistry.CreateRunnableFromYAML(context.Background(), []byte(`
+	r, err := commands.CreateRunnableYAML(context.Background(), testRegistry, []byte(`
 type: service
 name: svc
 command_line: sleep 100
@@ -121,7 +121,7 @@ command_line: sleep 100
 func TestCreateFromHcl(t *testing.T) {
 	ctx := context.Background()
 
-	r, err := NewCommander().CreateFromHcl(ctx, testRegistry, &hcl.CommandBlock{
+	r, err := commands.CreateHCL(ctx, NewCommander(), testRegistry, &hcl.CommandBlock{
 		Type:        "service",
 		Name:        "svc",
 		CommandLine: "sleep 100",
@@ -134,12 +134,12 @@ func TestCreateFromHcl(t *testing.T) {
 	assert.Equal(t, 100*time.Millisecond, svc.Ready.Interval)
 	assert.Equal(t, 5*time.Second, svc.Ready.Timeout)
 
-	_, err = NewCommander().CreateFromHcl(ctx, testRegistry, &hcl.CommandBlock{
+	_, err = commands.CreateHCL(ctx, NewCommander(), testRegistry, &hcl.CommandBlock{
 		Type: "service", CommandLine: "a", Timeout: "1s",
 	}, parent())
 	require.ErrorIs(t, err, ErrTimeoutNotAllowed)
 
-	_, err = NewCommander().CreateFromHcl(ctx, testRegistry, &hcl.CommandBlock{
+	_, err = commands.CreateHCL(ctx, NewCommander(), testRegistry, &hcl.CommandBlock{
 		Type: "service", CommandLine: "a", Ready: &hcl.ReadyBlock{CommandLine: "b", Interval: "0s"},
 	}, parent())
 	require.ErrorIs(t, err, ErrInvalidDuration)

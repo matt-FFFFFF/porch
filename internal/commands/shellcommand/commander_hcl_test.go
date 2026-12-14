@@ -141,7 +141,7 @@ func TestCommander_CreateFromHcl(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			runnable, err := commander.CreateFromHcl(ctx, nil, tc.hclCommand, parent)
+			runnable, err := commands.CreateHCL(ctx, commander, nil, tc.hclCommand, parent)
 
 			if tc.expectError {
 				require.Error(t, err)

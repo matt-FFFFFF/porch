@@ -6,6 +6,7 @@ package pwshcommand
 import (
 	"context"
 	"errors"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"iter"
 	"strings"
 	"testing"
@@ -150,7 +151,7 @@ invalid_yaml: [
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			runnable, err := commander.CreateFromYaml(ctx, nil, []byte(tc.yaml), parent)
+			runnable, err := commands.CreateYAML(ctx, commander, nil, []byte(tc.yaml), parent)
 
 			if tc.expectError {
 				require.Error(t, err)
@@ -297,7 +298,7 @@ func TestCommander_CreateFromHcl(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			runnable, err := commander.CreateFromHcl(ctx, nil, tc.hclCommand, parent)
+			runnable, err := commands.CreateHCL(ctx, commander, nil, tc.hclCommand, parent)
 
 			if tc.expectError {
 				require.Error(t, err)
@@ -386,18 +387,22 @@ func (m *mockCommanderFactory) Get(commandType string) (commands.Commander, bool
 	return nil, false
 }
 
-func (m *mockCommanderFactory) CreateRunnableFromHCL(
-	ctx context.Context, hclCommand *hcl.CommandBlock, parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	// Simple mock implementation
+func (m *mockCommanderFactory) CompileHCL(
+	ctx context.Context, hclCommand *hcl.CommandBlock, scope plan.Scope,
+) (*plan.Node, error) {
 	return nil, errors.New("not implemented in mock")
 }
 
-func (m *mockCommanderFactory) CreateRunnableFromYAML(
-	ctx context.Context, payload []byte, parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	// Simple mock implementation
+func (m *mockCommanderFactory) CompileYAML(
+	ctx context.Context, payload []byte, scope plan.Scope,
+) (*plan.Node, error) {
 	return nil, errors.New("not implemented in mock")
+}
+
+func (m *mockCommanderFactory) Build(
+	ctx context.Context, node plan.Node, children []runbatch.Runnable,
+) (runbatch.Runnable, error) {
+	return NewCommander().Build(ctx, node, children)
 }
 
 func (m *mockCommanderFactory) Register(cmdtype string, commander commands.Commander) error {

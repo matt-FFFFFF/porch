@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
@@ -141,6 +144,11 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 	ctx = ensureRunOptions(ctx)
 	start := time.Now()
 
+	// The items are listed in the foreach's working directory, and the commands run in it
+	// (or in each item, with item_relative).
+	cwd := cwdFor(ctx, f)
+	ctx = withCwd(ctx, cwd)
+
 	label := FullLabel(f)
 	logger := ctxlog.Logger(ctx).
 		With("label", label).
@@ -155,12 +163,12 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		ExitCode: 0,
 		Children: Results{},
 		Status:   ResultStatusSuccess,
-		Cwd:      f.GetCwd(),
+		Cwd:      cwd,
 		Type:     f.GetType(),
 	}
 
 	// Get the items to iterate over
-	items, err := f.ItemsProvider(ctx, f.GetCwd())
+	items, err := f.ItemsProvider(ctx, cwd)
 	if ctx.Err() != nil {
 		result.Status, result.Error = stopStatus(ctx)
 		result.ExitCode = -1
@@ -217,60 +225,72 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 	// We use an interface type here to allow for different implementations (e.g., ParallelBatch).
 	var run Runnable
 
+	runLabel := f.Label + " (" + f.Mode.String() + ")"
+
+	// The generated batch takes the foreach's place: its label path replaces the foreach's last
+	// label, and it keeps the foreach's node ID, since the foreach itself does not report.
+	fPath := labelPathOf(f)
+	runPath := append(slices.Clone(fPath[:len(fPath)-1]), runLabel)
+
 	// the child command of a foreach must be a single batch, or a single command
 	foreachCommands := make([]Runnable, len(items))
 
 	for i, item := range items {
-		// Clone the current environment for each item
-		// and set the ITEM environment variable to the current item.
-		newEnv := maps.Clone(f.Env)
-		if newEnv == nil {
-			newEnv = make(map[string]string)
-		}
-
-		newEnv[ItemEnvVar] = item
+		// The commands' env was merged with the foreach's when the plan was made; ITEM is added
+		// to what they inherit, so a command's own ITEM still wins.
 		base := NewBaseCommand(
 			fmt.Sprintf("[%s]", item),
 			"",
 			f.RunsOnCondition,
 			f.RunsOnExitCodes,
-			newEnv,
+			map[string]string{ItemEnvVar: item},
 		)
+
+		itemPath := append(slices.Clone(runPath), base.Label)
+		base.LabelPath = itemPath
+
+		itemID := ""
+		if f.NodeID != "" {
+			itemID = f.NodeID + "/" + strconv.Itoa(i)
+			base.NodeID = itemID
+		}
+
+		if f.CwdStrategy == CwdStrategyItemRelative {
+			base.SetCwd(filepath.Join(cwd, item), item)
+		} else {
+			base.SetCwd(cwd, "")
+		}
 
 		// Create the serial batch for this item
 		serialBatch := &SerialBatch{
 			BaseCommand: base,
+			scopeEnv:    map[string]string{ItemEnvVar: item},
 		}
 
-		// Clone the commands for each iteration to avoid shared state
+		// Clone the commands for each iteration to avoid shared state, and give the copies
+		// run-time node IDs and label paths under this item.
 		clonedCommands := make([]Runnable, len(f.Commands))
 		for j, cmd := range f.Commands {
 			clonedCommands[j] = cloneRunnable(cmd)
-			// Set the parent of each cloned command to this serial batch
-			clonedCommands[j].SetParent(serialBatch)
+			rebase(clonedCommands[j], f.NodeID, itemID, fPath, itemPath, itemPath)
 		}
 
 		serialBatch.Commands = clonedCommands
-
-		switch f.CwdStrategy {
-		case CwdStrategyItemRelative:
-			serialBatch.cwd = item
-		}
 
 		foreachCommands[i] = serialBatch
 	}
 
 	// This is the runnable that will execute all of the foreach commands in the specified mode.
-	// We copy the cwd from the forach command here, each of the child serial batches may have
-	// a cwd set for that item.
+	// It runs in the foreach's working directory, which is already in the context.
 	base := NewBaseCommand(
-		f.Label, f.cwd, f.RunsOnCondition, f.RunsOnExitCodes, maps.Clone(f.Env),
+		runLabel, "", f.RunsOnCondition, f.RunsOnExitCodes, maps.Clone(f.Env),
 	)
-	base.SetParent(f.GetParent())
+	base.SetCwd(cwd, "")
+	base.LabelPath = runPath
+	base.NodeID = f.NodeID
 
 	switch f.Mode {
 	case ForEachParallel:
-		base.Label = f.Label + " (parallel)"
 		run = &ParallelBatch{
 			BaseCommand:      base,
 			Commands:         foreachCommands,
@@ -280,18 +300,12 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 			inheritedTimeout: ownTimeout,
 		}
 	case ForEachSerial:
-		base.Label = f.Label + " (serial)"
 		run = &SerialBatch{
 			BaseCommand:      base,
 			Commands:         foreachCommands,
 			startedAt:        start,
 			inheritedTimeout: ownTimeout,
 		}
-	}
-
-	// Now set the parent for each foreach command to the run batch
-	for _, foreachCmd := range foreachCommands {
-		foreachCmd.SetParent(run)
 	}
 
 	// If we have a progress reporter, use a transparent reporter so the batch reports

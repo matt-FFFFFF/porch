@@ -32,9 +32,13 @@ func TestMain(m *testing.M) {
 // cwdTrackerCommand is a simplified mock command that only tracks its cwd.
 type cwdTrackerCommand struct {
 	*runbatch.BaseCommand
+	// ranIn is the working directory the command ran in.
+	ranIn string
 }
 
-func (c *cwdTrackerCommand) Run(_ context.Context) runbatch.Results {
+func (c *cwdTrackerCommand) Run(ctx context.Context) runbatch.Results {
+	c.ranIn = runbatch.CwdFor(ctx, c)
+
 	return runbatch.Results{&runbatch.Result{
 		Label:    c.Label,
 		ExitCode: 0, // Simulate success
@@ -299,16 +303,11 @@ func TestCwdChangePropagation(t *testing.T) {
 		Commands:    []runbatch.Runnable{cwdChangingCmd, tracker},
 	}
 
-	// Set parent for proper context
-	for _, cmd := range batch.Commands {
-		cmd.SetParent(batch)
-	}
-
 	// Run the batch
 	batch.Run(context.Background())
 
 	// Verify the tracker received the new CWD
-	assert.Equal(t, newCwd, tracker.GetCwd(),
+	assert.Equal(t, newCwd, tracker.ranIn,
 		"The subsequent command should have received the new CWD")
 }
 
@@ -369,11 +368,6 @@ func TestCopyCwdTempIntegration(t *testing.T) {
 		Commands:    []runbatch.Runnable{copyCwdCmd, trackerCmd},
 	}
 
-	// Set parent for proper context
-	for _, cmd := range batch.Commands {
-		cmd.SetParent(batch)
-	}
-
 	// Run the batch and wait for completion
 	results := batch.Run(context.Background())
 
@@ -381,7 +375,7 @@ func TestCopyCwdTempIntegration(t *testing.T) {
 	require.NotNil(t, results)
 
 	// Verify the tracker picked up the new working directory
-	assert.Equal(t, expectedNewCwd, trackerCmd.GetCwd(),
+	assert.Equal(t, expectedNewCwd, trackerCmd.ranIn,
 		"The CopyCwdToTemp command should have set the working directory for subsequent commands")
 
 	// Verify the file was copied to the new directory

@@ -34,7 +34,7 @@ func newParent(t *testing.T) runbatch.Runnable {
 }
 
 func TestCommander_CreateFromYaml(t *testing.T) {
-	rb, err := NewCommander().CreateFromYaml(context.Background(), newRegistry(), []byte(`
+	rb, err := commands.CreateYAML(context.Background(), NewCommander(), newRegistry(), []byte(`
 type: graph
 name: g
 id: graph
@@ -50,7 +50,8 @@ commands:
 	assert.Equal(t, "graph", g.ID)
 	assert.Equal(t, 3, g.MaxParallel)
 	require.Len(t, g.Commands, 2)
-	assert.Same(t, g, g.Commands[1].GetParent())
+	assert.Equal(t, "a", runbatch.NodeIDOf(g.Commands[0]))
+	assert.Equal(t, "1", runbatch.NodeIDOf(g.Commands[1]))
 }
 
 func TestCommander_CreateFromYaml_CommandGroup(t *testing.T) {
@@ -60,7 +61,7 @@ func TestCommander_CreateFromYaml_CommandGroup(t *testing.T) {
 		map[string]any{"type": "shell", "name": "B", "depends_on": []any{"a"}, "command_line": "true"},
 	})
 
-	rb, err := NewCommander().CreateFromYaml(context.Background(), reg, []byte(`
+	rb, err := commands.CreateYAML(context.Background(), NewCommander(), reg, []byte(`
 type: graph
 name: g
 command_group: jobs
@@ -70,7 +71,7 @@ command_group: jobs
 }
 
 func TestCommander_CreateFromYaml_Errors(t *testing.T) {
-	_, err := NewCommander().CreateFromYaml(context.Background(), newRegistry(), []byte(`
+	_, err := commands.CreateYAML(context.Background(), NewCommander(), newRegistry(), []byte(`
 type: graph
 name: g
 commands:
@@ -83,7 +84,7 @@ commands:
 
 	require.ErrorAs(t, err, &cmdErr)
 
-	_, err = NewCommander().CreateFromYaml(context.Background(), newRegistry(), []byte(`
+	_, err = commands.CreateYAML(context.Background(), NewCommander(), newRegistry(), []byte(`
 type: graph
 name: g
 max_parallel: -1
@@ -94,7 +95,7 @@ max_parallel: -1
 func TestCommander_CreateFromHcl(t *testing.T) {
 	disabled := false
 
-	rb, err := NewCommander().CreateFromHcl(context.Background(), newRegistry(), &hcl.CommandBlock{
+	rb, err := commands.CreateHCL(context.Background(), NewCommander(), newRegistry(), &hcl.CommandBlock{
 		Type: "graph",
 		Name: "g",
 		Commands: []*hcl.CommandBlock{
@@ -109,7 +110,7 @@ func TestCommander_CreateFromHcl(t *testing.T) {
 	require.True(t, ok)
 	require.Len(t, g.Commands, 2)
 
-	_, err = NewCommander().CreateFromHcl(context.Background(), newRegistry(), &hcl.CommandBlock{
+	_, err = commands.CreateHCL(context.Background(), NewCommander(), newRegistry(), &hcl.CommandBlock{
 		Type: "graph",
 		Name: "g",
 		Commands: []*hcl.CommandBlock{

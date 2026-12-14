@@ -74,9 +74,6 @@ func assertGone(t *testing.T, pid int) {
 // serialOf returns a serial batch running cmds.
 func serialOf(cmds ...Runnable) *SerialBatch {
 	b := &SerialBatch{BaseCommand: NewBaseCommand("batch", "", RunOnSuccess, nil, nil), Commands: cmds}
-	for _, c := range cmds {
-		c.SetParent(b)
-	}
 
 	return b
 }
@@ -186,8 +183,6 @@ func TestService_GraphDependentWaitsForReady(t *testing.T) {
 	check.DependsOn = []string{"svc"}
 
 	g := &GraphBatch{BaseCommand: NewBaseCommand("graph", "", RunOnSuccess, nil, nil), Commands: []Runnable{svc, check}}
-	svc.SetParent(g)
-	check.SetParent(g)
 
 	res := g.Run(testCtx(t, RunOptions{}))[0]
 
@@ -202,8 +197,6 @@ func TestService_ParallelBatch(t *testing.T) {
 	waiter.Env = map[string]string{"DIR": dir}
 
 	p := &ParallelBatch{BaseCommand: NewBaseCommand("par", "", RunOnSuccess, nil, nil), Commands: []Runnable{svc, waiter}}
-	svc.SetParent(p)
-	waiter.SetParent(p)
 
 	res := p.Run(testCtx(t, RunOptions{}))[0]
 
@@ -332,7 +325,6 @@ func TestService_ForEachClonesService(t *testing.T) {
 		Commands:      []Runnable{svc},
 		Mode:          ForEachSerial,
 	}
-	svc.SetParent(fe)
 
 	res := fe.Run(testCtx(t, RunOptions{}))[0]
 	require.Equal(t, ResultStatusSuccess, res.Status, res.Error)

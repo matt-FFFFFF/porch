@@ -143,7 +143,7 @@ func TestNew_UnitTests(t *testing.T) {
 				BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 			}
 
-			base, err := tc.definition.ToBaseCommand(ctx, parent)
+			base, err := toBase(ctx, tc.definition, parent)
 			require.NoError(t, err, "failed to convert definition to base command")
 
 			cmd, err := New(
@@ -227,7 +227,7 @@ func TestNew_ExecutablePathSelection(t *testing.T) {
 		BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 	}
 
-	base, err := definition.ToBaseCommand(ctx, parent)
+	base, err := toBase(ctx, definition, parent)
 	require.NoError(t, err, "failed to convert definition to base command")
 
 	cmd, err := New(
@@ -265,7 +265,7 @@ func TestNew_InvalidBaseDefinition(t *testing.T) {
 	ctx := context.Background()
 	ctx = ctxlog.New(ctx, ctxlog.DefaultLogger)
 
-	// Test with invalid base definition that would cause ToBaseCommand to fail
+	// Test with invalid base definition that would cause ToNode to fail
 	definition := &Definition{
 		BaseDefinition: commands.BaseDefinition{
 			Name: "name",
@@ -277,7 +277,7 @@ func TestNew_InvalidBaseDefinition(t *testing.T) {
 		BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 	}
 
-	base, err := definition.ToBaseCommand(ctx, parent)
+	base, err := toBase(ctx, definition, parent)
 	require.NoError(t, err, "failed to convert definition to base command")
 
 	cmd, err := New(
@@ -289,7 +289,7 @@ func TestNew_InvalidBaseDefinition(t *testing.T) {
 		definition.SkipExitCodes,
 	)
 
-	// The function should handle ToBaseCommand errors gracefully
+	// The function should handle ToNode errors gracefully
 	if err != nil {
 		// If pwsh is not found, that error takes precedence
 		if !errors.Is(err, ErrCannotFindPwsh) {

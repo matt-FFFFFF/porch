@@ -8,9 +8,9 @@ import (
 	"errors"
 	"io"
 
-	"github.com/goccy/go-yaml"
 	"github.com/matt-FFFFFF/porch/internal/commands"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/matt-FFFFFF/porch/internal/schema"
 )
@@ -36,51 +36,69 @@ func NewCommander() *Commander {
 
 const typeErrorMessage = "copycwdtotemp command can only be used within a serial or foreachdirectory commands"
 
-// CreateFromYaml creates a new runnable command and implements the commands.Commander interface.
-func (c *Commander) CreateFromYaml(
-	ctx context.Context,
-	_ commands.CommanderFactory,
-	payload []byte,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	if parent.GetType() != "SerialBatch" && parent.GetType() != "ForEachCommand" {
-		return nil, errors.Join(commands.NewErrCommandCreateWithDetails(commandType, typeErrorMessage))
+// checkParent returns an error unless the command is directly inside a serial batch or a foreachdirectory,
+// which run their commands in order, so the commands after it can run in the copy.
+func checkParent(scope plan.Scope) error {
+	if scope.ParentType != plan.TypeSerial && scope.ParentType != plan.TypeForEachDirectory {
+		return errors.Join(commands.NewErrCommandCreateWithDetails(commandType, typeErrorMessage))
+	}
+
+	return nil
+}
+
+// CompileYAML compiles a copycwdtotemp command and implements the commands.Commander interface.
+func (c *Commander) CompileYAML(
+	ctx context.Context, _ commands.CommanderFactory, payload []byte, scope plan.Scope,
+) (*plan.Node, error) {
+	if err := checkParent(scope); err != nil {
+		return nil, err
 	}
 
 	def := new(Definition)
-	if err := yaml.Unmarshal(payload, def); err != nil {
-		return nil, errors.Join(commands.ErrYamlUnmarshal, err)
+	if err := commands.DecodeYAML(payload, def); err != nil {
+		return nil, err //nolint:wrapcheck // DecodeYAML describes the error
 	}
 
 	if def.WorkingDirectory == "" {
 		def.WorkingDirectory = "."
 	}
 
-	base, err := def.ToBaseCommand(ctx, parent)
+	node, err := def.ToNode(ctx, commandType, scope)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	return New(base), nil
+	node.Spec = &plan.CopyCwdSpec{}
+
+	return node, nil
 }
 
-// CreateFromHcl creates a new runnable command from an HCL command block and
-// implements the commands.Commander interface.
-func (c *Commander) CreateFromHcl(
-	ctx context.Context,
-	_ commands.CommanderFactory,
-	hclCommand *hcl.CommandBlock,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
-	if parent.GetType() != "SerialBatch" && parent.GetType() != "ForEachCommand" {
-		return nil, errors.Join(commands.NewErrCommandCreateWithDetails(commandType, typeErrorMessage))
+// CompileHCL compiles a copycwdtotemp command block and implements the commands.Commander interface.
+func (c *Commander) CompileHCL(
+	ctx context.Context, _ commands.CommanderFactory, hclCommand *hcl.CommandBlock, scope plan.Scope,
+) (*plan.Node, error) {
+	if err := checkParent(scope); err != nil {
+		return nil, err
 	}
 
-	if hclCommand.WorkingDirectory == "" {
-		hclCommand.WorkingDirectory = "."
+	cmd := *hclCommand
+	if cmd.WorkingDirectory == "" {
+		cmd.WorkingDirectory = "."
 	}
 
-	base, err := commands.HclCommandToBaseCommand(ctx, hclCommand, parent)
+	node, err := commands.HclCommandToNode(ctx, &cmd, scope)
+	if err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+	}
+
+	node.Spec = &plan.CopyCwdSpec{}
+
+	return node, nil
+}
+
+// Build builds the function command of a copycwdtotemp node and implements the commands.Commander interface.
+func (c *Commander) Build(_ context.Context, node plan.Node, _ []runbatch.Runnable) (runbatch.Runnable, error) {
+	base, err := commands.BaseFromNode(node)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}

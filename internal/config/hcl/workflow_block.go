@@ -132,8 +132,8 @@ func (b *WorkflowBlock) CanExecutePrePlan() bool {
 	return false
 }
 
-// Apply is a no-op. Porch does not execute workflows during golden's apply phase;
-// instead the evaluated workflow blocks are converted into runnables by config.BuildFromHCL.
+// Apply is a no-op. Porch does not execute workflows during golden's apply phase: the evaluated
+// workflow blocks are compiled into a porch plan by config.CompileHCL, and "porch apply" runs that plan.
 func (b *WorkflowBlock) Apply() error {
 	return nil
 }

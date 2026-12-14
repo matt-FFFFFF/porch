@@ -54,7 +54,6 @@ description: "Test copy directory command"
 commands:
   - type: "copycwdtotemp"
     name: "Copy Current Directory"
-    cwd: "/tmp"
 `
 
 	ctx := context.Background()

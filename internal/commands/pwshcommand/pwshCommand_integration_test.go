@@ -207,7 +207,7 @@ func TestPowerShellCommandExecution_Integration(t *testing.T) {
 			}
 
 			// Create the command
-			base, err := definition.ToBaseCommand(ctx, parent)
+			base, err := toBase(ctx, definition, parent)
 			require.NoError(t, err, "failed to convert definition to base command")
 
 			cmd, err := New(
@@ -283,7 +283,7 @@ Write-Host "Calculation result: $result"`
 		BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 	}
 
-	base, err := definition.ToBaseCommand(ctx, parent)
+	base, err := toBase(ctx, definition, parent)
 	require.NoError(t, err, "failed to convert definition to base command")
 
 	cmd, err := New(
@@ -369,7 +369,7 @@ func TestPowerShellWithEnvironmentVariables_Integration(t *testing.T) {
 				BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 			}
 
-			base, err := definition.ToBaseCommand(ctx, parent)
+			base, err := toBase(ctx, definition, parent)
 			require.NoError(t, err, "failed to convert definition to base command")
 
 			cmd, err := New(
@@ -430,7 +430,7 @@ func TestPowerShellWithWorkingDirectory_Integration(t *testing.T) {
 		BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 	}
 
-	base, err := definition.ToBaseCommand(ctx, parent)
+	base, err := toBase(ctx, definition, parent)
 	require.NoError(t, err, "failed to convert definition to base command")
 
 	cmd, err := New(
@@ -478,7 +478,7 @@ func TestPowerShellTimeout_Integration(t *testing.T) {
 		BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 	}
 
-	base, err := definition.ToBaseCommand(ctx, parent)
+	base, err := toBase(ctx, definition, parent)
 	require.NoError(t, err, "failed to convert definition to base command")
 
 	cmd, err := New(
@@ -566,7 +566,7 @@ func TestPowerShellFailure_Integration(t *testing.T) {
 				BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 			}
 
-			base, err := definition.ToBaseCommand(ctx, parent)
+			base, err := toBase(ctx, definition, parent)
 			require.NoError(t, err, "failed to convert definition to base command")
 
 			cmd, err := New(
@@ -612,7 +612,7 @@ func TestPowerShellWithSuccessExitCodes_Integration(t *testing.T) {
 		BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 	}
 
-	base, err := definition.ToBaseCommand(ctx, parent)
+	base, err := toBase(ctx, definition, parent)
 	require.NoError(t, err, "failed to convert definition to base command")
 
 	cmd, err := New(
@@ -656,7 +656,7 @@ func TestPowerShellLongOutput_Integration(t *testing.T) {
 		BaseCommand: runbatch.NewBaseCommand("parent-batch", "/", runbatch.RunOnAlways, nil, nil),
 	}
 
-	base, err := definition.ToBaseCommand(ctx, parent)
+	base, err := toBase(ctx, definition, parent)
 	require.NoError(t, err, "failed to convert definition to base command")
 
 	cmd, err := New(
@@ -683,4 +683,14 @@ func TestPowerShellLongOutput_Integration(t *testing.T) {
 	output := string(result.StdOut)
 	assert.Contains(t, output, "Line 1:")
 	assert.Contains(t, output, "Line 100:")
+}
+
+// toBase compiles the definition as if it were inside parent and builds its BaseCommand.
+func toBase(ctx context.Context, d *Definition, parent runbatch.Runnable) (*runbatch.BaseCommand, error) {
+	n, err := d.ToNode(ctx, commandType, commands.ScopeFor(parent))
+	if err != nil {
+		return nil, err
+	}
+
+	return commands.BaseFromNode(*n)
 }

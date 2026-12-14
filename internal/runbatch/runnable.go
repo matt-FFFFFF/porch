@@ -10,26 +10,19 @@ import (
 )
 
 // Runnable is an interface for something that can be run as part of a batch (either a Command or a nested Batch).
+// A runnable is built from a compiled plan (see package plan): its working directory and environment
+// are resolved when the plan is made, and it does not know the batch it is in.
 type Runnable interface {
 	// Run executes the command or batch and returns the results.
 	// It should handle context cancellation and passing signals to any spawned process.
 	Run(context.Context) Results
 
-	// GetCwd returns the current working directory for the command or batch.
+	// GetCwd returns the working directory resolved when the plan was made.
+	// The directory a command runs in is resolved against its batch's at run time.
 	GetCwd() string
-
-	// InheritEnv sets the environment variables for the command or batch.
-	// It should not overwrite the existing environment variables, but rather add to them.
-	InheritEnv(map[string]string)
 
 	// GetLabel returns the label or description of the command or batch.
 	GetLabel() string
-
-	// GetParent returns the parent for this command or batch.
-	GetParent() Runnable
-
-	// SetParent sets the parent for this command or batch.
-	SetParent(Runnable)
 
 	// ShouldRun returns true if the command or batch should be run.
 	ShouldRun(state CommandStatus) ShouldRunAction

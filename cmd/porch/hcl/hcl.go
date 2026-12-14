@@ -66,7 +66,7 @@ func consoleAction(ctx context.Context, cmd *cli.Command) error {
 		return cli.Exit(fmt.Sprintf("failed to load HCL configuration from %s: %s", dir, err), 1)
 	}
 
-	if _, err := hcl.RunPorchPlan(cfg); err != nil {
+	if _, err := hcl.Evaluate(cfg); err != nil {
 		return cli.Exit(fmt.Sprintf("failed to evaluate HCL configuration: %s", err), 1)
 	}
 

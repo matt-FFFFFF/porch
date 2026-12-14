@@ -11,39 +11,35 @@ import (
 )
 
 var (
-	// ErrRunPlan is returned when there is an error executing the Porch plan.
-	ErrRunPlan = errors.New("failed to execute Porch plan")
+	// ErrEvaluate is returned when the HCL configuration cannot be evaluated.
+	ErrEvaluate = errors.New("failed to evaluate the HCL configuration")
 )
 
-// RunPorchPlan executes the Porch plan by running the configuration and collecting workflow blocks.
-func RunPorchPlan(c *PorchConfig) (*PorchPlan, error) {
+// Evaluate evaluates the configuration with golden and collects its workflow blocks.
+// It runs nothing: the workflows are compiled into a porch plan by config.CompileHCL.
+func Evaluate(c *PorchConfig) (*EvaluatedConfig, error) {
 	err := c.RunPlan()
 	if err != nil {
-		return nil, errors.Join(ErrRunPlan, err)
+		return nil, errors.Join(ErrEvaluate, err)
 	}
 
-	plan := newPlan(c)
+	ec := &EvaluatedConfig{c: c}
 	for _, rb := range golden.Blocks[*WorkflowBlock](c) {
-		plan.addWorkflow(rb)
+		ec.addWorkflow(rb)
 	}
 
-	return plan, nil
+	return ec, nil
 }
 
-func newPlan(c *PorchConfig) *PorchPlan {
-	return &PorchPlan{
-		c: c,
-	}
-}
-
-// PorchPlan represents a plan in the Porch configuration, containing workflow blocks.
-type PorchPlan struct {
+// EvaluatedConfig is an HCL configuration after evaluation: its workflow blocks, with every
+// expression evaluated.
+type EvaluatedConfig struct {
 	Workflows []*WorkflowBlock
 	c         *PorchConfig
 	mu        sync.Mutex
 }
 
-func (p *PorchPlan) addWorkflow(c *WorkflowBlock) {
+func (p *EvaluatedConfig) addWorkflow(c *WorkflowBlock) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 

@@ -57,7 +57,7 @@ commands:
 			BaseCommand: runbatch.NewBaseCommand("Test Parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -73,11 +73,6 @@ commands:
 
 		// Check that we have the correct number of commands
 		assert.Len(t, parallelBatch.Commands, 2)
-
-		// Check that each command has the parallel batch as parent
-		for i, cmd := range parallelBatch.Commands {
-			assert.Equal(t, parallelBatch, cmd.GetParent(), "Command %d should have parallel batch as parent", i)
-		}
 	})
 
 	t.Run("empty commands list", func(t *testing.T) {
@@ -94,7 +89,7 @@ commands: []
 			BaseCommand: runbatch.NewBaseCommand("Test Parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -128,7 +123,7 @@ commands:
 			BaseCommand: runbatch.NewBaseCommand("Test Parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -156,7 +151,7 @@ commands:
 			BaseCommand: runbatch.NewBaseCommand("Test Parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -184,7 +179,7 @@ commands: [
 			BaseCommand: runbatch.NewBaseCommand("Test Parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		assert.Nil(t, runnable)
 		require.Error(t, err)
 		require.ErrorIs(t, err, commands.ErrYamlUnmarshal)
@@ -208,7 +203,7 @@ commands:
 			BaseCommand: runbatch.NewBaseCommand("Test Parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		assert.Nil(t, runnable)
 		require.Error(t, err)
 
@@ -234,7 +229,7 @@ commands:
 			BaseCommand: runbatch.NewBaseCommand("Test Parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		assert.Nil(t, runnable)
 		require.Error(t, err)
 		require.ErrorIs(t, err, commands.ErrFailedToCreateRunnable)
@@ -260,7 +255,7 @@ commands:
 		}
 
 		// First verify this normally works
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 	})
@@ -280,7 +275,7 @@ func TestCommander_Interface(t *testing.T) {
 		}
 
 		// Verify the method exists and has correct signature
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, []byte(`
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, []byte(`
 type: parallel
 name: "Test"
 commands: []
@@ -339,7 +334,7 @@ commands:
 			BaseCommand: runbatch.NewBaseCommand("Test Parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -373,7 +368,7 @@ commands:
 			BaseCommand: runbatch.NewBaseCommand("Test Parent", t.TempDir(), runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 

@@ -58,7 +58,7 @@ workflow "enhanced_build" {
 	config, err := BuildPorchConfig(context.Background(), "/", "", nil)
 	require.NoError(t, err)
 
-	plan, err := RunPorchPlan(config)
+	plan, err := Evaluate(config)
 	require.NoError(t, err)
 	assert.Len(t, plan.Workflows, 1)
 	assert.Len(t, plan.Workflows[0].Commands, 1)
@@ -122,7 +122,7 @@ workflow "enhanced_build" {
 	config, err := BuildPorchConfig(context.Background(), "/", "", nil)
 	require.NoError(t, err)
 
-	plan, err := RunPorchPlan(config)
+	plan, err := Evaluate(config)
 	require.NoError(t, err)
 	assert.Len(t, plan.Workflows, 1)
 	assert.Len(t, plan.Workflows[0].Commands, 3)
@@ -183,7 +183,7 @@ workflow "enhanced_build" {
 	config, err := BuildPorchConfig(context.Background(), "/", "", nil)
 	require.NoError(t, err)
 
-	plan, err := RunPorchPlan(config)
+	plan, err := Evaluate(config)
 	require.NoError(t, err)
 	assert.Len(t, plan.Workflows, 1)
 	workflow := plan.Workflows[0]
@@ -232,7 +232,7 @@ workflow "fe" {
 	config, err := BuildPorchConfig(context.Background(), "/", "", nil)
 	require.NoError(t, err)
 
-	plan, err := RunPorchPlan(config)
+	plan, err := Evaluate(config)
 	require.NoError(t, err)
 	require.Len(t, plan.Workflows, 1)
 	require.Len(t, plan.Workflows[0].Commands, 1)
@@ -266,7 +266,7 @@ workflow "w" {
 	config, err := BuildPorchConfig(context.Background(), "/", "", nil)
 	require.NoError(t, err)
 
-	plan, err := RunPorchPlan(config)
+	plan, err := Evaluate(config)
 	require.NoError(t, err)
 	require.Len(t, plan.Workflows, 2)
 
@@ -329,7 +329,7 @@ workflow "graph" {
 	config, err := BuildPorchConfig(context.Background(), "/", "", nil)
 	require.NoError(t, err)
 
-	plan, err := RunPorchPlan(config)
+	plan, err := Evaluate(config)
 	require.NoError(t, err)
 	require.Len(t, plan.Workflows, 1)
 

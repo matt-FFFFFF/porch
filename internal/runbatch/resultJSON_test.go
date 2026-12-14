@@ -218,14 +218,6 @@ func TestRun_RecordsTimes(t *testing.T) {
 		},
 	}
 
-	for _, c := range batch.Commands {
-		c.SetParent(batch)
-	}
-
-	for _, c := range batch.Commands[0].(*ParallelBatch).Commands {
-		c.SetParent(batch.Commands[0])
-	}
-
 	res := batch.Run(context.Background())
 	require.Len(t, res, 1)
 

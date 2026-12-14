@@ -37,7 +37,7 @@ commands:
     timeout: 30s
 `)
 
-	r, err := NewCommander().CreateFromYaml(context.Background(), testRegistry, payload, lifecycleParent(t))
+	r, err := commands.CreateYAML(context.Background(), NewCommander(), testRegistry, payload, lifecycleParent(t))
 	require.NoError(t, err)
 
 	pb, ok := r.(*runbatch.ParallelBatch)
@@ -62,7 +62,7 @@ commands:
     command_line: echo hi
 `)
 
-	r, err := NewCommander().CreateFromYaml(context.Background(), testRegistry, payload, lifecycleParent(t))
+	r, err := commands.CreateYAML(context.Background(), NewCommander(), testRegistry, payload, lifecycleParent(t))
 	require.NoError(t, err)
 
 	pb := r.(*runbatch.ParallelBatch) //nolint:forcetypeassert
@@ -92,7 +92,9 @@ func TestCommander_LifecycleFields_YAMLInvalid(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, err := NewCommander().CreateFromYaml(context.Background(), testRegistry, []byte(tc.yaml), lifecycleParent(t))
+			_, err := commands.CreateYAML(
+				context.Background(), NewCommander(), testRegistry, []byte(tc.yaml), lifecycleParent(t),
+			)
 			require.ErrorIs(t, err, tc.wantErr)
 		})
 	}
@@ -108,7 +110,7 @@ func TestCommander_LifecycleFields_HCL(t *testing.T) {
 		FailFast:    &failFast,
 	}
 
-	r, err := NewCommander().CreateFromHcl(context.Background(), &mockCommanderFactory{}, block, lifecycleParent(t))
+	r, err := commands.CreateHCL(context.Background(), NewCommander(), &mockCommanderFactory{}, block, lifecycleParent(t))
 	require.NoError(t, err)
 
 	pb := r.(*runbatch.ParallelBatch) //nolint:forcetypeassert
@@ -119,11 +121,11 @@ func TestCommander_LifecycleFields_HCL(t *testing.T) {
 }
 
 func TestCommander_LifecycleFields_HCLInvalid(t *testing.T) {
-	_, err := NewCommander().CreateFromHcl(context.Background(), &mockCommanderFactory{},
+	_, err := commands.CreateHCL(context.Background(), NewCommander(), &mockCommanderFactory{},
 		&hcl.CommandBlock{Type: commandType, Name: "x", Timeout: "nope"}, lifecycleParent(t))
 	require.ErrorIs(t, err, commands.ErrInvalidTimeout)
 
-	_, err = NewCommander().CreateFromHcl(context.Background(), &mockCommanderFactory{},
+	_, err = commands.CreateHCL(context.Background(), NewCommander(), &mockCommanderFactory{},
 		&hcl.CommandBlock{Type: commandType, Name: "x", MaxParallel: -2}, lifecycleParent(t))
 	require.ErrorIs(t, err, commands.ErrInvalidMaxParallel)
 }

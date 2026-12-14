@@ -90,14 +90,14 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 	rep := c.GetProgressReporter()
 
 	if runtime.GOOS == goosWindows {
-		res := stoppedResultFor(c, ResultStatusError, ErrServiceUnsupported)
+		res := stoppedResultFor(ctx, c, ResultStatusError, ErrServiceUnsupported)
 		ReportExecutionComplete(ctx, rep, c.GetLabel(), Results{res}, "", "Service failed: "+c.GetLabel())
 
 		return Results{res}
 	}
 
 	if reason := notStartedReason(ctx); reason != nil {
-		res := stoppedResultFor(c, statusForStopCause(reason), reason)
+		res := stoppedResultFor(ctx, c, statusForStopCause(reason), reason)
 		ReportExecutionComplete(ctx, rep, c.GetLabel(), Results{res}, "", "Service stopped before it started")
 
 		return Results{res}
@@ -109,7 +109,7 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 
 	res := &Result{
 		Label: c.Label,
-		Cwd:   c.GetCwd(),
+		Cwd:   cwdFor(ctx, c),
 		Type:  c.GetType(),
 	}
 
@@ -253,7 +253,7 @@ func (c *ServiceCommand) start(
 	stdin, closeStdin := childStdin()
 
 	ps, err := os.StartProcess(c.Path, slices.Concat([]string{filepath.Base(c.Path)}, c.Args), &os.ProcAttr{
-		Dir:   c.GetCwd(),
+		Dir:   cwdFor(ctx, c),
 		Env:   env,
 		Files: []*os.File{stdin, wOut, wErr},
 		Sys:   sysProcAttr(),
@@ -433,7 +433,7 @@ func (c *ServiceCommand) probe(ctx context.Context, env []string, opts *RunOptio
 
 	defer opts.allServices.probes.Done()
 
-	return runProbe(ctx, c.Ready, c.GetCwd(), env, opts.Masks)
+	return runProbe(ctx, c.Ready, cwdFor(ctx, c), env, opts.Masks)
 }
 
 // runProbe runs one readiness check in its own process group and returns its exit code and the

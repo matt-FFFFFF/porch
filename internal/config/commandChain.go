@@ -10,6 +10,7 @@ import (
 
 	"github.com/goccy/go-yaml"
 	"github.com/matt-FFFFFF/porch/internal/commands"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 )
 
@@ -47,7 +48,59 @@ type CommandGroup struct {
 	Commands    []any  `yaml:"commands" json:"commands" docdesc:"List of commands in this group"`
 }
 
-// BuildFromYAML creates a runnable from YAML configuration.
+// CompileYAML compiles a YAML configuration into a plan. The configuration is decoded strictly:
+// a field porch does not know is an error.
+func CompileYAML(ctx context.Context, factory commands.CommanderFactory, yamlData []byte) (*plan.Plan, error) {
+	var def Definition
+	if err := yaml.UnmarshalWithOptions(yamlData, &def, yaml.Strict()); err != nil {
+		var ufe *yaml.UnknownFieldError
+		if errors.As(err, &ufe) {
+			return nil, fmt.Errorf("%w: %w: %v", ErrInvalidYaml, commands.ErrUnknownField, err)
+		}
+
+		return nil, fmt.Errorf("%w: %v", ErrInvalidYaml, err)
+	}
+
+	if len(def.Commands) == 0 {
+		return nil, ErrNoCommands
+	}
+
+	// Add command groups to the factory
+	for _, group := range def.CommandGroups {
+		factory.AddCommandGroup(group.Name, group.Commands)
+	}
+
+	// Validate command groups for circular dependencies
+	if err := validateCommandGroups(ctx, factory, def.CommandGroups); err != nil {
+		return nil, err
+	}
+
+	// The top-level commands are in a batch with the definition's metadata: a graph when any of
+	// them uses depends_on, otherwise a serial batch.
+	root := newRootNode(def.Name, yamlCommandsUseDependsOn(def.Commands))
+
+	if err := commands.CompileYAMLChildren(ctx, factory, root, def.Commands); err != nil {
+		var ce *commands.ChildError
+		if errors.As(err, &ce) {
+			if ctx.Err() != nil {
+				return nil, fmt.Errorf("%w: cancelled while processing command %d", ErrConfigurationTimeout, ce.Index)
+			}
+
+			return nil, fmt.Errorf("failed to create runnable for command %d: %w", ce.Index, ce.Err)
+		}
+
+		return nil, err //nolint:wrapcheck // describes the command
+	}
+
+	p, err := plan.Finalize(def.Name, def.Mask, root)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrConfigBuild, err)
+	}
+
+	return p, nil
+}
+
+// BuildFromYAML creates a runnable from YAML configuration: it compiles the plan and builds it.
 func BuildFromYAML(ctx context.Context, factory commands.CommanderFactory, yamlData []byte) (runbatch.Runnable, error) {
 	res, err := BuildFromYAMLWithResult(ctx, factory, yamlData)
 	if err != nil {
@@ -61,97 +114,46 @@ func BuildFromYAML(ctx context.Context, factory commands.CommanderFactory, yamlD
 func BuildFromYAMLWithResult(
 	ctx context.Context, factory commands.CommanderFactory, yamlData []byte,
 ) (YAMLBuildResult, error) {
-	var def Definition
-	if err := yaml.Unmarshal(yamlData, &def); err != nil {
-		return YAMLBuildResult{}, fmt.Errorf("%w: %v", ErrInvalidYaml, err)
-	}
-
-	if len(def.Commands) == 0 {
-		return YAMLBuildResult{}, ErrNoCommands
-	}
-
-	rb, err := buildFromDefinition(ctx, factory, &def)
+	p, err := CompileYAML(ctx, factory, yamlData)
 	if err != nil {
 		return YAMLBuildResult{}, err
 	}
 
-	return YAMLBuildResult{Runnable: rb, MaskEnv: def.Mask}, nil
+	rb, err := commands.FromPlan(ctx, p, factory)
+	if err != nil {
+		return YAMLBuildResult{}, fmt.Errorf("%w: %w", ErrConfigBuild, err)
+	}
+
+	return YAMLBuildResult{Runnable: rb, MaskEnv: p.MaskEnv}, nil
 }
 
-func buildFromDefinition(
-	ctx context.Context, factory commands.CommanderFactory, def *Definition,
-) (runbatch.Runnable, error) {
-	// Add command groups to the factory
-	for _, group := range def.CommandGroups {
-		factory.AddCommandGroup(group.Name, group.Commands)
-	}
-
-	// Validate command groups for circular dependencies
-	if err := validateCommandGroups(ctx, factory, def.CommandGroups); err != nil {
-		return nil, err
-	}
-
-	runnables := make([]runbatch.Runnable, 0, len(def.Commands))
-
-	// Wrap in a batch with the definition's metadata: a graph when any top-level command
-	// uses depends_on, otherwise a serial batch.
-	topLevelCommand := newTopLevelBatch(def.Name, yamlCommandsUseDependsOn(def.Commands))
-
-	for i, cmd := range def.Commands {
-		// Check for context cancellation during command processing
-		select {
-		case <-ctx.Done():
-			return nil, fmt.Errorf("%w: cancelled while processing command %d", ErrConfigurationTimeout, i)
-		default:
-		}
-
-		// Convert the command to YAML and then process it
-		cmdYAML, err := yaml.Marshal(cmd)
-		if err != nil {
-			return nil, fmt.Errorf("failed to marshal command %d: %w", i, err)
-		}
-
-		runnable, err := factory.CreateRunnableFromYAML(ctx, cmdYAML, topLevelCommand)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create runnable for command %d: %w", i, err)
-		}
-
-		runnable.SetParent(topLevelCommand)
-		runnables = append(runnables, runnable)
-	}
-
-	if err := setTopLevelCommands(topLevelCommand, runnables); err != nil {
-		return nil, err
-	}
-
-	return topLevelCommand, nil
-}
-
-// newTopLevelBatch returns the batch that holds the top-level commands of a configuration or workflow:
-// a graph batch when graph is true, otherwise a serial batch.
-func newTopLevelBatch(label string, graph bool) runbatch.Runnable {
-	base := runbatch.NewBaseCommand(label, ".", runbatch.RunOnAlways, nil, nil)
+// newRootNode returns the batch that holds the top-level commands of a configuration or workflow:
+// a graph when graph is true, otherwise a serial batch.
+func newRootNode(label string, graph bool) *plan.Node {
+	typ := plan.TypeSerial
 	if graph {
-		return &runbatch.GraphBatch{BaseCommand: base}
+		typ = plan.TypeGraph
 	}
 
-	return &runbatch.SerialBatch{BaseCommand: base}
+	return &plan.Node{
+		Type:   typ,
+		Label:  label,
+		Cwd:    ".",
+		CwdRel: ".",
+		RunsOn: runbatch.RunOnAlways.String(),
+		Spec:   &plan.BatchSpec{},
+	}
 }
 
-// setTopLevelCommands sets the children of a batch made by newTopLevelBatch,
-// and validates the dependencies of a graph.
-func setTopLevelCommands(batch runbatch.Runnable, children []runbatch.Runnable) error {
-	switch b := batch.(type) {
-	case *runbatch.GraphBatch:
-		b.Commands = children
-		if err := b.Validate(); err != nil {
-			return fmt.Errorf("%w: %w", ErrConfigBuild, err)
-		}
-	case *runbatch.SerialBatch:
-		b.Commands = children
+// Combine returns the plan that runs several plans one after another, as several -f flags do:
+// one plan is returned as it is.
+func Combine(plans ...*plan.Plan) (*plan.Plan, error) {
+	p, err := plan.Combine(aggregateWorkflowLabel, plans...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrConfigBuild, err)
 	}
 
-	return nil
+	return p, nil
 }
 
 // yamlCommandsUseDependsOn reports whether any of the YAML commands sets depends_on.

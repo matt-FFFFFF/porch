@@ -11,10 +11,10 @@ import (
 	"slices"
 	"time"
 
-	"github.com/goccy/go-yaml"
 	"github.com/matt-FFFFFF/porch/internal/commands"
 	"github.com/matt-FFFFFF/porch/internal/commands/shellcommand"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/matt-FFFFFF/porch/internal/schema"
 )
@@ -43,121 +43,132 @@ func NewCommander() *Commander {
 	return &Commander{schemaGenerator: schema.NewBaseSchemaGenerator()}
 }
 
-// CreateFromYaml creates a new runnable command and implements the commands.Commander interface.
-func (c *Commander) CreateFromYaml(
-	ctx context.Context,
-	_ commands.CommanderFactory,
-	payload []byte,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
+// CompileYAML compiles a service command and implements the commands.Commander interface.
+func (c *Commander) CompileYAML(
+	ctx context.Context, _ commands.CommanderFactory, payload []byte, scope plan.Scope,
+) (*plan.Node, error) {
 	def := new(Definition)
-	if err := yaml.Unmarshal(payload, def); err != nil {
-		return nil, errors.Join(commands.ErrYamlUnmarshal, err)
+	if err := commands.DecodeYAML(payload, def); err != nil {
+		return nil, err //nolint:wrapcheck // DecodeYAML describes the error
 	}
 
 	if def.Timeout != "" {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), ErrTimeoutNotAllowed)
 	}
 
-	base, err := def.ToBaseCommand(ctx, parent)
+	node, err := def.ToNode(ctx, commandType, scope)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	var ready *readySpec
+	spec := &plan.ServiceSpec{CommandLine: def.CommandLine, OutputFile: def.OutputFile}
 	if def.Ready != nil {
-		ready = &readySpec{
-			commandLine:      def.Ready.CommandLine,
-			interval:         def.Ready.Interval,
-			timeout:          def.Ready.Timeout,
-			successExitCodes: def.Ready.SuccessExitCodes,
+		spec.Ready = &plan.ReadySpec{
+			CommandLine:      def.Ready.CommandLine,
+			Interval:         def.Ready.Interval,
+			Timeout:          def.Ready.Timeout,
+			SuccessExitCodes: slices.Clone(def.Ready.SuccessExitCodes),
 		}
 	}
 
-	return newService(ctx, base, def.CommandLine, def.OutputFile, ready)
+	return withSpec(node, spec)
 }
 
-// CreateFromHcl creates a new runnable command from an HCL command block
-// and implements the commands.Commander interface.
-func (c *Commander) CreateFromHcl(
-	ctx context.Context,
-	_ commands.CommanderFactory,
-	hclCommand *hcl.CommandBlock,
-	parent runbatch.Runnable,
-) (runbatch.Runnable, error) {
+// CompileHCL compiles a service command block and implements the commands.Commander interface.
+func (c *Commander) CompileHCL(
+	ctx context.Context, _ commands.CommanderFactory, hclCommand *hcl.CommandBlock, scope plan.Scope,
+) (*plan.Node, error) {
 	if hclCommand.Timeout != "" {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), ErrTimeoutNotAllowed)
 	}
 
-	base, err := commands.HclCommandToBaseCommand(ctx, hclCommand, parent)
+	node, err := commands.HclCommandToNode(ctx, hclCommand, scope)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	var ready *readySpec
+	spec := &plan.ServiceSpec{CommandLine: hclCommand.CommandLine, OutputFile: hclCommand.OutputFile}
 	if hclCommand.Ready != nil {
-		ready = &readySpec{
-			commandLine:      hclCommand.Ready.CommandLine,
-			interval:         hclCommand.Ready.Interval,
-			timeout:          hclCommand.Ready.Timeout,
-			successExitCodes: hclCommand.Ready.SuccessExitCodes,
+		spec.Ready = &plan.ReadySpec{
+			CommandLine:      hclCommand.Ready.CommandLine,
+			Interval:         hclCommand.Ready.Interval,
+			Timeout:          hclCommand.Ready.Timeout,
+			SuccessExitCodes: slices.Clone(hclCommand.Ready.SuccessExitCodes),
 		}
 	}
 
-	return newService(ctx, base, hclCommand.CommandLine, hclCommand.OutputFile, ready)
+	return withSpec(node, spec)
 }
 
-// readySpec is a readiness check as written in YAML or HCL.
-type readySpec struct {
-	commandLine      string
-	interval         string
-	timeout          string
-	successExitCodes []int
-}
-
-// newService builds the ServiceCommand, running the service and its check through the shell.
-func newService(
-	ctx context.Context, base *runbatch.BaseCommand, commandLine, outputFile string, ready *readySpec,
-) (*runbatch.ServiceCommand, error) {
-	if commandLine == "" {
+// withSpec validates the service spec and sets it on the node.
+func withSpec(node *plan.Node, spec *plan.ServiceSpec) (*plan.Node, error) {
+	if spec.CommandLine == "" {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), ErrEmptyCommandLine)
 	}
 
-	path, args := shellcommand.ShellArgs(ctx, commandLine)
+	if spec.Ready != nil {
+		if spec.Ready.CommandLine == "" {
+			return nil, errors.Join(commands.NewErrCommandCreate(commandType), fmt.Errorf("ready: %w", ErrEmptyCommandLine))
+		}
+
+		if _, err := parseDuration("ready.interval", spec.Ready.Interval); err != nil {
+			return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+		}
+
+		if _, err := parseDuration("ready.timeout", spec.Ready.Timeout); err != nil {
+			return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+		}
+	}
+
+	node.Spec = spec
+
+	return node, nil
+}
+
+// Build builds the ServiceCommand of a service node, running the service and its check through
+// the shell, and implements the commands.Commander interface.
+func (c *Commander) Build(ctx context.Context, node plan.Node, _ []runbatch.Runnable) (runbatch.Runnable, error) {
+	spec, ok := node.Spec.(*plan.ServiceSpec)
+	if !ok {
+		return nil, fmt.Errorf("%w: node %s has no service spec", commands.ErrFailedToCreateRunnable, node.ID)
+	}
+
+	base, err := commands.BaseFromNode(node)
+	if err != nil {
+		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
+	}
+
+	path, args := shellcommand.ShellArgs(ctx, spec.CommandLine)
 
 	svc := &runbatch.ServiceCommand{
 		BaseCommand: base,
 		Path:        path,
 		Args:        args,
-		OutputFile:  outputFile,
+		OutputFile:  spec.OutputFile,
 	}
 
-	if ready == nil {
+	if spec.Ready == nil {
 		return svc, nil
 	}
 
-	if ready.commandLine == "" {
-		return nil, errors.Join(commands.NewErrCommandCreate(commandType), fmt.Errorf("ready: %w", ErrEmptyCommandLine))
-	}
-
-	interval, err := parseDuration("ready.interval", ready.interval)
+	interval, err := parseDuration("ready.interval", spec.Ready.Interval)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	timeout, err := parseDuration("ready.timeout", ready.timeout)
+	timeout, err := parseDuration("ready.timeout", spec.Ready.Timeout)
 	if err != nil {
 		return nil, errors.Join(commands.NewErrCommandCreate(commandType), err)
 	}
 
-	probePath, probeArgs := shellcommand.ShellArgs(ctx, ready.commandLine)
+	probePath, probeArgs := shellcommand.ShellArgs(ctx, spec.Ready.CommandLine)
 
 	svc.Ready = &runbatch.ReadinessCheck{
 		Path:             probePath,
 		Args:             probeArgs,
 		Interval:         interval,
 		Timeout:          timeout,
-		SuccessExitCodes: slices.Clone(ready.successExitCodes),
+		SuccessExitCodes: slices.Clone(spec.Ready.SuccessExitCodes),
 	}
 
 	return svc, nil

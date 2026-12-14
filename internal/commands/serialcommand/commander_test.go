@@ -51,7 +51,7 @@ commands:
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -67,11 +67,6 @@ commands:
 
 		// Check that we have the correct number of commands
 		assert.Len(t, serialBatch.Commands, 2)
-
-		// Check that each command has the serial batch as parent
-		for i, cmd := range serialBatch.Commands {
-			assert.Equal(t, serialBatch, cmd.GetParent(), "Command %d should have serial batch as parent", i)
-		}
 	})
 
 	t.Run("empty commands list", func(t *testing.T) {
@@ -87,7 +82,7 @@ commands: []
 			BaseCommand: runbatch.NewBaseCommand("Parent Command", "/parent", runbatch.RunOnAlways, nil, nil),
 		}
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, parent)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, parent)
 		require.NoError(t, err)
 		require.NotNil(t, runnable)
 
@@ -117,9 +112,7 @@ commands:
     command_line: "echo outer"
 `)
 
-		runnable, err := commander.CreateFromYaml(
-			ctx,
-			testRegistry,
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry,
 			yamlPayload,
 			runbatch.NewBaseCommand(
 				"Nested Serial Command",
@@ -152,7 +145,7 @@ commands:
     command_line: "echo test"
 `)
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, runbatch.NewBaseCommand(
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, runbatch.NewBaseCommand(
 			"Minimal Command",
 			t.TempDir(),
 			runbatch.RunOnAlways,
@@ -182,7 +175,7 @@ commands: [
   invalid yaml structure
 `)
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, runbatch.NewBaseCommand(
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, runbatch.NewBaseCommand(
 			"Test Command",
 			t.TempDir(),
 			runbatch.RunOnAlways,
@@ -208,7 +201,7 @@ commands:
     command_line: "echo test"
 `)
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, nil)
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, nil)
 		assert.Nil(t, runnable)
 		require.Error(t, err)
 
@@ -230,7 +223,7 @@ commands:
     some_field: "value"
 `)
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, runbatch.NewBaseCommand(
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, runbatch.NewBaseCommand(
 			"Test Command",
 			t.TempDir(),
 			runbatch.RunOnAlways,
@@ -258,7 +251,7 @@ commands:
 `)
 
 		// First verify this normally works
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, runbatch.NewBaseCommand(
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, runbatch.NewBaseCommand(
 			"Test Command",
 			t.TempDir(),
 			runbatch.RunOnAlways,
@@ -280,7 +273,7 @@ func TestCommander_Interface(t *testing.T) {
 		ctx := context.Background()
 
 		// Verify the method exists and has correct signature
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, []byte(`
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, []byte(`
 type: serial
 name: "Test"
 commands: []
@@ -335,10 +328,9 @@ commands:
     working_directory: "/tmp"
   - type: "copycwdtotemp"
     name: "Copy Command"
-    cwd: "."
 `)
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, runbatch.NewBaseCommand(
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, runbatch.NewBaseCommand(
 			"Parent",
 			t.TempDir(),
 			runbatch.RunOnAlways,
@@ -374,7 +366,7 @@ commands:
       CHI§LD_VAR: "child_value"
 `)
 
-		runnable, err := commander.CreateFromYaml(ctx, testRegistry, yamlPayload, runbatch.NewBaseCommand(
+		runnable, err := commands.CreateYAML(ctx, commander, testRegistry, yamlPayload, runbatch.NewBaseCommand(
 			"Parent",
 			t.TempDir(),
 			runbatch.RunOnAlways,

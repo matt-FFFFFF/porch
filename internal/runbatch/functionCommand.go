@@ -96,10 +96,8 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 		}
 		res.markTimes(start)
 
-		rep := f.GetProgressReporter()
-		reportStartedAt(rep, f.GetLabel(), f.GetType(), start)
-		ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res},
-			fmt.Sprintf("Function command '%s' completed", fullLabel), "")
+		reportStartedAt(f, start)
+		reportFinished(ctx, f, Results{res})
 
 		return Results{res}
 	}
@@ -115,7 +113,7 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 	rep := f.GetProgressReporter()
 
 	if rep != nil {
-		ReportCommandStarted(rep, f.GetLabel(), f.GetType())
+		reportStarted(f)
 	}
 
 	// Run the function in a goroutine and handle potential panics
@@ -189,8 +187,7 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 			res = stoppedResult(ctx, f)
 			res.markTimes(start)
 
-			ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res}, "",
-				fmt.Sprintf("Function command '%s' stopped", fullLabel))
+			reportFinished(ctx, f, Results{res})
 
 			return Results{res}
 		}
@@ -216,8 +213,7 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 		res.Label = f.Label
 		res.markTimes(start)
 
-		ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res}, "",
-			fmt.Sprintf("Function command '%s' stopped", fullLabel))
+		reportFinished(ctx, f, Results{res})
 
 		return Results{res}
 	}
@@ -225,10 +221,7 @@ func (f *FunctionCommand) Run(ctx context.Context) Results {
 	res.markTimes(start)
 
 	if rep != nil {
-		ReportExecutionComplete(ctx, rep, f.GetLabel(), Results{res},
-			fmt.Sprintf("Function command '%s' completed", fullLabel),
-			fmt.Sprintf("Function command '%s' failed", fullLabel),
-		)
+		reportFinished(ctx, f, Results{res})
 	}
 
 	logger.Debug("Function command completed", "status", res.Status, "newCwd", res.newCwd)

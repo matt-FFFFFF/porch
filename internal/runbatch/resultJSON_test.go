@@ -152,8 +152,10 @@ func TestJSONSchemaShared(t *testing.T) {
 			buf := &bytes.Buffer{}
 			rep := progress.NewJSONLReporter(buf)
 			r := &Result{Label: "x", Type: OSCommandType, Status: status, Duration: 42 * time.Millisecond}
+			cmd := &OSCommand{BaseCommand: NewBaseCommand("x", ".", RunOnAlways, nil, nil)}
+			cmd.SetProgressReporter(rep)
 
-			ReportExecutionComplete(context.Background(), rep, "x", Results{r}, "ok", "failed")
+			reportFinished(context.Background(), cmd, Results{r})
 
 			var ev progress.JSONEvent
 			require.NoError(t, json.Unmarshal(buf.Bytes(), &ev))
@@ -166,7 +168,9 @@ func TestJSONSchemaShared(t *testing.T) {
 	}
 
 	buf := &bytes.Buffer{}
-	ReportSkipped(progress.NewJSONLReporter(buf), &Result{Label: "s", Status: ResultStatusSkipped}, "skipped")
+	skipped := &OSCommand{BaseCommand: NewBaseCommand("s", ".", RunOnAlways, nil, nil)}
+	skipped.SetProgressReporter(progress.NewJSONLReporter(buf))
+	reportSkipped(skipped, &Result{Label: "s", Status: ResultStatusSkipped}, "skipped")
 
 	var ev progress.JSONEvent
 	require.NoError(t, json.Unmarshal(buf.Bytes(), &ev))

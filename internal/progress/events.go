@@ -7,78 +7,113 @@ import (
 	"time"
 )
 
-// Event represents a real-time update from command execution.
-// Events are emitted throughout the command lifecycle to provide
-// real-time feedback for TUI and other monitoring systems.
+// Event is a typed update about one node of a run: a command or a batch.
+// Every event names its node by NodeID, which is unique in the run, and carries the label path
+// for display. Which payload fields are set depends on Kind.
 type Event struct {
-	CommandPath  []string  // Hierarchical path to command (e.g., ["Build", "Quality Checks", "Unit Tests"])
-	Type         EventType // Event type indicating what happened
-	Message      string    // Human-readable status message
-	Timestamp    time.Time // When the event occurred
-	RunnableType string    // Type of the runnable the event is about, e.g. "SerialBatch"
-	// NodeIDs tells apart siblings with the same label: NodeIDs[i] identifies the run of
-	// CommandPath[i+1]. It is set by the reporters that add to the path, and may be shorter than
-	// CommandPath when the event did not pass through them.
-	NodeIDs []uint64
-	// NodeID is the plan node ID (see plan.Node.ID) of the command or batch the event is about,
-	// or empty when it was not built from a plan. Unlike CommandPath it is unique in a run.
+	// Kind says what happened.
+	Kind Kind
+	// NodeID identifies the command or batch (see plan.Node.ID). It is unique in a run: commands
+	// that were not built from a plan get a generated ID.
 	NodeID string
-	Data   EventData // Type-specific data
+	// LabelPath is the label of every node from the root of the run down to this one.
+	LabelPath []string
+	// RunnableType is the type of the runnable, e.g. "SerialBatch".
+	RunnableType string
+	// Time is when it happened.
+	Time time.Time
+
+	// Status is the result status, using the same strings as the results, e.g. "timed-out".
+	// Set for KindSkipped and KindFinished.
+	Status string
+	// ExitCode is the exit code. Set for KindFinished.
+	ExitCode int
+	// Err is the error the command or batch finished with, if any. Set for KindFinished.
+	Err error
+	// Diagnostic is the first line of a failed command's stderr, masked, if it wrote any.
+	// Set for KindFinished.
+	Diagnostic string
+	// Reason says why the node was skipped. Set for KindSkipped.
+	Reason string
+	// Duration is how long the node ran, zero if it never started. Set for KindFinished.
+	Duration time.Duration
+	// Cwd is the working directory, if known. Set for KindSkipped, KindReady and KindFinished.
+	Cwd string
+
+	// Stream is the stream a chunk of output was written to. Set for KindOutput.
+	Stream Stream
+	// Chunk is a piece of output, as written (ANSI sequences included). Set for KindOutput.
+	Chunk string
+
+	// Items are the nodes made at run time for the node, one per item of a foreach.
+	// Set for KindExpanded.
+	Items []Item
 }
 
-// EventType represents the type of progress event.
-type EventType int
+// Kind is the kind of an event.
+type Kind int
 
 const (
-	// EventStarted indicates a command has begun execution.
-	EventStarted EventType = iota
-	// EventProgress indicates general progress information.
-	EventProgress
-	// EventCompleted indicates successful completion.
-	EventCompleted
-	// EventFailed indicates the command failed.
-	EventFailed
-	// EventSkipped indicates the command was skipped due to conditions.
-	EventSkipped
-	// EventCancelled indicates the command was stopped, or never started, because porch cancelled it.
-	EventCancelled
+	// KindStarted means the node started.
+	KindStarted Kind = iota
+	// KindReady means a service is ready. Its node finishes later, when the service stops.
+	KindReady
+	// KindOutput carries a chunk of a command's output.
+	KindOutput
+	// KindSkipped means the node was skipped and did not run.
+	KindSkipped
+	// KindFinished means the node finished: it succeeded, failed, timed out or was cancelled,
+	// as Status says. A node cancelled before it started finishes without starting.
+	KindFinished
+	// KindExpanded lists the nodes a foreach made at run time, one per item.
+	KindExpanded
 )
 
-// String implements the Stringer interface for EventType.
-func (et EventType) String() string {
-	switch et {
-	case EventStarted:
+// String implements the Stringer interface for Kind.
+func (k Kind) String() string {
+	switch k {
+	case KindStarted:
 		return "started"
-	case EventProgress:
-		return "progress"
-	case EventCompleted:
-		return "completed"
-	case EventFailed:
-		return "failed"
-	case EventSkipped:
+	case KindReady:
+		return "ready"
+	case KindOutput:
+		return "output"
+	case KindSkipped:
 		return "skipped"
-	case EventCancelled:
-		return "cancelled"
+	case KindFinished:
+		return "finished"
+	case KindExpanded:
+		return "expanded"
 	default:
 		return "unknown"
 	}
 }
 
-// EventData contains type-specific information for progress events.
-type EventData struct {
-	// For EventOutput
-	OutputLine string // The actual output line
-	IsStderr   bool   // True if this is stderr output
+// Stream is the output stream of a chunk.
+type Stream int
 
-	// For EventCompleted/EventFailed/EventCancelled/EventSkipped
-	ExitCode int           // Command exit code
-	Error    error         // Error if the command failed
-	Status   string        // Status of the result, using the same strings as the results, e.g. "timed-out"
-	Duration time.Duration // How long the command or batch ran, zero if unknown
-	Cwd      string        // Working directory of the command or batch, if known
+const (
+	// Stdout is standard output.
+	Stdout Stream = iota
+	// Stderr is standard error.
+	Stderr
+)
 
-	// For EventProgress
-	ProgressMessage string // Additional progress information
+// String implements the Stringer interface for Stream.
+func (s Stream) String() string {
+	if s == Stderr {
+		return "stderr"
+	}
+
+	return "stdout"
+}
+
+// Item is a node made at run time for one item of a foreach.
+type Item struct {
+	// NodeID is the ID of the item's node: the foreach's ID and the item's index, joined by "/".
+	NodeID string
+	// Label is the label of the item's node, e.g. "[dir1]".
+	Label string
 }
 
 // Reporter is the interface for sending progress events.

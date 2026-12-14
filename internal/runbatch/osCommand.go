@@ -115,8 +115,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	if err != nil {
 		res := stoppedResultFor(ctx, c, statusForStopCause(err), err)
 		logger.Debug("command not started while waiting for a process slot", "error", res.Error)
-		ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
-			"", "Command stopped before it started")
+		reportFinished(ctx, c, Results{res})
 
 		return Results{res}
 	}
@@ -147,7 +146,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 
 	// Report start and setup progress reporting if we have a reporter
 	if rep := c.GetProgressReporter(); rep != nil {
-		ReportCommandStarted(rep, c.GetLabel(), c.GetType())
+		reportStarted(c)
 		logCh = c.setupProgressReporting(ctx)
 		tickerInterval = defaultProgressiveLogUpdateInterval
 	}
@@ -173,8 +172,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	if reason := notStartedReason(ctx); reason != nil {
 		res := stoppedResultFor(ctx, c, statusForStopCause(reason), reason)
 		logger.Debug("command not started after a stop", "error", res.Error)
-		ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{res},
-			"", "Command stopped before it started")
+		reportFinished(ctx, c, Results{res})
 
 		return Results{res}
 	}
@@ -194,7 +192,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	}
 
 	// Let the process's own spans nest under the command's span.
-	env = withTraceContext(env, c.GetProgressReporter(), c.GetLabel())
+	env = withTraceContext(env, c.GetProgressReporter(), nodeIDOf(c))
 
 	envForLog := opts.maskEnv(cmdEnv)
 	for k := range cmdEnv {
@@ -696,9 +694,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 
 	// Report completion if we have a reporter
 	if rep := c.GetProgressReporter(); rep != nil {
-		ReportExecutionComplete(ctx, rep, c.GetLabel(), Results{res},
-			fmt.Sprintf("Command completed: %s", c.GetLabel()),
-			fmt.Sprintf("Command failed: %s", c.GetLabel()))
+		reportFinished(ctx, c, Results{res})
 	}
 
 	return Results{res}

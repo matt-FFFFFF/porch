@@ -5,7 +5,6 @@ package runbatch
 
 import (
 	"context"
-	"fmt"
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/progress"
@@ -22,16 +21,10 @@ func (c *OSCommand) reportProgressFromLogChannel(ctx context.Context, ch <-chan 
 				return
 			}
 
-			c.GetProgressReporter().Report(progress.Event{
-				CommandPath: []string{c.GetLabel()},
-				Type:        progress.EventProgress,
-				Message:     fmt.Sprintf("Output from %s", c.GetLabel()),
-				Timestamp:   time.Now(),
-				Data: progress.EventData{
-					OutputLine:      logMsg,
-					ProgressMessage: fmt.Sprintf("Output from %s", c.GetLabel()),
-				},
-			})
+			e := newEvent(c, progress.KindOutput, time.Now())
+			e.Chunk = logMsg
+
+			c.GetProgressReporter().Report(e)
 		}
 	}
 }

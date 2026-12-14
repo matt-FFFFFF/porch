@@ -1,244 +1,233 @@
 // Copyright (c) matt-FFFFFF 2025. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-// Package runbatch provides helper functions for progress reporting.
 package runbatch
 
 import (
 	"context"
-	"fmt"
+	"reflect"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 )
 
-// ReportBatchStarted reports that a batch operation has started.
-// If reporter is nil, this is a no-op.
-func ReportBatchStarted(reporter progress.Reporter, label, batchType, runnableType string) {
-	if reporter == nil {
-		return
-	}
+// generatedIDPrefix starts the node IDs made for runnables that were not built from a plan.
+// Plan node IDs never start with it.
+const generatedIDPrefix = "~"
 
-	reporter.Report(progress.Event{
-		CommandPath:  []string{label},
-		Type:         progress.EventStarted,
-		Message:      fmt.Sprintf("Starting %s batch", batchType),
-		Timestamp:    time.Now(),
-		RunnableType: runnableType,
-	})
+// lastGeneratedID numbers the node IDs made for runnables that were not built from a plan.
+var lastGeneratedID atomic.Uint64
+
+// foreignIdentity is the node ID and label path of a runnable that does not embed *BaseCommand.
+type foreignIdentity struct {
+	id   string
+	path []string
 }
 
-// ReportCommandStarted reports that a command has started.
-// If reporter is nil, this is a no-op.
-func ReportCommandStarted(reporter progress.Reporter, label, runnableType string) {
-	reportStartedAt(reporter, label, runnableType, time.Now())
+// foreignIdentities holds the identities given to runnables that do not embed *BaseCommand, which
+// have nowhere to keep their own. Such runnables are rare (tests, mostly), so the map stays small.
+var foreignIdentities sync.Map // Runnable -> foreignIdentity
+
+// newGeneratedID returns a node ID not used before in this process.
+func newGeneratedID() string {
+	return generatedIDPrefix + strconv.FormatUint(lastGeneratedID.Add(1), 10)
 }
 
-// reportStartedAt reports that a command started at the given time.
-// If reporter is nil, this is a no-op.
-func reportStartedAt(reporter progress.Reporter, label, runnableType string, t time.Time) {
-	if reporter == nil {
-		return
-	}
-
-	reporter.Report(progress.Event{
-		CommandPath:  []string{label},
-		Type:         progress.EventStarted,
-		Message:      fmt.Sprintf("Starting %s", label),
-		Timestamp:    t,
-		RunnableType: runnableType,
-	})
-}
-
-// ReportSkipped reports that a command or batch was skipped, with the result recorded for it.
-// If reporter is nil, this is a no-op.
-func ReportSkipped(reporter progress.Reporter, r *Result, msg string) {
-	if reporter == nil {
-		return
-	}
-
-	reporter.Report(progress.Event{
-		CommandPath:  []string{r.Label},
-		Type:         progress.EventSkipped,
-		Message:      msg,
-		Timestamp:    time.Now(),
-		RunnableType: r.Type,
-		Data: progress.EventData{
-			ExitCode: r.ExitCode,
-			Error:    r.Error,
-			Status:   ResultStatusSkipped.String(),
-			Cwd:      r.Cwd,
-		},
-	})
-}
-
-// ReportExecutionComplete reports command/batch completion based on results.
-// It handles both success and failure cases with appropriate event data.
-// If reporter is nil, this is a no-op.
-func ReportExecutionComplete(
-	ctx context.Context,
-	reporter progress.Reporter,
-	label string, results Results,
-	successMsg, failureMsg string) {
-	if reporter == nil {
-		return
-	}
-
-	logger := ctxlog.Logger(ctx)
-	commandPath := []string{label}
-
-	// The status, type and duration of the first result, which is the command or batch itself.
-	var (
-		status       string
-		runnableType string
-		cwd          string
-		duration     time.Duration
-	)
-
-	if len(results) > 0 {
-		status = results[0].Status.String()
-		runnableType = results[0].Type
-		cwd = results[0].Cwd
-		duration = results[0].Duration
-	}
-
-	// A command that skipped itself is reported as skipped, with the reason.
-	if len(results) > 0 && results[0].Status == ResultStatusSkipped {
-		msg := "Skipped"
-		if results[0].Error != nil {
-			msg = results[0].Error.Error()
+// identity returns the node ID and label path of r. A runnable that was not built from a plan,
+// and is not in a batch that gave it an ID (see prepareChildren), gets a generated ID.
+func identity(r Runnable) (id string, path []string) {
+	b := baseOf(r)
+	if b == nil {
+		if !reflect.ValueOf(r).Comparable() {
+			// Cannot be a map key; such a runnable is a value, not one node, so a fresh ID will do.
+			return newGeneratedID(), []string{r.GetLabel()}
 		}
 
-		ReportSkipped(reporter, results[0], msg)
+		v, _ := foreignIdentities.LoadOrStore(r, foreignIdentity{id: newGeneratedID(), path: []string{r.GetLabel()}})
+		fi, _ := v.(foreignIdentity)
+
+		return fi.id, fi.path
+	}
+
+	b.reporterMu.Lock()
+	if b.NodeID == "" {
+		b.NodeID = newGeneratedID()
+	}
+
+	id = b.NodeID
+	b.reporterMu.Unlock()
+
+	return id, b.GetLabelPath()
+}
+
+// nodeIDOf returns the node ID of r, see identity.
+func nodeIDOf(r Runnable) string {
+	id, _ := identity(r)
+
+	return id
+}
+
+// prepareChildren gives the children of a batch the batch's reporter, if it has one, and gives those
+// that were not built from a plan a node ID and label path under the batch's.
+func prepareChildren(parent Runnable, children []Runnable) {
+	rep := parent.GetProgressReporter()
+	pid, ppath := identity(parent)
+
+	for i, c := range children {
+		if b := baseOf(c); b != nil {
+			b.reporterMu.Lock()
+			if b.NodeID == "" {
+				b.NodeID = pid + "/" + strconv.Itoa(i)
+			}
+			b.reporterMu.Unlock()
+
+			if len(b.LabelPath) == 0 {
+				b.LabelPath = append(slices.Clone(ppath), c.GetLabel())
+			}
+		} else if reflect.ValueOf(c).Comparable() {
+			foreignIdentities.LoadOrStore(c, foreignIdentity{
+				id:   pid + "/" + strconv.Itoa(i),
+				path: append(slices.Clone(ppath), c.GetLabel()),
+			})
+		}
+
+		// A child given its own reporter keeps it when the batch has none.
+		if rep != nil {
+			c.SetProgressReporter(rep)
+		}
+	}
+}
+
+// newEvent returns an event of the given kind about r.
+func newEvent(r Runnable, kind progress.Kind, t time.Time) progress.Event {
+	id, path := identity(r)
+
+	return progress.Event{
+		Kind:         kind,
+		NodeID:       id,
+		LabelPath:    slices.Clone(path),
+		RunnableType: r.GetType(),
+		Time:         t,
+	}
+}
+
+// reportStarted reports that r started now. It does nothing when r has no reporter.
+func reportStarted(r Runnable) {
+	reportStartedAt(r, time.Now())
+}
+
+// reportStartedAt reports that r started at the given time. It does nothing when r has no reporter.
+func reportStartedAt(r Runnable, t time.Time) {
+	rep := r.GetProgressReporter()
+	if rep == nil {
+		return
+	}
+
+	rep.Report(newEvent(r, progress.KindStarted, t))
+}
+
+// reportReady reports that the service r is ready. It does nothing when r has no reporter.
+func reportReady(r Runnable, res *Result) {
+	rep := r.GetProgressReporter()
+	if rep == nil {
+		return
+	}
+
+	e := newEvent(r, progress.KindReady, time.Now())
+	e.Cwd = res.Cwd
+
+	rep.Report(e)
+}
+
+// reportSkipped reports that r was skipped, with the result recorded for it and the reason.
+// It does nothing when r has no reporter.
+func reportSkipped(r Runnable, res *Result, reason string) {
+	rep := r.GetProgressReporter()
+	if rep == nil {
+		return
+	}
+
+	e := newEvent(r, progress.KindSkipped, time.Now())
+	e.Status = ResultStatusSkipped.String()
+	e.Reason = reason
+	e.Cwd = res.Cwd
+
+	rep.Report(e)
+}
+
+// reportExpanded reports the nodes a foreach made, one per item. It does nothing when r has no reporter.
+func reportExpanded(r Runnable, items []progress.Item) {
+	rep := r.GetProgressReporter()
+	if rep == nil {
+		return
+	}
+
+	e := newEvent(r, progress.KindExpanded, time.Now())
+	e.Items = items
+
+	rep.Report(e)
+}
+
+// reportFinished reports that r finished, with its results: the first is r's own.
+// A result that says r skipped itself is reported as skipped. It does nothing when r has no reporter.
+func reportFinished(ctx context.Context, r Runnable, results Results) {
+	rep := r.GetProgressReporter()
+	if rep == nil {
+		return
+	}
+
+	if len(results) > 0 && results[0].Status == ResultStatusSkipped {
+		reason := "Skipped"
+		if results[0].Error != nil {
+			reason = results[0].Error.Error()
+		}
+
+		reportSkipped(r, results[0], reason)
 
 		return
 	}
 
-	if len(results) > 0 && results[0].Status == ResultStatusCancelled {
-		reportCancelled(reporter, label, results[0].Error, runnableType, cwd, duration)
+	e := newEvent(r, progress.KindFinished, time.Now())
 
-		return
+	if len(results) > 0 {
+		own := results[0]
+		e.Status = own.Status.String()
+		e.ExitCode = own.ExitCode
+		e.Err = own.Error
+		e.Duration = own.Duration
+		e.Cwd = own.Cwd
 	}
 
-	if results.HasError() {
-		exitCode := -1
-		err := ErrResultChildrenHasError
+	switch {
+	case len(results) > 0 && results[0].Status == ResultStatusCancelled:
+		e.ExitCode = -1
+	case results.HasError():
+		if len(results) == 0 {
+			e.ExitCode = -1
+			e.Err = ErrResultChildrenHasError
+		}
 
-		outputline := ""
+		if len(results) == 0 || !results[0].Status.IsFailure() {
+			// A child failed but the first result does not say so, or there is no result.
+			e.Status = ResultStatusError.String()
+		}
 
 		if len(results) > 0 {
-			exitCode = results[0].ExitCode
-			err = results[0].Error
-			firstErrLine, _, _ := strings.Cut(string(results[0].StdErr), "\n")
-
-			if firstErrLine != "" {
-				outputline = firstErrLine
-			}
+			// The first line of stderr usually says why a command failed; it is already masked.
+			e.Diagnostic, _, _ = strings.Cut(string(results[0].StdErr), "\n")
 		}
 
-		logger.Debug("ReportExecutionComplete: Reporting failed command",
-			"label", label,
-			"commandPath", commandPath,
-			"exitCode", exitCode,
+		ctxlog.Logger(ctx).Debug("reportFinished: reporting failed command",
+			"nodeID", e.NodeID,
+			"exitCode", e.ExitCode,
 			"resultsLength", len(results))
-
-		if status == "" || !results[0].Status.IsFailure() {
-			// A child failed but the first result does not say so, or there is no result.
-			status = ResultStatusError.String()
-		}
-
-		reporter.Report(progress.Event{
-			CommandPath:  commandPath,
-			Type:         progress.EventFailed,
-			Message:      failureMsg,
-			Timestamp:    time.Now(),
-			RunnableType: runnableType,
-			Data: progress.EventData{
-				ExitCode:   exitCode,
-				Error:      err,
-				IsStderr:   true,
-				OutputLine: outputline,
-				Status:     status,
-				Duration:   duration,
-				Cwd:        cwd,
-			},
-		})
-
-		return
 	}
 
-	var exitCode int
-	if len(results) > 0 {
-		exitCode = results[0].ExitCode
-	}
-
-	reporter.Report(progress.Event{
-		CommandPath:  commandPath,
-		Type:         progress.EventCompleted,
-		Message:      successMsg,
-		Timestamp:    time.Now(),
-		RunnableType: runnableType,
-		Data: progress.EventData{
-			ExitCode: exitCode,
-			Status:   status,
-			Duration: duration,
-			Cwd:      cwd,
-		},
-	})
-}
-
-// reportCancelled reports that a command or batch was cancelled.
-// If reporter is nil, this is a no-op.
-func reportCancelled(reporter progress.Reporter, label string, err error, runnableType, cwd string, d time.Duration) {
-	if reporter == nil {
-		return
-	}
-
-	msg := "Cancelled"
-	if err != nil {
-		msg = err.Error()
-	}
-
-	reporter.Report(progress.Event{
-		CommandPath:  []string{label},
-		Type:         progress.EventCancelled,
-		Message:      msg,
-		Timestamp:    time.Now(),
-		RunnableType: runnableType,
-		Data: progress.EventData{
-			ExitCode:   -1,
-			Error:      err,
-			OutputLine: msg,
-			Status:     ResultStatusCancelled.String(),
-			Duration:   d,
-			Cwd:        cwd,
-		},
-	})
-}
-
-// CreateChildReporterForBatch creates a child reporter for batch operations.
-// This consolidates the common pattern of creating child reporters with batch labels.
-// If parent is nil, returns nil.
-func CreateChildReporterForBatch(parent progress.Reporter, batchLabel string) progress.Reporter {
-	if parent == nil {
-		return nil
-	}
-
-	return NewChildReporter(parent, []string{batchLabel})
-}
-
-// PropagateReporterToChildren propagates a parent reporter to all child commands in a batch.
-// This is extracted to avoid duplication between SerialBatch and ParallelBatch.
-// If parent is nil, this is a no-op.
-func PropagateReporterToChildren(parent progress.Reporter, batchLabel string, commands []Runnable) {
-	if parent == nil {
-		return
-	}
-
-	// Each child gets its own child reporter, so siblings with the same label have different node IDs.
-	for _, cmd := range commands {
-		cmd.SetProgressReporter(CreateChildReporterForBatch(parent, batchLabel))
-	}
+	rep.Report(e)
 }

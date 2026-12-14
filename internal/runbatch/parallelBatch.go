@@ -78,11 +78,11 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 
 	// Report that this batch is starting if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {
-		ReportBatchStarted(rep, b.Label, "parallel", b.GetType())
+		reportStarted(b)
 	}
 
 	// Propagate reporter to child commands
-	PropagateReporterToChildren(b.GetProgressReporter(), b.Label, b.Commands)
+	prepareChildren(b, b.Commands)
 
 	var sem chan struct{}
 	if b.MaxParallel > 0 {
@@ -110,8 +110,7 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 
 			if reason := notStartedReason(ctx); reason != nil {
 				r := stoppedResultFor(ctx, c, statusForStopCause(reason), reason)
-				ReportExecutionComplete(ctx, c.GetProgressReporter(), c.GetLabel(), Results{r},
-					"", "Command stopped before it started")
+				reportFinished(ctx, c, Results{r})
 
 				childResults[i] = Results{r}
 
@@ -170,9 +169,7 @@ func (b *ParallelBatch) Run(ctx context.Context) Results {
 
 	// Report completion based on results if we have a reporter
 	if rep := b.GetProgressReporter(); rep != nil {
-		ReportExecutionComplete(ctx, rep, b.Label, res,
-			"Parallel batch completed successfully",
-			"Parallel batch failed")
+		reportFinished(ctx, b, res)
 	}
 
 	return res

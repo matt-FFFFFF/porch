@@ -17,15 +17,15 @@ const (
 )
 
 // withTraceContext sets TRACEPARENT, and TRACESTATE, in env to the trace context the reporter has
-// for the command with the given label, so the spans the process makes nest under the command's.
+// for the command with the given node ID, so the spans the process makes nest under the command's.
 // They replace any inherited from porch's own environment. env is returned as it is when the
 // reporter has no trace context.
-func withTraceContext(env []string, rep progress.Reporter, label string) []string {
+func withTraceContext(env []string, rep progress.Reporter, nodeID string) []string {
 	if rep == nil {
 		return env
 	}
 
-	traceparent, tracestate := progress.TraceContextFor(rep, []string{label}, nil)
+	traceparent, tracestate := progress.TraceContextFor(rep, nodeID)
 	if traceparent == "" {
 		return env
 	}

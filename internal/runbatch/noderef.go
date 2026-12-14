@@ -8,33 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"github.com/matt-FFFFFF/porch/internal/progress"
 )
-
-// nodeReporter sets the node ID of the events a command reports about itself.
-// Events that already carry a node ID come from a command further down and pass through as they are.
-type nodeReporter struct {
-	parent progress.Reporter
-	id     string
-}
-
-// Report implements progress.Reporter.
-func (n *nodeReporter) Report(event progress.Event) {
-	if event.NodeID == "" {
-		event.NodeID = n.id
-	}
-
-	n.parent.Report(event)
-}
-
-// Close implements progress.Reporter. It does not close the parent, which other commands share.
-func (n *nodeReporter) Close() {}
-
-// TraceContext implements progress.TraceContextProvider by asking the parent.
-func (n *nodeReporter) TraceContext(path []string, nodeIDs []uint64) (traceparent, tracestate string) {
-	return progress.TraceContextFor(n.parent, path, nodeIDs)
-}
 
 // based is implemented by every runnable that embeds *BaseCommand.
 type based interface {

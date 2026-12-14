@@ -38,27 +38,34 @@ func TestJSONLReporter_Events(t *testing.T) {
 	t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	path := []string{"a", "b", "c"}
 
-	r.Report(Event{CommandPath: path, Type: EventStarted, Timestamp: t0, RunnableType: "OSCommand"})
-	r.Report(Event{CommandPath: path, Type: EventProgress, Timestamp: t0, Data: EventData{OutputLine: "hello"}})
+	r.Report(Event{Kind: KindStarted, NodeID: "0/1/0", LabelPath: path, Time: t0, RunnableType: "OSCommand"})
+	r.Report(Event{Kind: KindOutput, NodeID: "0/1/0", LabelPath: path, Time: t0, Chunk: "hello\n"})
 	r.Report(Event{
-		CommandPath: path, Type: EventFailed, Timestamp: t0.Add(1500 * time.Millisecond), RunnableType: "OSCommand",
-		Data: EventData{ExitCode: 2, Error: errors.New("boom"), Status: "timed-out", Duration: 1200 * time.Millisecond},
+		Kind: KindFinished, NodeID: "0/1/0", LabelPath: path, Time: t0.Add(1500 * time.Millisecond),
+		RunnableType: "OSCommand", ExitCode: 2, Err: errors.New("boom"), Status: "timed-out",
+		Duration: 1200 * time.Millisecond,
 	})
 	r.Report(Event{
-		CommandPath: []string{"a", "d"}, Type: EventSkipped, Timestamp: t0,
-		Data: EventData{Error: errors.New("skip execution due to previous error")},
+		Kind: KindSkipped, NodeID: "0/2", LabelPath: []string{"a", "d"}, Time: t0,
+		Reason: "skip execution due to previous error",
 	})
-	r.Report(Event{CommandPath: []string{"a", "e"}, Type: EventCancelled, Timestamp: t0, Data: EventData{ExitCode: -1}})
+	r.Report(Event{
+		Kind: KindFinished, NodeID: "0/3", LabelPath: []string{"a", "e"}, Time: t0, ExitCode: -1, Status: "cancelled",
+	})
+	r.Report(Event{
+		Kind: KindReady, NodeID: "0/4", LabelPath: []string{"a", "svc"}, Time: t0, RunnableType: "ServiceCommand",
+	})
+	r.Report(Event{Kind: KindExpanded, NodeID: "0/5", Time: t0, Items: []Item{{NodeID: "0/5/0", Label: "[x]"}}})
 	r.RunFinished("error", 3*time.Second)
 	r.Close()
-	r.Report(Event{CommandPath: path, Type: EventStarted, Timestamp: t0}) // dropped after Close
+	r.Report(Event{Kind: KindStarted, LabelPath: path, Time: t0}) // dropped after Close
 	require.NoError(t, r.Err())
 
 	lines := decodeLines(t, buf)
-	require.Len(t, lines, 5)
+	require.Len(t, lines, 6)
 
 	assert.Equal(t, map[string]any{
-		"event": "started", "label": "a/b/c", "path": []any{"a", "b", "c"},
+		"event": "started", "label": "a/b/c", "path": []any{"a", "b", "c"}, "nodeId": "0/1/0",
 		"type": "OSCommand", "time": "2026-01-02T03:04:05Z",
 	}, lines[0])
 
@@ -71,15 +78,21 @@ func TestJSONLReporter_Events(t *testing.T) {
 	assert.Equal(t, "skipped", lines[2]["event"])
 	assert.Equal(t, "skipped", lines[2]["status"])
 	assert.Equal(t, "a/d", lines[2]["label"])
+	assert.Equal(t, "skip execution due to previous error", lines[2]["error"])
 	assert.NotContains(t, lines[2], "exitCode")
 
 	assert.Equal(t, "finished", lines[3]["event"])
 	assert.Equal(t, "cancelled", lines[3]["status"])
 	assert.InDelta(t, 0, lines[3]["durationMs"], 0, "never started, so no duration")
 
-	assert.Equal(t, "run_finished", lines[4]["event"])
-	assert.Equal(t, "error", lines[4]["status"])
-	assert.InDelta(t, 3000, lines[4]["durationMs"], 0)
+	assert.Equal(t, map[string]any{
+		"event": "ready", "label": "a/svc", "path": []any{"a", "svc"}, "nodeId": "0/4",
+		"type": "ServiceCommand", "time": "2026-01-02T03:04:05Z",
+	}, lines[4])
+
+	assert.Equal(t, "run_finished", lines[5]["event"])
+	assert.Equal(t, "error", lines[5]["status"])
+	assert.InDelta(t, 3000, lines[5]["durationMs"], 0)
 }
 
 func TestJSONLReporter_ZeroDurationIsKept(t *testing.T) {
@@ -89,8 +102,11 @@ func TestJSONLReporter_ZeroDurationIsKept(t *testing.T) {
 	r := NewJSONLReporter(buf)
 	t0 := time.Now()
 
-	r.Report(Event{CommandPath: []string{"x"}, Type: EventStarted, Timestamp: t0})
-	r.Report(Event{CommandPath: []string{"x"}, Type: EventFailed, Timestamp: t0.Add(250 * time.Millisecond)})
+	r.Report(Event{Kind: KindStarted, NodeID: "x", LabelPath: []string{"x"}, Time: t0})
+	r.Report(Event{
+		Kind: KindFinished, NodeID: "x", LabelPath: []string{"x"}, Time: t0.Add(250 * time.Millisecond),
+		Err: errors.New("x"),
+	})
 
 	lines := decodeLines(t, buf)
 	require.Len(t, lines, 2)
@@ -107,7 +123,7 @@ func TestJSONLReporter_WriteError(t *testing.T) {
 	t.Parallel()
 
 	r := NewJSONLReporter(errWriter{})
-	r.Report(Event{CommandPath: []string{"x"}, Type: EventStarted, Timestamp: time.Now()})
+	r.Report(Event{Kind: KindStarted, NodeID: "x", LabelPath: []string{"x"}, Time: time.Now()})
 	require.Error(t, r.Err())
 	assert.Contains(t, r.Err().Error(), "disk full")
 }
@@ -126,8 +142,8 @@ func TestMultiReporter(t *testing.T) {
 	a, b := &recordingReporter{}, &recordingReporter{}
 	m := NewMultiReporter(a, nil, b)
 
-	m.Report(Event{Type: EventStarted})
-	m.Report(Event{Type: EventCompleted})
+	m.Report(Event{Kind: KindStarted})
+	m.Report(Event{Kind: KindFinished})
 	m.Close()
 
 	assert.Len(t, a.events, 2)

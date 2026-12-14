@@ -19,7 +19,6 @@ import (
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/outputpipe"
-	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 )
 
@@ -91,20 +90,20 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 
 	if runtime.GOOS == goosWindows {
 		res := stoppedResultFor(ctx, c, ResultStatusError, ErrServiceUnsupported)
-		ReportExecutionComplete(ctx, rep, c.GetLabel(), Results{res}, "", "Service failed: "+c.GetLabel())
+		reportFinished(ctx, c, Results{res})
 
 		return Results{res}
 	}
 
 	if reason := notStartedReason(ctx); reason != nil {
 		res := stoppedResultFor(ctx, c, statusForStopCause(reason), reason)
-		ReportExecutionComplete(ctx, rep, c.GetLabel(), Results{res}, "", "Service stopped before it started")
+		reportFinished(ctx, c, Results{res})
 
 		return Results{res}
 	}
 
 	if rep != nil {
-		ReportCommandStarted(rep, c.GetLabel(), c.GetType())
+		reportStarted(c)
 	}
 
 	res := &Result{
@@ -118,7 +117,7 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 		res.ExitCode = code
 		res.Status = statusForStopCause(err)
 
-		ReportExecutionComplete(ctx, rep, c.GetLabel(), Results{res}, "", "Service failed: "+c.GetLabel())
+		reportFinished(ctx, c, Results{res})
 
 		return Results{res}
 	}
@@ -131,7 +130,7 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 	}
 
 	// Let the service's own spans nest under the service's span.
-	env = withTraceContext(env, rep, c.GetLabel())
+	env = withTraceContext(env, rep, nodeIDOf(c))
 
 	// StopServices waits for a service that is starting, so none can start unseen as porch exits.
 	if !opts.allServices.beginStart() {
@@ -181,8 +180,7 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 	res.markTimes(svc.startTime)
 	svc.setResult(res)
 
-	ReportExecutionComplete(ctx, rep, c.GetLabel(), Results{res},
-		"Service ready: "+c.GetLabel(), "Service failed: "+c.GetLabel())
+	reportReady(c, res)
 
 	return Results{res}
 }
@@ -194,12 +192,12 @@ func (c *ServiceCommand) start(
 	masks := opts.Masks
 
 	svc := &runningService{
-		label:    c.GetLabel(),
-		reporter: c.GetProgressReporter(),
-		masks:    masks,
-		grace:    opts.killGracePeriod(),
-		exited:   make(chan struct{}),
-		drained:  make(chan struct{}),
+		label:   c.GetLabel(),
+		node:    c,
+		masks:   masks,
+		grace:   opts.killGracePeriod(),
+		exited:  make(chan struct{}),
+		drained: make(chan struct{}),
 	}
 
 	var logW io.Writer
@@ -517,7 +515,7 @@ func runProbe(
 // runningService is a service process started by a ServiceCommand.
 type runningService struct {
 	label     string
-	reporter  progress.Reporter
+	node      Runnable // the command that started the service, which reports its events
 	masks     *outputpipe.MaskRegistry
 	grace     time.Duration
 	ps        *os.Process
@@ -739,7 +737,8 @@ func (s *runningService) shutdown(ctx context.Context) {
 	res.FinishedAt = time.Now()
 	res.Duration = res.FinishedAt.Sub(res.StartedAt)
 
-	if wasSuccess && res.Status != ResultStatusSuccess {
-		ReportExecutionComplete(ctx, s.reporter, s.label, Results{res}, "", "Service failed: "+s.label)
+	// A ready service finishes when it stops: successfully, unless it exited on its own.
+	if wasSuccess {
+		reportFinished(ctx, s.node, Results{res})
 	}
 }

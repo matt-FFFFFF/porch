@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -420,4 +421,33 @@ func TestStopServices_WaitsForRunningCheck(t *testing.T) {
 
 	res := (<-done)[0]
 	assert.NotEqual(t, ResultStatusSuccess, res.Status)
+}
+
+// TestService_ReadyThenFinishedEvents checks that a service reports ready when it is ready, and
+// finished when its batch stops it, before the batch finishes.
+func TestService_ReadyThenFinishedEvents(t *testing.T) {
+	dir := t.TempDir()
+	svc := svcCmd("daemon", dir, `echo $$ > "$DIR/pid"; exec sleep 30`, "")
+	b := serialOf(svc, shCmd("after", "true"))
+
+	rep := &recordingReporter{}
+	b.SetProgressReporter(rep)
+
+	res := b.Run(testCtx(t, RunOptions{}))
+	require.Equal(t, ResultStatusSuccess, res[0].Status)
+
+	var seq []string
+
+	for _, e := range rep.Events() {
+		switch e.NodeID {
+		case svc.NodeID:
+			seq = append(seq, "svc "+e.Kind.String()+" "+e.Status)
+		case b.NodeID:
+			if e.Kind == progress.KindFinished {
+				seq = append(seq, "batch finished")
+			}
+		}
+	}
+
+	assert.Equal(t, []string{"svc started ", "svc ready ", "svc finished success", "batch finished"}, seq)
 }

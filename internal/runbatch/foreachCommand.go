@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+
+	"github.com/matt-FFFFFF/porch/internal/progress"
 )
 
 var _ Runnable = (*ForEachCommand)(nil)
@@ -174,9 +176,9 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		result.ExitCode = -1
 		result.markTimes(start)
 
-		reportStartedAt(f.GetProgressReporter(), f.Label, f.GetType(), start)
+		reportStartedAt(f, start)
 
-		ReportExecutionComplete(ctx, f.GetProgressReporter(), f.Label, Results{result}, "", "Stopped while listing items")
+		reportFinished(ctx, f, Results{result})
 
 		return Results{result}
 	}
@@ -188,7 +190,7 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 				result.Status = ResultStatusSkipped
 				result.Error = fmt.Errorf("%w: %v", ErrSkipIntentional, err)
 
-				ReportSkipped(f.GetProgressReporter(), result, result.Error.Error())
+				reportSkipped(f, result, result.Error.Error())
 
 				return Results{result}
 			}
@@ -200,8 +202,8 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		result.ExitCode = -1
 		result.markTimes(start)
 
-		reportStartedAt(f.GetProgressReporter(), f.Label, f.GetType(), start)
-		ReportExecutionComplete(ctx, f.GetProgressReporter(), f.Label, Results{result}, "", result.Error.Error())
+		reportStartedAt(f, start)
+		reportFinished(ctx, f, Results{result})
 
 		return Results{result}
 	}
@@ -215,8 +217,8 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		// Not an error, just an empty list - return success
 		result.markTimes(start)
 
-		reportStartedAt(f.GetProgressReporter(), f.Label, f.GetType(), start)
-		ReportExecutionComplete(ctx, f.GetProgressReporter(), f.Label, Results{result}, "No items to iterate over", "")
+		reportStartedAt(f, start)
+		reportFinished(ctx, f, Results{result})
 
 		return Results{result}
 	}
@@ -229,11 +231,12 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 
 	// The generated batch takes the foreach's place: its label path replaces the foreach's last
 	// label, and it keeps the foreach's node ID, since the foreach itself does not report.
-	fPath := labelPathOf(f)
+	fID, fPath := identity(f)
 	runPath := append(slices.Clone(fPath[:len(fPath)-1]), runLabel)
 
 	// the child command of a foreach must be a single batch, or a single command
 	foreachCommands := make([]Runnable, len(items))
+	expanded := make([]progress.Item, len(items))
 
 	for i, item := range items {
 		// The commands' env was merged with the foreach's when the plan was made; ITEM is added
@@ -249,11 +252,9 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		itemPath := append(slices.Clone(runPath), base.Label)
 		base.LabelPath = itemPath
 
-		itemID := ""
-		if f.NodeID != "" {
-			itemID = f.NodeID + "/" + strconv.Itoa(i)
-			base.NodeID = itemID
-		}
+		itemID := fID + "/" + strconv.Itoa(i)
+		base.NodeID = itemID
+		expanded[i] = progress.Item{NodeID: itemID, Label: base.Label}
 
 		if f.CwdStrategy == CwdStrategyItemRelative {
 			base.SetCwd(filepath.Join(cwd, item), item)
@@ -272,7 +273,7 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		clonedCommands := make([]Runnable, len(f.Commands))
 		for j, cmd := range f.Commands {
 			clonedCommands[j] = cloneRunnable(cmd)
-			rebase(clonedCommands[j], f.NodeID, itemID, fPath, itemPath, itemPath)
+			rebase(clonedCommands[j], fID, itemID, fPath, itemPath, itemPath)
 		}
 
 		serialBatch.Commands = clonedCommands
@@ -287,7 +288,7 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 	)
 	base.SetCwd(cwd, "")
 	base.LabelPath = runPath
-	base.NodeID = f.NodeID
+	base.NodeID = fID
 
 	switch f.Mode {
 	case ForEachParallel:
@@ -308,12 +309,11 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		}
 	}
 
-	// If we have a progress reporter, use a transparent reporter so the batch reports
-	// directly without the ForEach layer showing up in the hierarchy
-	if rep := f.GetProgressReporter(); rep != nil {
-		transparentReporter := NewTransparentReporter(rep)
-		run.SetProgressReporter(transparentReporter)
-	}
+	// The generated batch reports in the foreach's place, with the foreach's node ID.
+	run.SetProgressReporter(f.GetProgressReporter())
+
+	// Tell the reporter which nodes the foreach made, before any of them reports.
+	reportExpanded(f, expanded)
 
 	// The generated batch takes the foreach's start time and timeout, so its result and its
 	// completion event already include the time spent listing items and a foreach timeout.

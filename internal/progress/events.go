@@ -26,19 +26,42 @@ type Event struct {
 	// Status is the result status, using the same strings as the results, e.g. "timed-out".
 	// Set for KindSkipped and KindFinished.
 	Status string
-	// ExitCode is the exit code. Set for KindFinished.
+	// ExitCode is the exit code. Set for KindSkipped and KindFinished.
 	ExitCode int
-	// Err is the error the command or batch finished with, if any. Set for KindFinished.
+	// Err is the error the command or batch finished with, or was skipped with, if any.
+	// Set for KindSkipped and KindFinished.
 	Err error
 	// Diagnostic is the first line of a failed command's stderr, masked, if it wrote any.
 	// Set for KindFinished.
 	Diagnostic string
 	// Reason says why the node was skipped. Set for KindSkipped.
 	Reason string
-	// Duration is how long the node ran, zero if it never started. Set for KindFinished.
+	// Duration is how long the node ran, zero if it never started. Set for KindSkipped and KindFinished.
 	Duration time.Duration
 	// Cwd is the working directory, if known. Set for KindSkipped, KindReady and KindFinished.
 	Cwd string
+
+	// The fields below hold the rest of the node's own result, so the results of a run can be built
+	// from its events alone (see eventstore.Results). Set for KindSkipped and KindFinished.
+
+	// Stdout is the output the result kept of what the command wrote to standard output: all of
+	// it, or its start and end when it was long (see Truncated).
+	Stdout string
+	// Stderr is the output the result kept of what the command wrote to standard error.
+	Stderr string
+	// Truncated is true when Stdout or Stderr holds only part of the output.
+	Truncated bool
+	// LogFile is the file the command's full output was written to, if any.
+	LogFile string
+	// NewCwd is the working directory the node sets for the commands after it in its batch,
+	// e.g. the temporary directory of a copycwdtotemp.
+	NewCwd string
+	// Outputs are the outputs the command set through PORCH_OUTPUT, by name.
+	Outputs map[string]string
+	// StartedAt is when the node started, zero if it never started.
+	StartedAt time.Time
+	// FinishedAt is when the node finished, zero if it never started.
+	FinishedAt time.Time
 
 	// Stream is the stream a chunk of output was written to. Set for KindOutput.
 	Stream Stream

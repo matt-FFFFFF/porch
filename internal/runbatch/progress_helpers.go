@@ -5,6 +5,7 @@ package runbatch
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -154,9 +155,9 @@ func reportSkipped(r Runnable, res *Result, reason string) {
 	}
 
 	e := newEvent(r, progress.KindSkipped, time.Now())
+	setResult(&e, res)
 	e.Status = ResultStatusSkipped.String()
 	e.Reason = reason
-	e.Cwd = res.Cwd
 
 	rep.Report(e)
 }
@@ -196,12 +197,7 @@ func reportFinished(ctx context.Context, r Runnable, results Results) {
 	e := newEvent(r, progress.KindFinished, time.Now())
 
 	if len(results) > 0 {
-		own := results[0]
-		e.Status = own.Status.String()
-		e.ExitCode = own.ExitCode
-		e.Err = own.Error
-		e.Duration = own.Duration
-		e.Cwd = own.Cwd
+		setResult(&e, results[0])
 	}
 
 	switch {
@@ -230,4 +226,70 @@ func reportFinished(ctx context.Context, r Runnable, results Results) {
 	}
 
 	rep.Report(e)
+}
+
+// setResult copies the result's own fields, without its children, into a skipped or finished event,
+// so the results can be built from the events (see ResultFromEvent).
+func setResult(e *progress.Event, res *Result) {
+	e.Status = res.Status.String()
+	e.ExitCode = res.ExitCode
+	e.Err = res.Error
+	e.Duration = res.Duration
+	e.Cwd = res.Cwd
+	e.Stdout = string(res.StdOut)
+	e.Stderr = string(res.StdErr)
+	e.Truncated = res.Truncated
+	e.LogFile = res.LogFile
+	e.NewCwd = res.newCwd
+	e.Outputs = maps.Clone(res.Outputs)
+	e.StartedAt = res.StartedAt
+	e.FinishedAt = res.FinishedAt
+}
+
+// ResultFromEvent returns the result that a skipped or finished event reports, without children:
+// the result the node's Run returned, as far as it is shown or written. What a node exports to the
+// commands after it is not in its events, since only the run itself uses it.
+func ResultFromEvent(e progress.Event) *Result {
+	r := &Result{
+		ExitCode:   e.ExitCode,
+		Error:      e.Err,
+		Status:     parseResultStatus(e.Status),
+		StdOut:     bytesOrNil(e.Stdout),
+		StdErr:     bytesOrNil(e.Stderr),
+		newCwd:     e.NewCwd,
+		Outputs:    maps.Clone(e.Outputs),
+		Cwd:        e.Cwd,
+		Type:       e.RunnableType,
+		LogFile:    e.LogFile,
+		Truncated:  e.Truncated,
+		StartedAt:  e.StartedAt,
+		FinishedAt: e.FinishedAt,
+		Duration:   e.Duration,
+	}
+
+	if n := len(e.LabelPath); n > 0 {
+		r.Label = e.LabelPath[n-1]
+	}
+
+	return r
+}
+
+// parseResultStatus returns the status whose String is s, or ResultStatusUnknown.
+func parseResultStatus(s string) ResultStatus {
+	for st := range statusSeverity {
+		if st.String() == s {
+			return st
+		}
+	}
+
+	return ResultStatusUnknown
+}
+
+// bytesOrNil returns s as bytes, or nil when it is empty, as a result holds no output.
+func bytesOrNil(s string) []byte {
+	if s == "" {
+		return nil
+	}
+
+	return []byte(s)
 }

@@ -512,6 +512,9 @@
                           "type": "string"
                         }
                       },
+                      "required": [
+                        "command_line"
+                      ],
                       "type": "object"
                     },
                     "runs_on_condition": {
@@ -1125,6 +1128,9 @@
                     "type": "string"
                   }
                 },
+                "required": [
+                  "command_line"
+                ],
                 "type": "object"
               },
               "runs_on_condition": {

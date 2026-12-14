@@ -663,7 +663,7 @@ This command is particularly useful for:
 
 ### 8. Service Commands (`service`)
 
-Start a long-running process, such as `dockerd` or a mock server, that later steps need. Porch runs the `ready` check until it exits 0 (or one of `ready.success_exit_codes`), retrying every `interval` for up to `timeout`, then continues. The service keeps running until its enclosing batch, or the whole run, ends; porch then stops it with SIGTERM, then SIGKILL after the grace period. A service that exits early or never becomes ready fails.
+Start a long-running process, such as `dockerd` or a mock server, that later steps need. Porch runs the `ready` check until it exits 0 (or one of `ready.success_exit_codes`), retrying every `interval` for up to `timeout`, then continues. The service keeps running until its enclosing batch, or the whole run, ends; porch then stops it with SIGTERM, then SIGKILL after the grace period. A service that exits early or never becomes ready fails. Services are supported on macOS and Linux.
 
 ```yaml
 - type: "service"

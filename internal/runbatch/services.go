@@ -92,10 +92,14 @@ type serviceRegistry struct {
 	mu       sync.Mutex
 	services []*runningService
 	closed   bool
+	// starting counts services between beginStart and addStarted, so StopServices can wait for them.
+	starting sync.WaitGroup
 }
 
-// add records a service. It returns false once StopServices has run.
-func (r *serviceRegistry) add(svc *runningService) bool {
+// beginStart must be called before a service's process is started. It returns false once
+// StopServices has run, in which case the service must not start. Otherwise the caller must call
+// addStarted (or endStart, if the process did not start).
+func (r *serviceRegistry) beginStart() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -103,9 +107,23 @@ func (r *serviceRegistry) add(svc *runningService) bool {
 		return false
 	}
 
-	r.services = append(r.services, svc)
+	r.starting.Add(1)
 
 	return true
+}
+
+// addStarted records a service whose start began with beginStart. StopServices waits for it.
+func (r *serviceRegistry) addStarted(svc *runningService) {
+	r.mu.Lock()
+	r.services = append(r.services, svc)
+	r.mu.Unlock()
+
+	r.starting.Done()
+}
+
+// endStart ends a start that began with beginStart but did not start a process.
+func (r *serviceRegistry) endStart() {
+	r.starting.Done()
 }
 
 // StopServices stops every service still running in the run that ctx belongs to. Services stop when
@@ -122,6 +140,12 @@ func StopServices(ctx context.Context) {
 
 	o.allServices.mu.Lock()
 	o.allServices.closed = true
+	o.allServices.mu.Unlock()
+
+	// A service whose process is starting is recorded once it has started; wait for it.
+	o.allServices.starting.Wait()
+
+	o.allServices.mu.Lock()
 	svcs := o.allServices.services
 	o.allServices.services = nil
 	o.allServices.mu.Unlock()

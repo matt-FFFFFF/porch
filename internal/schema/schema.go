@@ -714,6 +714,19 @@ func (g *Generator) schemaFieldToProperty(field Field) map[string]interface{} {
 		}
 
 		prop["properties"] = properties
+
+		var required []string
+
+		for name, subField := range field.Properties {
+			if subField.Required {
+				required = append(required, name)
+			}
+		}
+
+		if len(required) > 0 {
+			sort.Strings(required)
+			prop["required"] = required
+		}
 	}
 
 	return prop

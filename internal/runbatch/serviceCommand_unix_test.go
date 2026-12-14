@@ -348,3 +348,37 @@ func TestService_ForEachClonesService(t *testing.T) {
 		assertGone(t, pid)
 	}
 }
+
+func TestService_SuccessfulCheckLeavesNothingRunning(t *testing.T) {
+	dir := t.TempDir()
+	svc := svcCmd("daemon", dir, `echo $$ > "$DIR/pid"; exec sleep 30`,
+		`sleep 30 >/dev/null 2>&1 & echo $! > child; exit 0`)
+	ctx := testCtx(t, RunOptions{})
+
+	res := svc.Run(ctx)[0]
+	require.Equal(t, ResultStatusSuccess, res.Status, res.Error)
+
+	b, err := os.ReadFile(filepath.Join(dir, "child"))
+	require.NoError(t, err)
+
+	child, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	require.NoError(t, err)
+	assertGone(t, child)
+
+	StopServices(ctx)
+	assertServiceGone(t, dir)
+}
+
+func TestService_CheckOutputIsMasked(t *testing.T) {
+	t.Setenv("SVC_SECRET", "hunter2-very-secret")
+
+	dir := t.TempDir()
+	svc := svcCmd("daemon", dir, `exec sleep 30`, `head -c 5000 /dev/zero | tr '\\0' x; echo "$SVC_SECRET"; exit 1`)
+	svc.Ready.Timeout = 300 * time.Millisecond
+
+	res := svc.Run(testCtx(t, RunOptions{MaskEnv: []string{"SVC_SECRET"}}))[0]
+
+	require.ErrorIs(t, res.Error, ErrServiceNotReady)
+	assert.NotContains(t, res.Error.Error(), "very-secret")
+	assert.Contains(t, res.Error.Error(), "***")
+}

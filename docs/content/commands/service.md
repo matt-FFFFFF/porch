@@ -99,7 +99,7 @@ Porch can't clean up if it is killed itself with SIGKILL.
 
 - Services and their checks don't take a `--max-processes` slot, so a long-running service can't hold up the rest of the run.
 - A service can't pass data to later commands through `$PORCH_OUTPUT`, `$PORCH_ENV` or `$PORCH_PATH`.
-- On Windows there is no SIGTERM, so a service is killed straight away when it is stopped.
+- Services aren't supported on Windows yet, because porch can't stop the processes a service starts there. A service run on Windows fails.
 
 ## HCL
 

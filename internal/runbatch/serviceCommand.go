@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -43,6 +44,9 @@ var (
 	ErrServiceNotReady = errors.New("service did not become ready")
 	// ErrServiceExited is returned when a service exited before porch stopped it.
 	ErrServiceExited = errors.New("service exited")
+	// ErrServiceUnsupported is returned when a service is run on Windows, where porch can't yet stop
+	// the processes a service starts.
+	ErrServiceUnsupported = errors.New("service commands are not supported on Windows")
 	// ErrServiceScopeClosed is the reason given for a service started after its batch had ended.
 	ErrServiceScopeClosed = fmt.Errorf("%w: the service's batch had already ended", ErrCancelled)
 )
@@ -85,6 +89,13 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 
 	rep := c.GetProgressReporter()
 
+	if runtime.GOOS == goosWindows {
+		res := stoppedResultFor(c, ResultStatusError, ErrServiceUnsupported)
+		ReportExecutionComplete(ctx, rep, c.GetLabel(), Results{res}, "", "Service failed: "+c.GetLabel())
+
+		return Results{res}
+	}
+
 	if reason := notStartedReason(ctx); reason != nil {
 		res := stoppedResultFor(c, statusForStopCause(reason), reason)
 		ReportExecutionComplete(ctx, rep, c.GetLabel(), Results{res}, "", "Service stopped before it started")
@@ -117,17 +128,26 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 		return fail(err)
 	}
 
+	// StopServices waits for a service that is starting, so none can start unseen as porch exits.
+	if !opts.allServices.beginStart() {
+		return fail(ErrServiceScopeClosed)
+	}
+
 	svc, err := c.start(ctx, opts, env, res)
 	if err != nil {
+		opts.allServices.endStart()
+
 		return fail(err)
 	}
+
+	opts.allServices.addStarted(svc)
 
 	logger.Info("Started service " + fullLabel)
 	logger.Debug("service started", "pid", svc.ps.Pid)
 
 	// Register before the readiness check, so the service is stopped even if porch is
 	// interrupted while it waits.
-	if !opts.allServices.add(svc) || !serviceScopeFrom(ctx).add(svc) {
+	if !serviceScopeFrom(ctx).add(svc) {
 		svc.stop(ctx)
 		svc.fill(res)
 		res.markTimes(svc.startTime)
@@ -262,6 +282,7 @@ func (c *ServiceCommand) start(
 			}
 
 			_ = p.pipe.Close()
+			_ = p.r.Close() // the service is kept until the run ends, so don't hold its descriptors
 		})
 	}
 
@@ -403,13 +424,23 @@ func runProbe(
 	cmd.Env = env
 	cmd.SysProcAttr = sysProcAttr()
 
+	// Mask before truncating, so a secret cut by the tail boundary is still masked.
 	buf := outputpipe.NewHeadTailBuffer(0, probeOutputTail)
-	cmd.Stdout = buf // the same writer, so only one goroutine writes at a time
-	cmd.Stderr = buf
+	w := outputpipe.New(masks, buf)
+	cmd.Stdout = w // the same writer, so only one goroutine writes at a time
+	cmd.Stderr = w
 	cmd.Cancel = func() error { return killGroup(cmd.Process) }
 	cmd.WaitDelay = probeWaitDelay
 
 	err := cmd.Run()
+
+	// The check has exited; stop anything it left running in its process group, such as a
+	// background child, which stopping the service would not reach.
+	if cmd.Process != nil {
+		_ = killGroup(cmd.Process)
+	}
+
+	_ = w.Close()
 	out := masks.Mask(string(buf.Bytes()))
 
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {

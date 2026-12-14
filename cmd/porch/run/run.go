@@ -454,17 +454,24 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		// results before that when the run is cancelled.
 		var finalRes runbatch.Results
 
-		if spans := tracing.Reporter(); spans != nil {
+		spans := tracing.Reporter()
+		following := events != nil || spans != nil
+
+		if spans != nil {
 			runner.AddReporter(spans)
 		}
 
 		if events != nil {
 			runner.AddReporter(events)
+		}
+
+		if following {
 			// The run is over when the runnable finishes, not when the user closes the TUI.
 			runner.OnFinished(func(r runbatch.Results) {
 				finalRes = r
 
 				finishEvents(r)
+				finishTracing(r.OverallStatus().String())
 			})
 		}
 
@@ -477,7 +484,7 @@ func actionFunc(ctx context.Context, cmd *cli.Command) error {
 		}
 
 		// The TUI returns early when the run is cancelled; let the commands report how they stopped.
-		if events != nil {
+		if following {
 			select {
 			case <-runner.Done():
 				// Done is closed after the callback ran, so finalRes is set.

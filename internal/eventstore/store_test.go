@@ -189,3 +189,30 @@ func TestStore_TraceContext(t *testing.T) {
 	tp, _ = progress.TraceContextFor(s, "y")
 	assert.Empty(t, tp)
 }
+
+// TestStore_ConcurrentCloseWaitsForDrain checks that every Close returns only once the subscribers
+// have received every event, even when another Close is draining them.
+func TestStore_ConcurrentCloseWaitsForDrain(t *testing.T) {
+	t.Parallel()
+
+	s := New(nil)
+	slow := &recorder{delay: 2 * time.Millisecond}
+	s.Subscribe(slow, Async)
+
+	const n = 50
+
+	for i := range n {
+		s.Report(progress.Event{Kind: progress.KindStarted, NodeID: strconv.Itoa(i)})
+	}
+
+	var wg sync.WaitGroup
+
+	for range 3 {
+		wg.Go(func() {
+			s.Close()
+			assert.Len(t, slow.got(), n, "Close returned before the queue was drained")
+		})
+	}
+
+	wg.Wait()
+}

@@ -169,12 +169,15 @@ func (s *Store) Output(nodeID string) (events []progress.Event, dropped int) {
 }
 
 // Close implements progress.Reporter. It stops taking events and waits until every async subscriber
-// has received the events reported before. It does not close the subscribers. Calling it again
-// does nothing.
+// has received the events reported before. It does not close the subscribers. Calling it again,
+// even concurrently, only waits for that.
 func (s *Store) Close() {
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+
+		// Another Close may still be draining: wait for it, so no caller sees a half-drained store.
+		s.stopped.Wait()
 
 		return
 	}

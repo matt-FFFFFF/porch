@@ -297,7 +297,12 @@ func (m *Model) nextFailure() {
 	m.selected = n.ID
 	m.autoSelect = false
 	m.cursorAt = -1
+	m.reveal(n)
+}
 
+// reveal shows the node in the tree: the batches above it are expanded, and a filter that hides it
+// is cleared.
+func (m *Model) reveal(n *Node) {
 	if !m.filter.matches(n) {
 		m.filter = filterAll
 	}

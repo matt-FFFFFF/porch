@@ -61,6 +61,20 @@ Press `/` to search the output. Type the text and press `Enter`. You can also pa
 
 On a terminal narrower than 90 columns the panes do not fit side by side. The TUI shows one pane at a time: `Tab` (or `Enter` in the tree) switches between them.
 
+### When the run fails
+
+When the run is over and something failed, a panel under the panes shows the first failure: the first command, in plan order, that failed, or the first batch when no command did (a `foreachdirectory` that cannot list its directories, for example). The TUI selects it, expanding the batches above it and clearing a filter that hides it, so the output pane shows its output. The panel shows:
+
+- the batches above the command, its label and its exit code;
+- `cwd`: the directory it ran in;
+- `env`: how its environment differs from its batch's. `+NAME=value` is a variable the batch does not set, `~NAME=value` one it sets to another value and `-NAME` one the command does not have. Masked variables show `(masked)`, both those the configuration masks and those `--mask-env` adds. A line break in a value shows as `\n`;
+- `command`: the command line or script, as written in the configuration (the first lines of a long one);
+- `stderr`: the last lines of what it wrote to stderr, or its error if it wrote nothing there.
+
+Press `y` to copy the command and its stderr to the clipboard. The TUI copies with an OSC 52 escape sequence, which most terminals support. Some turn it off by default, and tmux needs `set -g set-clipboard on`.
+
+The panel needs a few lines; in a very short terminal it is left out so the tree keeps its room.
+
 ### Status icons
 
 | Icon | Status    | Description                                   |
@@ -92,13 +106,28 @@ The keys act on the pane with the focus, which has the brighter border. Press `?
 | `f` | Follow the output, or stop following it |
 | `/` | Search the output; `Enter` searches, `Esc` cancels |
 | `n`/`N` | Jump to the next or previous match |
+| `y` | Copy the failed command and its stderr to the clipboard (once the run has failed, see [When the run fails](#when-the-run-fails)) |
 | `?` | Show or hide all the keys |
 | `q` | Close the TUI |
-| `Ctrl+C` | Stop the run, as it does without the TUI |
+| `Ctrl+C` | Stop the run, as it does without the TUI; in the plan preview, close it as `q` does |
 
 The mouse wheel scrolls the pane under the pointer.
 
 When you close the TUI before the run is over, porch waits for the run to finish and then prints the results tree. Log messages written while the TUI was open are printed then too.
+
+## Previewing a plan
+
+`porch plan --tui` shows the plan in the same tree, without running anything. The column on the right shows what each command runs (the first line of its command line or script), the commands it waits for in a graph (`after build`), whether its `if` lets it run (`will skip`) and what porch only knows when the plan runs, marked `(known after apply)`:
+
+- `per item (known after apply)`: a command under a `foreachdirectory`, which runs once per directory;
+- `cwd (known after apply)`: a working directory set by a `copycwdtotemp` command before it;
+- `if (known after apply)`: an `if` that reads the outputs of earlier commands.
+
+The tree keys work as in a run: move the selection, collapse and expand batches, `?` for help. There is no output pane, as nothing runs. Press `q` or `Ctrl+C` to exit; there is nothing to stop. When stdout is not a terminal, for example when you pipe it, `porch plan --tui` prints the tree once, 100 columns wide, instead. `--tui` cannot be combined with `--json`. The values of masked variables are hidden, as in the text `porch plan` prints.
+
+```bash
+porch plan -f workflow.yaml --tui
+```
 
 ## Saving results
 

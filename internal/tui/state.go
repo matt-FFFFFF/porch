@@ -93,6 +93,11 @@ type Node struct {
 	Template bool
 	// Batch is true for a batch, a foreach or a foreach item, which hold commands; it is not one.
 	Batch bool
+	// Cwd, ExitCode and Stderr are the working directory, exit code and the stderr the result kept
+	// (its start and end when it was long) from the node's finished event, for the failure summary.
+	Cwd      string
+	ExitCode int
+	Stderr   string
 
 	// partial is the unfinished last line of each stream, by progress.Stream.
 	partial [2]string
@@ -351,6 +356,7 @@ func (s *State) remove(id string) {
 func (n *Node) finish(e progress.Event) {
 	n.Finished = e.Time
 	n.Message = ""
+	n.Cwd, n.ExitCode, n.Stderr = e.Cwd, e.ExitCode, e.Stderr
 
 	switch e.Status {
 	case runbatch.ResultStatusSuccess.String(), runbatch.ResultStatusWarning.String():

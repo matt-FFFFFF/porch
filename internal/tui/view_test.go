@@ -286,7 +286,16 @@ func TestView_RootFailureIsSafe(t *testing.T) {
 	send(m, root)
 	m.Update(runDoneMsg{})
 
+	// With room for the failure summary, it holds the error; without, the status line does.
 	view := m.View()
+	assert.NotContains(t, ansi.Strip(view), "hunter22")
+	assert.NotContains(t, view, "\x1b[2K")
+	assert.NotContains(t, view, "\x1b[31m")
+	assert.Contains(t, ansi.Strip(view), "Run failed, see below")
+	assert.Contains(t, ansi.Strip(view), "error    listing: pw=***")
+
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 10})
+	view = m.View()
 	assert.NotContains(t, ansi.Strip(view), "hunter22")
 	assert.NotContains(t, view, "\x1b[2K")
 	assert.NotContains(t, view, "\x1b[31m")

@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"io"
 	"os"
 	"time"
 
@@ -50,6 +51,15 @@ type Model struct {
 	now      func() time.Time
 	done     bool
 	quitting bool
+
+	// static is true for a plan shown without running it (see NewPlanModel).
+	static bool
+	// summary is about the first failure, once a run has finished with one (see summary.go).
+	summary summary
+	// clipboard is where y writes the OSC 52 sequence that copies to the clipboard, nil for nowhere.
+	clipboard io.Writer
+	// maskEnv names variables masked beyond the plan's, whose values the summary hides.
+	maskEnv []string
 
 	keys     keyMap
 	help     help.Model
@@ -149,6 +159,10 @@ func (m *Model) State() *State {
 
 // Init implements tea.Model.
 func (m *Model) Init() tea.Cmd {
+	if m.static {
+		return nil
+	}
+
 	return tea.Batch(tick(), m.listenForSignals())
 }
 
@@ -193,6 +207,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case runDoneMsg:
 		m.done = true
+		m.showSummary()
+	case copiedMsg:
+		m.copied(msg)
 	case tickMsg:
 		// A value can be masked during the run: mask the output shown again.
 		if m.log.remask() {
@@ -276,6 +293,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	k := m.keys
 
 	switch {
+	case m.static && key.Matches(msg, k.Interrupt):
+		// Nothing runs: close the plan preview as q does.
+		m.quitting = true
+
+		return tea.Quit
 	case key.Matches(msg, k.Interrupt):
 		// Interrupt porch as the terminal would, so the run stops as it does without the TUI.
 		if p, err := os.FindProcess(os.Getpid()); err == nil {
@@ -285,6 +307,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		m.quitting = true
 
 		return tea.Quit
+	case key.Matches(msg, k.Copy):
+		return m.copyFailure()
 	case key.Matches(msg, k.Help):
 		m.help.ShowAll = !m.help.ShowAll
 		m.resize(m.width, m.height)
@@ -304,7 +328,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 		}
 	case key.Matches(msg, k.Search):
 		return m.startSearch(m.query)
-	case msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && msg.Runes[0] == '/':
+	case k.Search.Enabled() && msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && msg.Runes[0] == '/':
 		// Text pasted, or typed faster than it is read, arrives as one key: "/abc" searches for abc.
 		return m.startSearch(string(msg.Runes[1:]))
 	case key.Matches(msg, k.NextMatch):

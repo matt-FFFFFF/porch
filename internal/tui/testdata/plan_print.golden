@@ -1,0 +1,12 @@
+🏗️  Porch · static ***
+Plan preview · 7 commands · nothing runs
+
+  ├── • build                                                            │ go build ./...
+  ├── ▾ each
+  │   └── • lint                                                         │ per item (known after apply) · golangci-lint…
+  ├── ▾ graph
+  │   ├── • a                                                            │ echo a ***
+  │   └── • b                                                            │ after a · echo b
+  ├── • in temp                                                          │ cwd (known after apply) · ls
+  ├── • docs                                                             │ will skip · make docs
+  └── • publish                                                          │ if (known after apply) · make publish

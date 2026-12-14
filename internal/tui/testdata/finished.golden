@@ -1,20 +1,20 @@
 🏗️  Porch · demo
 ████████████████████████ 5/5 · ⚡ 0  ✅ 3  ❌ 1  ⏩ 1 · 00:07
 ╭────────────────────────────────────────────────╮╭────────────────────────────────────────────────╮
-│  ├── ✅ build (1s)                             ││db · success · following                        │
-│  ├── ✅ each                                   ││No output                                       │
+│  ├── ✅ build (1s)                             ││unit · failed · following                       │
+│  ├── ✅ each                                   ││FAIL: TestThing                                 │
 │  │   └── ✅ [a]                                ││                                                │
 │  │       └── ✅ lint (1s)                      ││                                                │
 │  ├── ❌ checks                                 ││                                                │
-│  │   ├── ❌ unit (4s)       │ FAIL: TestThing  ││                                                │
-│› │   └── ✅ db (4s)                            ││                                                │
-│  └── ⏩ deploy              │ a previous comma…││                                                │
-│                                                ││                                                │
-│                                                ││                                                │
-│                                                ││                                                │
-│                                                ││                                                │
-│                                                ││                                                │
-│                                                ││                                                │
+│› │   ├── ❌ unit (4s)       │ FAIL: TestThing  ││                                                │
+│  │   └── ✅ db (4s)                            ││                                                │
 ╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│❌ First failure: checks › unit                                                                   │
+│cwd      .                                                                                        │
+│env      same as its batch                                                                        │
+│error    FAIL: TestThing                                                                          │
+│y copy the command and stderr                                                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ⚠️  Finished with errors, press e for the failures, q to see full details
-↑/↓ move • ←/→ fold • tab switch pane • e next failure • F filter • / search • ? help • q quit
+↑/↓ move • ←/→ fold • tab switch pane • e next failure • y copy failure • F filter • / search …

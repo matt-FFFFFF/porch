@@ -49,6 +49,16 @@ The output is masked when it is drawn, as are the labels, so a value masked duri
 
 `view.go` renders the header, the two panes and a footer with the status and the help, or the search being typed. It reads the model and changes nothing. Both panes are `bubbles/viewport`s. The model handles every key itself; the viewports only take mouse wheel events. From 90 columns the panes are side by side; below that, only the pane with the focus is shown. `Model.now` is the clock, so tests can fix it.
 
+## Failure summary
+
+`summary.go` adds the panel shown once the run is over with a failure. On `runDoneMsg`, `Model.Update` asks `State.FirstFailure` for the first failed command in plan order (or the first failed batch) and keeps only its ID; the panel is drawn from the state and the plan each time, through the model's mask. Its cwd, exit code and stderr come from the node's `KindFinished` event (`Node.Cwd`, `Node.ExitCode`, `Node.Stderr`). The env diff is `plan.Plan.EnvDiff` between the plan node and its batch's, and the command is `plan.Node.Command`.
+
+`y` returns a `tea.Cmd` that writes `ansi.SetSystemClipboard` (OSC 52) to the writer given with `WithClipboard` (`os.Stdout` in `Runner`) and reports back with `copiedMsg`, so the copy is tested against a buffer.
+
+## Plan preview
+
+`static.go` shows a plan without running it, for `porch plan --tui`. `NewPlanModel` is the same model and `State` with `static` set: there are no events or ticks, and the view draws the plan's details (`planDetail`) and a plan header instead of progress. `ShowPlan` runs it in the terminal; `WritePlan` renders the tree once, for when stdout is not a terminal.
+
 ## Mode selection
 
 `cmd/porch/run` decides whether to show the TUI in `wantTUI`: `--no-tui` and `--tui` win; otherwise the TUI is shown when stdout is a terminal, the `CI` environment variable is not set and the events do not go to stdout.
@@ -57,4 +67,5 @@ The output is masked when it is drawn, as are the labels, so a value masked duri
 
 - `state_test.go`: table-style tests of `State`, with no terminal.
 - `nav_test.go` and `logpane_test.go`: tests of the keys, the selection, the filter, following and searching the output, and reading it from a store, driven through `Model.Update`.
+- `summary_test.go` and `static_test.go`: `FirstFailure`, the summary panel, its height in the two-pane and narrow layouts, and the copy; the plan preview and its keys (golden `summary`, `summary_narrow`, `plan` and `plan_print`).
 - `view_test.go`: golden tests of whole views (initial plan, mid-run with a foreach expanded, finished with a failure, the output pane, a narrow terminal, a filter with the full help) in `testdata/*.golden`. Run `go test ./internal/tui -run TestView -update` to rewrite them after a deliberate change, and review the diff.

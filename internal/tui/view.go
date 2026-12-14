@@ -28,6 +28,11 @@ const (
 
 // chromeHeight returns the number of lines around the panes.
 func (m *Model) chromeHeight() int {
+	return m.baseChromeHeight() + m.summaryHeight()
+}
+
+// baseChromeHeight returns the number of lines around the panes, without the failure summary.
+func (m *Model) baseChromeHeight() int {
 	h := headerLines + statusLines + lipgloss.Height(m.renderFooter())
 	if m.signalCount > 0 {
 		h++
@@ -39,7 +44,7 @@ func (m *Model) chromeHeight() int {
 // split reports whether the panes are side by side. On a narrower terminal only the pane with the
 // focus is shown, and tab switches between them.
 func (m *Model) split() bool {
-	return m.width >= splitMinWidth
+	return m.width >= splitMinWidth && !m.static
 }
 
 // paneWidths returns the widths of the tree pane and the log pane, borders included.
@@ -61,30 +66,37 @@ func (m *Model) View() string {
 
 	var b strings.Builder
 
-	title := "🏗️  Porch"
-	if m.name != "" {
-		title += " · " + m.safe(m.name)
-	}
-
-	b.WriteString(m.styles.Title.Render(title))
+	// A line wider than the terminal would wrap onto another row: the lines of text are cut to fit.
+	b.WriteString(m.fit(m.renderTitle()))
 	b.WriteString("\n")
-	b.WriteString(m.renderProgress())
+	b.WriteString(m.fit(m.renderProgress()))
 	b.WriteString("\n")
 
 	if m.signalCount > 0 {
 		msg := fmt.Sprintf("⚠️  Signal received: %s (count: %d, first at %s)",
 			m.lastSignal, m.signalCount, m.signalTime.Format("15:04:05"))
-		b.WriteString(m.styles.Failed.Render(msg))
+		b.WriteString(m.fit(m.styles.Failed.Render(msg)))
 		b.WriteString("\n")
 	}
 
 	b.WriteString(m.renderPanes())
 	b.WriteString("\n")
-	b.WriteString(m.renderStatus())
+
+	if s := m.renderSummary(); s != "" {
+		b.WriteString(s)
+		b.WriteString("\n")
+	}
+
+	b.WriteString(m.fit(m.renderStatus()))
 	b.WriteString("\n")
 	b.WriteString(m.renderFooter())
 
 	return b.String()
+}
+
+// fit cuts a line of text to the width of the terminal.
+func (m *Model) fit(line string) string {
+	return ansi.Truncate(line, max(m.width, 1), "…")
 }
 
 // renderPanes renders the tree and the log pane side by side, or the one with the focus on a
@@ -123,8 +135,22 @@ func (m *Model) renderFooter() string {
 	return m.help.View(m.keys)
 }
 
+// renderTitle renders the title line: porch and the name of the configuration.
+func (m *Model) renderTitle() string {
+	title := "🏗️  Porch"
+	if m.name != "" {
+		title += " · " + m.safe(m.name)
+	}
+
+	return m.styles.Title.Render(title)
+}
+
 // renderProgress renders the progress bar over the commands, the counts, the elapsed time and the ETA.
 func (m *Model) renderProgress() string {
+	if m.static {
+		return m.renderPlanHeader()
+	}
+
 	c := m.state.Counts()
 
 	filled := 0
@@ -157,11 +183,16 @@ func (m *Model) renderStatus() string {
 	var status string
 
 	switch {
+	case m.static:
+		status = m.styles.Pending.Render("📋  Plan preview, nothing runs; press q to exit")
 	case !m.done:
 		status = m.styles.Pending.Render("⏳  Running, please wait...")
+	case m.state.Failed() && !m.failureShown() && m.summaryHeight() > 0:
+		// Only the run itself failed, and the summary says why: point to it rather than repeat it.
+		status = m.styles.Failed.Render("⚠️  Run failed, see below; press y to copy the error, q to see full details")
 	case m.state.Failed() && !m.failureShown():
 		// Only the run itself failed, as when a foreach at the root cannot list its items: the tree
-		// has no row for it, so say why here.
+		// has no row for it, and the summary no room, so say why here.
 		status = m.styles.Failed.Render(ansi.Truncate("⚠️  Run failed: "+m.safe(m.rootMessage())+
 			", press q to see full details", max(m.width, 1), "…"))
 	case m.state.Failed():
@@ -244,6 +275,10 @@ func (m *Model) treeLine(r row) string {
 
 // look returns the icon and the label style of a node.
 func (m *Model) look(n *Node) (string, lipgloss.Style) {
+	if m.static {
+		return m.planLook(n)
+	}
+
 	switch n.Status {
 	case StatusRunning:
 		if n.Ready {
@@ -286,12 +321,16 @@ func (m *Model) detail(n *Node) string {
 	}
 
 	// Output can hold escape sequences, which could split a masked value or move the cursor: the
-	// column shows the text without them, in its own style.
+	// column shows the text without them (safe strips them, then masks again), in its own style.
 	return style.Render(m.safe(text))
 }
 
 // detailText returns the text of the node's detail column and its style.
 func (m *Model) detailText(n *Node) (string, lipgloss.Style) {
+	if m.static {
+		return m.planDetail(n)
+	}
+
 	switch n.Status {
 	case StatusFailed, StatusCancelled:
 		return n.Message, m.styles.Error

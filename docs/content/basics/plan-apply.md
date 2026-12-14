@@ -91,7 +91,7 @@ porch apply plan.json
 
 `porch apply` takes the execution flags of `porch run`, such as `--tui`, `--out`, `--events`, `--fail-fast` and `--log-dir`. It rejects `-f`, `--var` and `--var-file`, because the configuration was read when the plan was made.
 
-`porch plan --json` prints the plan file to stdout instead of the tree.
+`porch plan --json` prints the plan file to stdout instead of the tree. `porch plan --tui` shows the plan in the tree of the [TUI](../../tui/#previewing-a-plan), where you can scroll through it; without a terminal it prints that tree once.
 
 ### The plan file
 

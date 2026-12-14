@@ -30,7 +30,11 @@ porch run -f workflow.yaml --no-tui
 
 The top line is a progress bar over the commands, the counts of running, successful, failed and skipped commands, the elapsed time and, once a command has finished, an estimate of the time left. The estimate assumes the commands left take as long, on average, as those that have finished.
 
-Below it is the tree of the plan, grouped by batch. Each line shows a command or batch, its status and how long it ran. The column on the right adds a detail:
+Below it are two panes side by side: the tree of the plan on the left, and the output of the selected command on the right.
+
+### The tree
+
+The tree shows the plan grouped by batch. Each line shows a command or batch, its status and how long it ran. `›` marks the selected line. A column on the right of the tree adds a detail, when the pane is wide enough for it next to the labels:
 
 | Status | Detail |
 | ------ | ------ |
@@ -40,6 +44,22 @@ Below it is the tree of the plan, grouped by batch. Each line shows a command or
 | Pending | the commands it is waiting for (`waiting on build`), or `not run` once the run is over |
 
 A `foreachdirectory` shows its commands once, marked `runs for each item`, until it has listed its items. Then it shows a batch for each item, with the commands under it.
+
+Until you move the selection, it follows the command that started last, so the output pane shows what is running. A collapsed batch shows how many nodes it holds, as in `[+3]`.
+
+### The output pane
+
+The output pane shows what the selected command wrote to stdout and stderr, as it writes it. Lines written to stderr are drawn in a faint red, unless the command coloured them itself. Colours are kept; other terminal control sequences are removed, and a line that redraws itself with carriage returns (a progress bar) shows as its last state. A command with no output shows its detail instead, such as why it was skipped.
+
+The pane follows the output, keeping the newest line in view. Scrolling up stops following, and scrolling back to the end (or pressing `f`) follows again. The title line says whether the pane is following.
+
+The TUI keeps the last 10,000 chunks of output for each command. When older output was dropped, the title says `older output dropped`; the command's log file has all of it.
+
+Press `/` to search the output. Type the text and press `Enter`. You can also paste text that starts with `/`, such as `/error`, to open the search with the rest filled in; text pasted while you type a search goes into it. Once you press `Enter`, the pane jumps to the first match at or below the top of the pane and highlights it, and the title shows the match count. `n` and `N` jump to the next and previous match. The search ignores case and looks at the masked output.
+
+### Narrow terminals
+
+On a terminal narrower than 90 columns the panes do not fit side by side. The TUI shows one pane at a time: `Tab` (or `Enter` in the tree) switches between them.
 
 ### Status icons
 
@@ -55,12 +75,28 @@ A `foreachdirectory` shows its commands once, marked `runs for each item`, until
 
 ### Keys
 
+The keys act on the pane with the focus, which has the brighter border. Press `?` to show all of them.
+
 | Key | Action |
 | --- | ------ |
-| `↑`/`↓`, `j`/`k` | Scroll the tree |
-| `PgUp`/`PgDn` | Scroll a page |
+| `↑`/`↓`, `k`/`j` | Move the selection in the tree, or scroll the output a line |
+| `PgUp`/`PgDn` | Move or scroll a page |
+| `g`/`Home`, `G`/`End` | Go to the top or the bottom |
+| `←`/`h` | Collapse the selected batch, or select the batch above |
+| `→`/`l` | Expand the selected batch, or select its first node |
+| `Space` | Collapse or expand the selected batch (in the output: a page down) |
+| `Tab` | Switch the focus between the tree and the output |
+| `Enter` | Move the focus to the output |
+| `e` | Select the next failure: a command or batch that failed or was cancelled, where none of the nodes under it did |
+| `F` | Cycle the filter: all nodes, failed ones, running ones. The batches above a node that matches are shown too |
+| `f` | Follow the output, or stop following it |
+| `/` | Search the output; `Enter` searches, `Esc` cancels |
+| `n`/`N` | Jump to the next or previous match |
+| `?` | Show or hide all the keys |
 | `q` | Close the TUI |
 | `Ctrl+C` | Stop the run, as it does without the TUI |
+
+The mouse wheel scrolls the pane under the pointer.
 
 When you close the TUI before the run is over, porch waits for the run to finish and then prints the results tree. Log messages written while the TUI was open are printed then too.
 

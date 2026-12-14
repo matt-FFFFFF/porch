@@ -1,20 +1,20 @@
 🏗️  Porch · demo
 ████████████████████████ 5/5 · ⚡ 0  ✅ 3  ❌ 1  ⏩ 1 · 00:07
-╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
-│├── ✅ build (1s)                                                                                 │
-│├── ✅ each                                                                                       │
-││   └── ✅ [a]                                                                                    │
-││       └── ✅ lint (1s)                                                                          │
-│├── ❌ checks                                                                                     │
-││   ├── ❌ unit (4s)                                       │ FAIL: TestThing                      │
-││   └── ✅ db (4s)                                                                                │
-│└── ⏩ deploy                                              │ a previous command failed            │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-⚠️  Finished with errors, press q to see full details
-↑/↓ or j/k to scroll, PgUp/PgDn for pages, q to quit
+╭────────────────────────────────────────────────╮╭────────────────────────────────────────────────╮
+│  ├── ✅ build (1s)                             ││db · success · following                        │
+│  ├── ✅ each                                   ││No output                                       │
+│  │   └── ✅ [a]                                ││                                                │
+│  │       └── ✅ lint (1s)                      ││                                                │
+│  ├── ❌ checks                                 ││                                                │
+│  │   ├── ❌ unit (4s)       │ FAIL: TestThing  ││                                                │
+│› │   └── ✅ db (4s)                            ││                                                │
+│  └── ⏩ deploy              │ a previous comma…││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+⚠️  Finished with errors, press e for the failures, q to see full details
+↑/↓ move • ←/→ fold • tab switch pane • e next failure • F filter • / search • ? help • q quit

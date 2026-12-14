@@ -1,0 +1,20 @@
+🏗️  Porch · demo
+░░░░░░░░░░░░░░░░░░░░░░░░ 0/5 · ⚡ 1  ✅ 0  ❌ 0  ⏩ 0 · 00:03
+╭────────────────────────────────────────────────╮╭────────────────────────────────────────────────╮
+│› ├── ⚡ build (3s)          │ 100%             ││build · running · following                     │
+│  ├── ⏳ each                │ waiting on build ││go build ./...                                  │
+│  │   └── ⏳ lint            │ runs for each it…││[32mok[0m    porch[m                                     │
+│  ├── ⏳ checks              │ waiting on each  ││warning: slow                                   │
+│  │   ├── ⏳ unit                               ││100%                                            │
+│  │   └── ⏳ db                                 ││                                                │
+│  └── ⏳ deploy              │ waiting on checks││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+│                                                ││                                                │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+⏳  Running, please wait...
+↑/↓ move • ←/→ fold • tab switch pane • e next failure • F filter • / search • ? help • q quit

@@ -311,6 +311,10 @@ func TestView_SummaryLayouts(t *testing.T) {
 		assert.Len(t, strings.Split(view, "\n"), size.height, "%dx%d\n%s", size.width, size.height, view)
 		assert.Contains(t, view, "First failure", "%dx%d", size.width, size.height)
 
+		for _, l := range strings.Split(view, "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(l), size.width, "%dx%d: %q", size.width, size.height, l)
+		}
+
 		if size.width == 70 {
 			assertGolden(t, "summary_narrow", view)
 		}

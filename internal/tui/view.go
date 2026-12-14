@@ -66,15 +66,16 @@ func (m *Model) View() string {
 
 	var b strings.Builder
 
-	b.WriteString(m.renderTitle())
+	// A line wider than the terminal would wrap onto another row: the lines of text are cut to fit.
+	b.WriteString(m.fit(m.renderTitle()))
 	b.WriteString("\n")
-	b.WriteString(m.renderProgress())
+	b.WriteString(m.fit(m.renderProgress()))
 	b.WriteString("\n")
 
 	if m.signalCount > 0 {
 		msg := fmt.Sprintf("⚠️  Signal received: %s (count: %d, first at %s)",
 			m.lastSignal, m.signalCount, m.signalTime.Format("15:04:05"))
-		b.WriteString(m.styles.Failed.Render(msg))
+		b.WriteString(m.fit(m.styles.Failed.Render(msg)))
 		b.WriteString("\n")
 	}
 
@@ -86,11 +87,16 @@ func (m *Model) View() string {
 		b.WriteString("\n")
 	}
 
-	b.WriteString(m.renderStatus())
+	b.WriteString(m.fit(m.renderStatus()))
 	b.WriteString("\n")
 	b.WriteString(m.renderFooter())
 
 	return b.String()
+}
+
+// fit cuts a line of text to the width of the terminal.
+func (m *Model) fit(line string) string {
+	return ansi.Truncate(line, max(m.width, 1), "…")
 }
 
 // renderPanes renders the tree and the log pane side by side, or the one with the focus on a

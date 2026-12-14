@@ -258,6 +258,34 @@ func TestModel_ScrollToCursor(t *testing.T) {
 	assert.Equal(t, 0, m.viewport.YOffset)
 }
 
+func TestModel_HomeAndEndScrollBack(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(testPlan(t), t0)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 9}) // The tree shows 3 rows.
+	require.Equal(t, 0, m.cursor())
+
+	wheel := func(b tea.MouseButton) {
+		m.Update(tea.MouseMsg{X: 5, Y: 4, Action: tea.MouseActionPress, Button: b})
+	}
+
+	wheel(tea.MouseButtonWheelDown)
+	require.Positive(t, m.viewport.YOffset, "the wheel scrolled the selection out of view")
+
+	press(m, "g")
+	assert.Equal(t, 0, m.cursor())
+	assert.Equal(t, 0, m.viewport.YOffset, "g scrolls back to the selection, though it did not move")
+
+	press(m, "G")
+	require.Equal(t, 6, m.cursor())
+	wheel(tea.MouseButtonWheelUp)
+	wheel(tea.MouseButtonWheelUp)
+	require.Zero(t, m.viewport.YOffset)
+
+	press(m, "end")
+	assert.Equal(t, 4, m.viewport.YOffset, "End scrolls back to the last row")
+}
+
 func TestFilter_Next(t *testing.T) {
 	t.Parallel()
 

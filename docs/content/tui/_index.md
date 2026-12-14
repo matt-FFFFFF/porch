@@ -49,13 +49,13 @@ Until you move the selection, it follows the command that started last, so the o
 
 ### The output pane
 
-The output pane shows what the selected command wrote to stdout and stderr, as it writes it. Colours are kept; other terminal control sequences are removed, and a line that redraws itself with carriage returns (a progress bar) shows as its last state. A command with no output shows its detail instead, such as why it was skipped.
+The output pane shows what the selected command wrote to stdout and stderr, as it writes it. Lines written to stderr are drawn in a faint red, unless the command coloured them itself. Colours are kept; other terminal control sequences are removed, and a line that redraws itself with carriage returns (a progress bar) shows as its last state. A command with no output shows its detail instead, such as why it was skipped.
 
 The pane follows the output, keeping the newest line in view. Scrolling up stops following, and scrolling back to the end (or pressing `f`) follows again. The title line says whether the pane is following.
 
 The TUI keeps the last 10,000 chunks of output for each command. When older output was dropped, the title says `older output dropped`; the command's log file has all of it.
 
-Press `/` to search the output. Type the text and press `Enter`: the pane jumps to the first match at or below the top of the pane and highlights it, and the title shows the match count. `n` and `N` jump to the next and previous match. The search ignores case and looks at the masked output.
+Press `/` to search the output. Type the text and press `Enter`. You can also paste text that starts with `/`, such as `/error`, to open the search with the rest filled in; text pasted while you type a search goes into it. Once you press `Enter`, the pane jumps to the first match at or below the top of the pane and highlights it, and the title shows the match count. `n` and `N` jump to the next and previous match. The search ignores case and looks at the masked output.
 
 ### Narrow terminals
 

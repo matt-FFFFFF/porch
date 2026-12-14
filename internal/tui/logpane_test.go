@@ -5,14 +5,17 @@ package tui
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/progress"
+	"github.com/muesli/termenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -388,14 +391,93 @@ func TestModel_OutputIsMaskedAgain(t *testing.T) {
 
 	m := NewModel(testPlan(t), t0, WithMask(mask))
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
-	send(m, ev(progress.KindStarted, "0", 0), out("0", progress.Stdout, "token=abc\n"))
+	send(m,
+		ev(progress.KindStarted, "0", 0),
+		out("0", progress.Stdout, "token=abc\n"),
+		out("0", progress.Stderr, "key=abc"),
+	)
 	require.Contains(t, m.logView.View(), "token=abc")
+	require.Contains(t, m.logView.View(), "key=abc", "a line with no newline yet")
 
 	secret = "abc" // Masked during the run.
 
 	m.Update(tickMsg(t0))
 	assert.NotContains(t, m.logView.View(), "abc")
 	assert.Contains(t, m.logView.View(), "token=***")
+	assert.Contains(t, m.logView.View(), "key=***")
+}
+
+func TestModel_UnfinishedLineIsMaskedAgain(t *testing.T) {
+	t.Parallel()
+
+	secret := ""
+	mask := func(s string) string {
+		if secret == "" {
+			return s
+		}
+
+		return strings.ReplaceAll(s, secret, "***")
+	}
+
+	m := NewModel(testPlan(t), t0, WithMask(mask))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	send(m, ev(progress.KindStarted, "0", 0), out("0", progress.Stdout, "plain\ntoken=abc"))
+	require.Contains(t, m.logView.View(), "token=abc")
+
+	secret = "abc" // Masked during the run, while only the unfinished line holds it.
+
+	m.Update(tickMsg(t0))
+	assert.NotContains(t, m.logView.View(), "abc")
+	assert.Contains(t, m.logView.View(), "token=***")
+}
+
+func TestModel_OtherNodeStartsUnscrolled(t *testing.T) {
+	t.Parallel()
+
+	store := &fakeStore{}
+	m := NewModel(testPlan(t), t0, WithOutput(store.output))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+
+	long := out("0", progress.Stdout, strings.Repeat("x", 300)+"\n")
+	short := out("2/0", progress.Stdout, "short\n")
+	store.add(long, short)
+	send(m, long, short)
+
+	press(m, "tab", "l", "l", "l")
+	require.Positive(t, m.logView.HorizontalScrollPercent())
+
+	press(m, "tab")
+	m.selected = "2/0"
+	m.refresh()
+
+	assert.Equal(t, "2/0", m.logNode)
+	assert.Contains(t, m.logView.View(), "short")
+}
+
+func TestModel_SearchKeepsTheViewHeight(t *testing.T) {
+	t.Parallel()
+
+	for _, end := range []string{"esc", "enter"} {
+		t.Run(end, func(t *testing.T) {
+			t.Parallel()
+
+			m := longRun(t, 50)
+			height := 20
+
+			press(m, "?")
+			require.Equal(t, height, lipgloss.Height(m.View()))
+
+			press(m, "/")
+			assert.Equal(t, height, lipgloss.Height(m.View()), "while searching")
+
+			height = 24
+			m.Update(tea.WindowSizeMsg{Width: 100, Height: height})
+
+			press(m, "l", end)
+			assert.False(t, m.searching)
+			assert.Equal(t, height, lipgloss.Height(m.View()), "after the search")
+		})
+	}
 }
 
 func TestModel_LogKeepsDroppedFlag(t *testing.T) {
@@ -432,4 +514,91 @@ func TestModel_ClickDoesNotFollow(t *testing.T) {
 
 	m.Update(tea.MouseMsg{X: 80, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
 	assert.True(t, m.follow, "scrolling the wheel to the end follows again")
+}
+
+func TestModel_PastedTextOpensSearch(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		msg       tea.KeyMsg
+		searching bool
+		value     string
+	}{
+		{name: "typed fast", msg: tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/abc")}, searching: true, value: "abc"},
+		{
+			name: "pasted", msg: tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/a b"), Paste: true},
+			searching: true, value: "a b",
+		},
+		{name: "a slash", msg: keyMsg("/"), searching: true},
+		{name: "no slash", msg: tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("abc"), Paste: true}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := longRun(t, 5)
+			m.Update(tt.msg)
+
+			assert.Equal(t, tt.searching, m.searching)
+			assert.Equal(t, tt.value, m.search.Value())
+
+			if tt.searching {
+				assert.Equal(t, paneLog, m.focus)
+			}
+		})
+	}
+}
+
+func TestModel_PasteIntoSearch(t *testing.T) {
+	t.Parallel()
+
+	m := longRun(t, 50)
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/line")})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" 4"), Paste: true})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/x"), Paste: true})
+	assert.Equal(t, "line 4/x", m.search.Value(), "while searching, pasted text goes into the search")
+
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	press(m, "enter")
+	assert.Equal(t, "line 4", m.query)
+	assert.Len(t, m.matches, 11) // line 4, and line 40 to line 49.
+}
+
+func TestModel_StderrIsStyled(t *testing.T) {
+	t.Parallel()
+
+	r := lipgloss.NewRenderer(io.Discard)
+	r.SetColorProfile(termenv.ANSI)
+	stderr := r.NewStyle().Foreground(lipgloss.Color("1"))
+
+	m := NewModel(testPlan(t), t0, WithMask(func(s string) string { return strings.ReplaceAll(s, "secret", "***") }))
+	m.styles.Stderr = stderr
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+
+	send(m,
+		ev(progress.KindStarted, "0", 0),
+		out("0", progress.Stdout, "plain\n"),
+		out("0", progress.Stderr, "oops\n"),
+		out("0", progress.Stderr, "\x1b[32mgreen\x1b[0m\n"),
+		out("0", progress.Stderr, "token=secret\x1b[2K\n"),
+		out("0", progress.Stderr, "partial"),
+	)
+
+	lines := strings.Split(m.logView.View(), "\n")
+	require.GreaterOrEqual(t, len(lines), 5)
+
+	assert.True(t, strings.HasPrefix(lines[0], "plain"), "stdout is not styled: %q", lines[0])
+	assert.True(t, strings.HasPrefix(lines[1], stderr.Render("oops")), "stderr is styled: %q", lines[1])
+	assert.True(t, strings.HasPrefix(lines[2], "\x1b[32mgreen"), "a line coloured by the command keeps it: %q", lines[2])
+	assert.True(t, strings.HasPrefix(lines[3], stderr.Render("token=***")), "cleaned, masked, styled: %q", lines[3])
+	assert.Contains(t, lines[4], stderr.Render("partial"), "an unfinished stderr line is styled too")
+
+	m.query = "oops"
+	m.firstMatch()
+	lines = strings.Split(m.logView.View(), "\n")
+	assert.True(t, strings.HasPrefix(lines[1], m.styles.Match.Render("oops")), "the match is highlighted: %q", lines[1])
 }

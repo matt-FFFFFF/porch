@@ -6,6 +6,7 @@ package tui
 import (
 	"bytes"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -293,7 +294,6 @@ func TestModel_CopyFailure(t *testing.T) {
 	assert.Contains(t, m.View(), "copy failed: broken pipe")
 }
 
-
 // The summary fits the two-pane layout and the narrow one, where one pane shows at a time: the
 // view is as high as the terminal.
 //
@@ -344,4 +344,66 @@ func TestModel_SummarySelectsFirstFailure(t *testing.T) {
 	assert.Equal(t, filterAll, m.filter, "the filter that hid it is cleared")
 	assert.Equal(t, "1/0", m.logNode, "the output pane shows its output")
 	assert.True(t, m.keys.Copy.Enabled())
+}
+
+// Opening and closing the search, which takes the help's place, keeps the view as high as the
+// terminal with the summary shown.
+func TestModel_SummaryWithSearch(t *testing.T) {
+	t.Parallel()
+
+	for _, width := range []int{120, 70} {
+		m := NewModel(summaryPlan(t), t0)
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		failedRun(m)
+
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+		require.True(t, m.searching)
+		assert.Len(t, strings.Split(m.View(), "\n"), 24, "searching at %d", width)
+		assert.Contains(t, m.View(), "First failure")
+
+		m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+		assert.Len(t, strings.Split(m.View(), "\n"), 24, "after the search at %d", width)
+
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+		assert.Len(t, strings.Split(m.View(), "\n"), 24, "with the full help at %d", width)
+	}
+}
+
+// The failure selected when the run is over shows its stored output, with stderr styled.
+func TestModel_SummarySelectionStylesStderr(t *testing.T) {
+	t.Parallel()
+
+	r := lipgloss.NewRenderer(io.Discard)
+	r.SetColorProfile(termenv.ANSI)
+	stderr := r.NewStyle().Foreground(lipgloss.Color("1"))
+
+	stored := map[string][]progress.Event{
+		"1/0": {
+			{Kind: progress.KindOutput, NodeID: "1/0", Stream: progress.Stdout, Chunk: "testing\n"},
+			{Kind: progress.KindOutput, NodeID: "1/0", Stream: progress.Stderr, Chunk: "FAIL secret\n"},
+		},
+	}
+
+	m := NewModel(summaryPlan(t), t0, WithMask(maskSecret),
+		WithOutput(func(id string) ([]progress.Event, int) { return stored[id], 0 }))
+	m.styles.Stderr = stderr
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	// vet starts last, so it is selected while the run goes on; unit's output arrives meanwhile.
+	send(m, ev(progress.KindStarted, "1/0", 0), ev(progress.KindStarted, "1/1", 0))
+
+	for _, e := range stored["1/0"] {
+		send(m, e)
+	}
+
+	require.Equal(t, "1/1", m.selected)
+
+	failedRun(m)
+
+	require.Equal(t, "1/0", m.selected)
+
+	lines := strings.Split(m.logView.View(), "\n")
+	require.GreaterOrEqual(t, len(lines), 2)
+	assert.True(t, strings.HasPrefix(lines[0], "testing"), lines[0])
+	assert.True(t, strings.HasPrefix(lines[1], stderr.Render("FAIL ***")), "stderr is styled and masked: %q", lines[1])
 }

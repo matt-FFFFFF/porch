@@ -200,6 +200,8 @@ func (m *Model) moveCursor(delta int) {
 	i := min(max(m.cursor()+delta, 0), len(m.rows)-1)
 	m.selected = m.rows[i].node.ID
 	m.autoSelect = false
+	// Scroll the selection back into view even if it did not move, as the wheel can scroll it out.
+	m.cursorAt = -1
 }
 
 // collapseSelected collapses the selected batch, or selects its batch if it is a command or collapsed.
@@ -294,6 +296,7 @@ func (m *Model) nextFailure() {
 	n := order[i%len(order)]
 	m.selected = n.ID
 	m.autoSelect = false
+	m.cursorAt = -1
 	m.reveal(n)
 }
 

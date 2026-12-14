@@ -103,7 +103,6 @@ func TestPlanModel_QuitKeys(t *testing.T) {
 	}
 }
 
-
 // The plan preview keeps the tree's keys, and has no output pane: the keys for it do nothing.
 func TestPlanModel_Keys(t *testing.T) {
 	t.Parallel()
@@ -128,4 +127,14 @@ func TestPlanModel_Keys(t *testing.T) {
 	assert.NotContains(t, view, "following", "no output pane")
 	assert.NotContains(t, view, "switch pane")
 	assert.Len(t, strings.Split(view, "\n"), 24)
+}
+
+// Pasted text that starts with / opens no search in the plan preview, which has no output.
+func TestPlanModel_PasteDoesNotSearch(t *testing.T) {
+	t.Parallel()
+
+	m := NewPlanModel(staticPlan(t))
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/lint")})
+	assert.False(t, m.searching)
+	assert.Equal(t, paneTree, m.focus)
 }

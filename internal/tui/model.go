@@ -316,12 +316,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.logView.GotoBottom()
 		}
 	case key.Matches(msg, k.Search):
-		m.searching = true
-		m.focus = paneLog
-		m.search.SetValue(m.query)
-		m.search.CursorEnd()
-
-		return m.search.Focus()
+		return m.startSearch(m.query)
+	case k.Search.Enabled() && msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && msg.Runes[0] == '/':
+		// Text pasted, or typed faster than it is read, arrives as one key: "/abc" searches for abc.
+		return m.startSearch(string(msg.Runes[1:]))
 	case key.Matches(msg, k.NextMatch):
 		m.jumpToMatch(1)
 	case key.Matches(msg, k.PrevMatch):
@@ -335,20 +333,36 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
+// startSearch opens the search input, holding text, and gives the output pane the focus.
+func (m *Model) startSearch(text string) tea.Cmd {
+	m.searching = true
+	m.focus = paneLog
+	m.search.SetValue(text)
+	m.search.CursorEnd()
+	// The search input takes the help's place, which can be taller.
+	m.resize(m.width, m.height)
+
+	return m.search.Focus()
+}
+
+// stopSearch closes the search input and fits the panes to the help that takes its place again.
+func (m *Model) stopSearch() {
+	m.searching = false
+	m.search.Blur()
+	m.resize(m.width, m.height)
+}
+
 // handleSearchKey handles a key while the user types a search: enter searches, esc cancels.
 func (m *Model) handleSearchKey(msg tea.KeyMsg) tea.Cmd {
 	switch msg.Type {
 	case tea.KeyEnter:
 		m.query = m.search.Value()
-		m.searching = false
-		m.search.Blur()
+		m.stopSearch()
 		m.firstMatch()
 	case tea.KeyEsc:
-		m.searching = false
-		m.search.Blur()
+		m.stopSearch()
 	case tea.KeyCtrlC:
-		m.searching = false
-		m.search.Blur()
+		m.stopSearch()
 
 		return m.handleKey(msg)
 	default:
@@ -494,6 +508,8 @@ type Styles struct {
 	Selected lipgloss.Style
 	// Match is the current search match in the output.
 	Match lipgloss.Style
+	// Stderr is the output a command wrote to stderr.
+	Stderr lipgloss.Style
 }
 
 // NewStyles returns the default styles.
@@ -513,5 +529,6 @@ func NewStyles() *Styles {
 		Focus:      lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("12")),
 		Selected:   lipgloss.NewStyle().Reverse(true),
 		Match:      lipgloss.NewStyle().Reverse(true),
+		Stderr:     lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Faint(true),
 	}
 }

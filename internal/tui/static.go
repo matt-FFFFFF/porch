@@ -130,7 +130,9 @@ func (m *Model) planDetail(n *Node) (string, lipgloss.Style) {
 		parts = append(parts, "after "+strings.Join(labels, ", "))
 	}
 
-	if c := strings.TrimSpace(pn.Command()); c != "" {
+	// Mask the whole command before cutting it: a masked value can span lines, and its first line
+	// alone would not match the mask.
+	if c := strings.TrimSpace(m.mask(pn.Command())); c != "" {
 		first, _, more := strings.Cut(c, "\n")
 		if more {
 			first += " …"

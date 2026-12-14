@@ -139,7 +139,7 @@ func (m *Model) renderFooter() string {
 func (m *Model) renderTitle() string {
 	title := "🏗️  Porch"
 	if m.name != "" {
-		title += " · " + m.mask(m.name)
+		title += " · " + oneLine(m.mask(m.name))
 	}
 
 	return m.styles.Title.Render(title)
@@ -246,11 +246,11 @@ func (m *Model) treeLine(r row) string {
 	icon, style := m.look(n)
 
 	mark := strings.Repeat(" ", lipgloss.Width(cursorMark))
-	label := style.Render(m.mask(n.Label))
+	label := style.Render(oneLine(m.mask(n.Label)))
 
 	if n.ID == m.selected {
 		mark = cursorMark
-		label = m.styles.Selected.Inherit(style).Render(m.mask(n.Label))
+		label = m.styles.Selected.Inherit(style).Render(oneLine(m.mask(n.Label)))
 	}
 
 	line := mark + m.styles.TreeBranch.Render(r.prefix) + icon + " " + label
@@ -312,7 +312,7 @@ func (m *Model) detail(n *Node) string {
 		return ""
 	}
 
-	return style.Render(m.mask(text))
+	return style.Render(oneLine(m.mask(text)))
 }
 
 // detailText returns the text of the node's detail column and its style.
@@ -345,6 +345,15 @@ func (m *Model) detailText(n *Node) (string, lipgloss.Style) {
 	}
 
 	return "", m.styles.Output
+}
+
+// lineBreaks escapes line breaks as \n and \r (see oneLine).
+var lineBreaks = strings.NewReplacer("\n", `\n`, "\r", `\r`)
+
+// oneLine escapes the line breaks in s, so text drawn on one row stays on it: a label, a detail
+// or a value can hold one. Mask the text first, as a masked value can span lines.
+func oneLine(s string) string {
+	return lineBreaks.Replace(s)
 }
 
 // pad truncates or pads a styled string to the given width.

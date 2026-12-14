@@ -6,10 +6,12 @@ package tui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/matt-FFFFFF/porch/internal/plan"
+	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/muesli/termenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -137,4 +139,35 @@ func TestPlanModel_PasteDoesNotSearch(t *testing.T) {
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/lint")})
 	assert.False(t, m.searching)
 	assert.Equal(t, paneTree, m.focus)
+}
+
+// A masked value can span lines: the whole command is masked before its first line is taken, in the
+// preview and in the summary.
+func TestPlan_MultiLineSecretInCommand(t *testing.T) {
+	t.Parallel()
+
+	secret := "first-secret-line\nsecond-secret-line"
+	mask := func(s string) string { return strings.ReplaceAll(s, secret, "***") }
+
+	cmd := planNode(plan.TypeShell, "deploy")
+	cmd.Spec = &plan.ShellSpec{CommandLine: "deploy --token \"" + secret + "\"\necho done"}
+
+	p, err := plan.Finalize("secrets", nil, planNode(plan.TypeSerial, "root", cmd))
+	require.NoError(t, err)
+
+	m := NewPlanModel(p, WithMask(mask))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+	assert.NotContains(t, m.View(), "secret-line")
+	assert.Contains(t, m.View(), "deploy --token \"***\" …")
+
+	var b strings.Builder
+	require.NoError(t, WritePlan(&b, p, mask, 120))
+	assert.NotContains(t, b.String(), "secret-line")
+
+	run := NewModel(p, t0, WithMask(mask))
+	run.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+	send(run, fin("0", time.Second, runbatch.ResultStatusError), fin(plan.RootID, time.Second, runbatch.ResultStatusError))
+	run.Update(runDoneMsg{})
+	assert.Contains(t, run.View(), "First failure")
+	assert.NotContains(t, run.View(), "secret-line")
 }

@@ -311,6 +311,11 @@ func TestView_SummaryLayouts(t *testing.T) {
 		assert.Len(t, strings.Split(view, "\n"), size.height, "%dx%d\n%s", size.width, size.height, view)
 		assert.Contains(t, view, "First failure", "%dx%d", size.width, size.height)
 
+		// A very short terminal leaves room for no output at all.
+		if strings.Contains(view, "│stderr") {
+			assert.Contains(t, view, "line 7 ***", "the end of stderr is kept at %dx%d", size.width, size.height)
+		}
+
 		for _, l := range strings.Split(view, "\n") {
 			assert.LessOrEqual(t, lipgloss.Width(l), size.width, "%dx%d: %q", size.width, size.height, l)
 		}
@@ -406,4 +411,62 @@ func TestModel_SummarySelectionStylesStderr(t *testing.T) {
 	require.GreaterOrEqual(t, len(lines), 2)
 	assert.True(t, strings.HasPrefix(lines[0], "testing"), lines[0])
 	assert.True(t, strings.HasPrefix(lines[1], stderr.Render("FAIL ***")), "stderr is styled and masked: %q", lines[1])
+}
+
+// A root that failed alone, as a root foreach that cannot list its items does, is the failure the
+// summary shows, though it has no row in the tree.
+func TestModel_SummaryOfFailedRoot(t *testing.T) {
+	t.Parallel()
+
+	p, err := plan.Finalize("root foreach", nil, planNode(plan.TypeForEachDirectory, "each",
+		planNode(plan.TypeShell, "lint"),
+	))
+	require.NoError(t, err)
+
+	clip := new(bytes.Buffer)
+	m := NewModel(p, t0, WithClipboard(clip))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+
+	root := fin(plan.RootID, time.Second, runbatch.ResultStatusError)
+	root.Err = errors.New("listing directories: no such directory")
+	send(m, root)
+	m.Update(runDoneMsg{})
+
+	n, ok := m.state.FirstFailure()
+	require.True(t, ok)
+	assert.Equal(t, plan.RootID, n.ID)
+
+	view := m.View()
+	assert.Contains(t, view, "First failure: each")
+	assert.Contains(t, view, "listing directories: no such directory")
+	assert.Len(t, strings.Split(view, "\n"), 24)
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	require.NotNil(t, cmd)
+	cmd()
+	assert.Equal(t, ansi.SetSystemClipboard("listing directories: no such directory"), clip.String())
+}
+
+// A line break in a label is escaped wherever the label is drawn on one row: the summary's title,
+// the tree and the output pane's title. The view stays as high as the terminal.
+func TestModel_SummaryLabelWithLineBreak(t *testing.T) {
+	t.Parallel()
+
+	p := summaryPlan(t)
+	for i := range p.Nodes {
+		if p.Nodes[i].Label == "unit" {
+			p.Nodes[i].Label = "unit\nsecond line"
+		}
+	}
+
+	for _, width := range []int{120, 70} {
+		m := NewModel(p, t0)
+		m.Update(tea.WindowSizeMsg{Width: width, Height: 24})
+		failedRun(m)
+
+		view := m.View()
+		assert.Len(t, strings.Split(view, "\n"), 24, view)
+		assert.Contains(t, view, "First failure: checks › unit\\nsecond line")
+		assert.Contains(t, view, "unit\\nsecond line (2s)")
+	}
 }

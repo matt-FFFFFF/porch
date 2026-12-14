@@ -50,7 +50,8 @@ func WithClipboard(w io.Writer) Option {
 }
 
 // FirstFailure returns the first command, in plan order, that failed, or else the first batch that
-// did, as a foreach does when it cannot list its items. Nodes porch cancelled are not failures.
+// did, as a foreach does when it cannot list its items, or else the root, when it failed alone (a
+// root foreach that cannot list its items). Nodes porch cancelled are not failures.
 func (s *State) FirstFailure() (*Node, bool) {
 	var leaf, batch *Node
 
@@ -64,15 +65,25 @@ func (s *State) FirstFailure() (*Node, bool) {
 		}
 	})
 
-	if leaf != nil {
+	switch root, ok := s.nodes[s.Root]; {
+	case leaf != nil:
 		return leaf, true
+	case batch != nil:
+		return batch, true
+	case ok && root.Status == StatusFailed:
+		return root, true
+	default:
+		return nil, false
 	}
-
-	return batch, batch != nil
 }
 
-// Path returns the labels of the batches above the node, below the root, and of the node itself.
+// Path returns the labels of the batches above the node, below the root, and of the node itself;
+// for the root, its own label.
 func (s *State) Path(n *Node) []string {
+	if n != nil && n.ID == s.Root {
+		return []string{n.Label}
+	}
+
 	var out []string
 
 	for ; n != nil && n.ID != s.Root; n = s.nodes[n.Parent] {
@@ -92,9 +103,14 @@ func (m *Model) showSummary() {
 
 	m.summary.id = n.ID
 	m.keys.Copy.SetEnabled(true)
-	m.selected = n.ID
 	m.autoSelect = false
-	m.reveal(n)
+
+	// The root has no row in the tree to select.
+	if n.ID != m.state.Root {
+		m.selected = n.ID
+		m.reveal(n)
+	}
+
 	m.resize(m.width, m.height)
 }
 
@@ -144,28 +160,33 @@ func (m *Model) summaryLines() []string {
 		return m.styles.Help.Render(fmt.Sprintf("%-*s", summaryFieldWidth, name)) + style.Render(value)
 	}
 
-	title := "❌ First failure: " + m.mask(strings.Join(m.state.Path(n), " › "))
+	// Labels are masked whole, then their line breaks escaped, so the title is one row.
+	title := "❌ First failure: " + oneLine(m.mask(strings.Join(m.state.Path(n), " › ")))
 	if n.ExitCode != 0 {
 		title += fmt.Sprintf(" (exit code %d)", n.ExitCode)
 	}
 
-	lines := []string{m.styles.Failed.Bold(true).Render(title)}
+	head := []string{m.styles.Failed.Bold(true).Render(title)}
+	head = append(head, prefixed("cwd", m.mask(m.failureCwd(n, pn)), 1, field, m.styles.Output)...)
 
-	lines = append(lines, prefixed("cwd", m.mask(m.failureCwd(n, pn)), 1, field, m.styles.Output)...)
+	command := ""
 
 	if inPlan {
 		if parent, ok := m.state.plan.Node(pn.Parent); ok {
 			diff := m.state.plan.EnvDiff(pn, parent, m.maskEnv...)
-			lines = append(lines, field("env", envDiffText(diff, m.mask), m.styles.Output))
+			head = append(head, field("env", envDiffText(diff, m.mask), m.styles.Output))
 		}
 
-		lines = append(lines, prefixed("command", m.mask(pn.Command()), summaryCommandLines, field, m.styles.Output)...)
+		command = m.mask(pn.Command())
 	}
 
-	if stderr := tailLines(n.Stderr, summaryStderrLines); stderr != "" {
-		lines = append(lines, prefixed("stderr", m.mask(stderr), summaryStderrLines, field, m.styles.Error)...)
-	} else {
-		lines = append(lines, prefixed("error", m.mask(n.Message), summaryStderrLines, field, m.styles.Error)...)
+	// The output: the end of stderr, which says last what went wrong, or else the error.
+	output := func(limit int) []string {
+		if stderr := tailLines(n.Stderr, limit); stderr != "" {
+			return prefixed("stderr", m.mask(stderr), limit, field, m.styles.Error)
+		}
+
+		return prefixed("error", m.mask(n.Message), limit, field, m.styles.Error)
 	}
 
 	hint := "y copy the command and stderr"
@@ -173,7 +194,22 @@ func (m *Model) summaryLines() []string {
 		hint += " · " + m.summary.notice
 	}
 
-	lines = append(lines, m.styles.Help.Render(hint))
+	// Fit the command and the output into the room the rest leaves: shorten the command first, then
+	// the output, which keeps its last lines.
+	cmdLimit, outLimit := summaryCommandLines, summaryStderrLines
+	body := func() []string {
+		return append(prefixed("command", command, cmdLimit, field, m.styles.Output), output(outLimit)...)
+	}
+
+	for len(head)+len(body())+1 > room && (cmdLimit > 1 || outLimit > 1) {
+		if cmdLimit > 1 {
+			cmdLimit--
+		} else {
+			outLimit--
+		}
+	}
+
+	lines := append(append(head, body()...), m.styles.Help.Render(hint))
 
 	if len(lines) > room {
 		lines = append(lines[:room-1], lines[len(lines)-1])
@@ -243,7 +279,7 @@ func envDiffText(diff []plan.EnvChange, mask func(string) string) string {
 	parts := make([]string, 0, len(diff))
 
 	for _, c := range diff {
-		value := "=" + strings.NewReplacer("\n", `\n`, "\r", `\r`).Replace(mask(c.Value))
+		value := "=" + oneLine(mask(c.Value))
 		if c.Masked {
 			value = "=" + plan.Masked
 		}

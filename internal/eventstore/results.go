@@ -23,9 +23,10 @@ func (s *Store) Results(p *plan.Plan) runbatch.Results {
 
 // Results builds the results of a run of the plan from its events, in the shape the plan's Run
 // returns them: one result for the root, and under each batch a result for each of its children
-// that finished or was skipped, in the plan's order. A foreach has a result for each of its items,
-// as its KindExpanded event lists them. A node that has no event of its own but has children
-// with one did not finish: its result says so. It returns nil if no node finished.
+// that started or was skipped, in the plan's order. A foreach has a result for each of its items,
+// as its KindExpanded event lists them. A node that started, or has children that did, but has
+// not finished, for example because the TUI returned while it ran, has a result that says it did
+// not finish. It returns nil if no node started.
 func Results(p *plan.Plan, events []progress.Event) runbatch.Results {
 	root, ok := p.Node(p.Root)
 	if !ok {
@@ -33,9 +34,10 @@ func Results(p *plan.Plan, events []progress.Event) runbatch.Results {
 	}
 
 	pr := projection{
-		plan:  p,
-		final: make(map[string]progress.Event),
-		items: make(map[string][]progress.Item),
+		plan:    p,
+		final:   make(map[string]progress.Event),
+		started: make(map[string]progress.Event),
+		items:   make(map[string][]progress.Item),
 	}
 
 	for _, e := range events {
@@ -45,7 +47,18 @@ func Results(p *plan.Plan, events []progress.Event) runbatch.Results {
 			pr.final[e.NodeID] = e
 		case progress.KindExpanded:
 			pr.items[e.NodeID] = e.Items
-		case progress.KindStarted, progress.KindReady, progress.KindOutput:
+		case progress.KindStarted:
+			pr.started[e.NodeID] = e
+		case progress.KindReady:
+			// A ready service is still running; its ready event knows its working directory.
+			s, ok := pr.started[e.NodeID]
+			if !ok {
+				s = e
+			}
+
+			s.Cwd = e.Cwd
+			pr.started[e.NodeID] = s
+		case progress.KindOutput:
 		}
 	}
 
@@ -62,13 +75,15 @@ type projection struct {
 	plan *plan.Plan
 	// final is the skipped or finished event of each node, by node ID.
 	final map[string]progress.Event
+	// started is the started event of each node that started, by node ID.
+	started map[string]progress.Event
 	// items are the nodes each foreach made at run time, by the foreach's node ID.
 	items map[string][]progress.Item
 }
 
 // node returns the result of the plan node n, which ran with the node ID id: the plan's ID, or one
 // made at run time under a foreach item. It returns nil if neither the node nor anything under it
-// finished.
+// started or was skipped.
 func (pr *projection) node(n plan.Node, id string) *runbatch.Result {
 	var children runbatch.Results
 
@@ -101,20 +116,25 @@ func (pr *projection) children(n plan.Node, parent string) runbatch.Results {
 }
 
 // result returns the result of the node with the given ID and children, from its final event.
-// A node with no final event did not finish: it has a result only if a child has one.
+// A node with no final event did not finish: it has a result if it started or a child has one,
+// and none if it never started.
 func (pr *projection) result(id, label string, children runbatch.Results) *runbatch.Result {
 	e, ok := pr.final[id]
 	if !ok {
-		if len(children) == 0 {
+		s, started := pr.started[id]
+		if !started && len(children) == 0 {
 			return nil
 		}
 
 		return &runbatch.Result{
-			Label:    label,
-			ExitCode: -1,
-			Error:    ErrNotFinished,
-			Status:   runbatch.ResultStatusCancelled,
-			Children: children,
+			Label:     label,
+			ExitCode:  -1,
+			Error:     ErrNotFinished,
+			Status:    runbatch.ResultStatusCancelled,
+			Children:  children,
+			Type:      s.RunnableType,
+			Cwd:       s.Cwd,
+			StartedAt: s.Time,
 		}
 	}
 

@@ -166,22 +166,59 @@ func TestResults_NotFinished(t *testing.T) {
 	t.Parallel()
 
 	p := projectionPlan(t)
+	start := time.Now()
 
-	assert.Nil(t, Results(p, nil), "nothing finished")
+	assert.Nil(t, Results(p, nil), "nothing started")
 
-	res := Results(p, []progress.Event{
-		{Kind: progress.KindStarted, NodeID: "."},
-		finished("0", []string{"root", "build"}, runbatch.OSCommandType, runbatch.ResultStatusSuccess),
-		{Kind: progress.KindStarted, NodeID: "1"},
+	t.Run("first command still running", func(t *testing.T) {
+		t.Parallel()
+
+		// As when the TUI returns before any command has finished.
+		res := Results(p, []progress.Event{
+			{Kind: progress.KindStarted, NodeID: ".", LabelPath: []string{"root"}, RunnableType: runbatch.SerialBatchType},
+			{
+				Kind: progress.KindStarted, NodeID: "0", LabelPath: []string{"root", "build"},
+				RunnableType: runbatch.OSCommandType, Time: start,
+			},
+		})
+		require.Len(t, res, 1)
+
+		root := res[0]
+		assert.Equal(t, runbatch.ResultStatusCancelled, root.Status, "the run did not finish")
+		require.ErrorIs(t, root.Error, ErrNotFinished)
+		assert.Equal(t, runbatch.ResultStatusCancelled, res.OverallStatus())
+		require.Len(t, root.Children, 1, "nodes that never started are left out")
+
+		build := root.Children[0]
+		assert.Equal(t, "build", build.Label)
+		assert.Equal(t, runbatch.OSCommandType, build.Type)
+		assert.Equal(t, -1, build.ExitCode)
+		assert.Equal(t, start, build.StartedAt)
+		require.ErrorIs(t, build.Error, ErrNotFinished)
 	})
-	require.Len(t, res, 1)
 
-	root := res[0]
-	assert.Equal(t, "root", root.Label)
-	assert.Equal(t, runbatch.ResultStatusCancelled, root.Status)
-	require.ErrorIs(t, root.Error, ErrNotFinished)
-	require.Len(t, root.Children, 1, "nodes that did not finish, with nothing under them that did, are left out")
-	assert.Equal(t, "build", root.Children[0].Label)
+	t.Run("command still running after a finished sibling", func(t *testing.T) {
+		t.Parallel()
+
+		res := Results(p, []progress.Event{
+			{Kind: progress.KindStarted, NodeID: "."},
+			finished("0", []string{"root", "build"}, runbatch.OSCommandType, runbatch.ResultStatusSuccess),
+			{Kind: progress.KindStarted, NodeID: "2", LabelPath: []string{"root", "svc"}},
+			{Kind: progress.KindReady, NodeID: "2", LabelPath: []string{"root", "svc"}, Cwd: "/srv"},
+		})
+		require.Len(t, res, 1)
+
+		root := res[0]
+		require.ErrorIs(t, root.Error, ErrNotFinished)
+		require.Len(t, root.Children, 2)
+		assert.Equal(t, runbatch.ResultStatusSuccess, root.Children[0].Status)
+
+		svc := root.Children[1]
+		assert.Equal(t, "svc", svc.Label)
+		assert.Equal(t, runbatch.ResultStatusCancelled, svc.Status)
+		assert.Equal(t, "/srv", svc.Cwd, "from the ready event")
+		require.ErrorIs(t, svc.Error, ErrNotFinished)
+	})
 }
 
 func TestRuntimeID(t *testing.T) {

@@ -128,6 +128,116 @@ func envText(n Node, mask []string) string {
 	return strings.Join(parts, ", ")
 }
 
+// Command returns what a command runs, as written: its command line, its script, or the script
+// file it runs. It is "" for a batch.
+func (n *Node) Command() string {
+	switch s := n.Spec.(type) {
+	case *ShellSpec:
+		return s.CommandLine
+	case *ServiceSpec:
+		return s.CommandLine
+	case *PwshSpec:
+		if s.ScriptFile != "" {
+			return s.ScriptFile
+		}
+
+		return s.Script
+	}
+
+	return ""
+}
+
+// EnvChangeKind says how a variable of a node's environment differs from its batch's.
+type EnvChangeKind int
+
+const (
+	// EnvAdded means the batch does not set the variable.
+	EnvAdded EnvChangeKind = iota
+	// EnvChanged means the node sets the variable to another value than its batch does.
+	EnvChanged
+	// EnvRemoved means the batch sets the variable and the node does not.
+	EnvRemoved
+)
+
+// EnvChange is a variable of a node's environment that differs from its batch's.
+type EnvChange struct {
+	// Name is the name of the variable.
+	Name string
+	// Value is the node's value, as written (with any placeholders); empty when Masked or removed.
+	Value string
+	// Masked is true for a masked variable, whose value is not shown.
+	Masked bool
+	// Kind says how the variable differs.
+	Kind EnvChangeKind
+}
+
+// EnvDiff returns the variables of n's environment that differ from those of parent, its batch,
+// sorted by name. The values of masked variables are left out.
+func (p *Plan) EnvDiff(n, parent Node) []EnvChange {
+	type value struct {
+		v   string
+		ref bool // A masked value withheld from the plan file (see Node.EnvRefs).
+	}
+
+	env := func(n Node) map[string]value {
+		out := make(map[string]value, len(n.Env)+len(n.EnvRefs))
+		for k, v := range n.Env {
+			out[k] = value{v: v}
+		}
+
+		for _, r := range n.EnvRefs {
+			if _, ok := out[r]; !ok {
+				out[r] = value{ref: true}
+			}
+		}
+
+		return out
+	}
+
+	mine, theirs := env(n), env(parent)
+
+	var out []EnvChange
+
+	for k, v := range mine {
+		c := EnvChange{Name: k, Value: v.v, Masked: v.ref || isMasked(p.MaskEnv, k)}
+
+		pv, ok := theirs[k]
+
+		switch {
+		case !ok:
+			c.Kind = EnvAdded
+		case pv != v:
+			c.Kind = EnvChanged
+		default:
+			continue
+		}
+
+		if c.Masked {
+			c.Value = ""
+		}
+
+		out = append(out, c)
+	}
+
+	for k := range theirs {
+		if _, ok := mine[k]; !ok {
+			out = append(out, EnvChange{Name: k, Masked: isMasked(p.MaskEnv, k), Kind: EnvRemoved})
+		}
+	}
+
+	slices.SortFunc(out, func(a, b EnvChange) int { return strings.Compare(a.Name, b.Name) })
+
+	return out
+}
+
+// Hider returns a function that replaces the values of the plan's masked variables in a string,
+// as WriteText does, for showing the plan elsewhere.
+func (p *Plan) Hider() func(string) string {
+	secrets := p.secretValues()
+
+	return func(s string) string { return hideSecrets(s, secrets) }
+}
+
 // commandText returns the lines that show what a node runs: its command line, script or loop.
 func commandText(n Node) []string {
 	line := func(label, s string) string {

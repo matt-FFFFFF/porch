@@ -152,10 +152,10 @@ func (m *Model) summaryLines() []string {
 	pn, inPlan := m.state.plan.Node(n.PlanID)
 	width := max(m.width-borderSize, 1)
 
-	// Each field is one row: a value is split into lines before it gets here (see prefixed), and
-	// tabs are expanded so the row is no wider than it is measured.
+	// Each field is one row: a value is split into lines before it gets here (see prefixed), masked,
+	// and made safe to draw (oneLine), so the row is no wider than it is measured.
 	field := func(name, value string, style lipgloss.Style) string {
-		value = strings.ReplaceAll(value, "\t", strings.Repeat(" ", tabWidth))
+		value = oneLine(value)
 
 		return m.styles.Help.Render(fmt.Sprintf("%-*s", summaryFieldWidth, name)) + style.Render(value)
 	}
@@ -187,8 +187,9 @@ func (m *Model) summaryLines() []string {
 
 	// The output: the end of stderr, which says last what went wrong, or else the error.
 	output := func(limit int) []string {
-		if stderr := tailLines(n.Stderr, limit); stderr != "" {
-			return prefixed("stderr", m.mask(stderr), limit, field, m.styles.Error)
+		// Masked before its lines are trimmed, so a masked value that ends in a space still matches.
+		if stderr := tailLines(m.mask(n.Stderr), limit); stderr != "" {
+			return prefixed("stderr", stderr, limit, field, m.styles.Error)
 		}
 
 		return prefixed("error", m.mask(n.Message), limit, field, m.styles.Error)
@@ -258,7 +259,8 @@ func prefixed(
 			name = ""
 		}
 
-		out = append(out, field(name, l, style))
+		// A script written with CRLF line ends keeps a carriage return at the end of each line.
+		out = append(out, field(name, strings.TrimSuffix(l, "\r"), style))
 	}
 
 	if more := len(all) - len(lines); more > 0 {
@@ -327,20 +329,23 @@ func tailLines(text string, limit int) string {
 func (m *Model) copyText(n *Node) string {
 	var parts []string
 
+	// Each part is masked whole before it is trimmed, so a masked value at its start or end that
+	// has white space in it is still found. The command is copied as written; OSC 52 carries it
+	// encoded, so its escape sequences reach the clipboard, not the terminal.
 	if pn, ok := m.state.plan.Node(n.PlanID); ok {
-		if c := strings.TrimSpace(pn.Command()); c != "" {
+		if c := strings.TrimSpace(m.mask(pn.Command())); c != "" {
 			parts = append(parts, c)
 		}
 	}
 
-	switch stderr := strings.TrimSpace(ansi.Strip(n.Stderr)); {
+	switch stderr := strings.TrimSpace(ansi.Strip(m.mask(n.Stderr))); {
 	case stderr != "":
 		parts = append(parts, stderr)
-	case n.Message != "":
-		parts = append(parts, n.Message)
+	case strings.TrimSpace(n.Message) != "":
+		parts = append(parts, strings.TrimSpace(m.mask(n.Message)))
 	}
 
-	return m.mask(strings.Join(parts, "\n\n"))
+	return strings.Join(parts, "\n\n")
 }
 
 // copyFailure returns a command that copies the failure's command and stderr to the system

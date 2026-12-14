@@ -58,15 +58,16 @@ func ShowPlan(ctx context.Context, p *plan.Plan, mask func(string) string) error
 // --tui does not write to a terminal. Styles follow lipgloss's colour profile, which has none then.
 func WritePlan(w io.Writer, p *plan.Plan, mask func(string) string, width int) error {
 	m := NewPlanModel(p, WithMask(mask))
-	m.viewport.Width = max(width, 1)
+	m.width = max(width, 1)
+	m.viewport.Width = m.width
 	m.rows = m.visibleRows()
 	m.selected = "" // No cursor: nothing can be selected in print.
 
 	var b strings.Builder
 
-	b.WriteString(m.renderTitle())
+	b.WriteString(m.fit(m.renderTitle()))
 	b.WriteString("\n")
-	b.WriteString(m.renderPlanHeader())
+	b.WriteString(m.fit(m.renderPlanHeader()))
 	b.WriteString("\n\n")
 	b.WriteString(m.renderTree())
 	b.WriteString("\n")
@@ -134,6 +135,8 @@ func (m *Model) planDetail(n *Node) (string, lipgloss.Style) {
 	// alone would not match the mask.
 	if c := strings.TrimSpace(m.mask(pn.Command())); c != "" {
 		first, _, more := strings.Cut(c, "\n")
+		// detail draws it safely (oneLine); a CRLF script's carriage return is not worth showing.
+		first = strings.TrimSuffix(first, "\r")
 		if more {
 			first += " …"
 		}

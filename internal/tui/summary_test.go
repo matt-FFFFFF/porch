@@ -74,6 +74,9 @@ func failedRun(m *Model) {
 	m.Update(runDoneMsg{})
 }
 
+// unitLabel is the label of the command that fails in summaryPlan.
+const unitLabel = "unit"
+
 func maskSecret(s string) string { return strings.ReplaceAll(s, "secret", "***") }
 
 func TestState_FirstFailure(t *testing.T) {
@@ -182,7 +185,7 @@ func TestModel_SummaryMultiLineFits(t *testing.T) {
 
 	p := summaryPlan(t)
 	for i := range p.Nodes {
-		if p.Nodes[i].Label == "unit" {
+		if p.Nodes[i].Label == unitLabel {
 			p.Nodes[i].Env["MULTI"] = "one\ntwo\tthree"
 		}
 	}
@@ -455,7 +458,7 @@ func TestModel_SummaryLabelWithLineBreak(t *testing.T) {
 
 	p := summaryPlan(t)
 	for i := range p.Nodes {
-		if p.Nodes[i].Label == "unit" {
+		if p.Nodes[i].Label == unitLabel {
 			p.Nodes[i].Label = "unit\nsecond line"
 		}
 	}
@@ -470,4 +473,75 @@ func TestModel_SummaryLabelWithLineBreak(t *testing.T) {
 		assert.Contains(t, view, "First failure: checks › unit\\nsecond line")
 		assert.Contains(t, view, "unit\\nsecond line (2s)")
 	}
+}
+
+// The summary draws its values without terminal controls, and y copies the command as written,
+// masked.
+func TestModel_SummaryControlsAreNotDrawn(t *testing.T) {
+	t.Parallel()
+
+	osc := "\x1b]52;c;aGk=\x07"
+	p := summaryPlan(t)
+
+	for i := range p.Nodes {
+		if p.Nodes[i].Label == unitLabel {
+			p.Nodes[i].Label = "unit\x1b[2J"
+			p.Nodes[i].Spec = &plan.ShellSpec{CommandLine: "printf '" + osc + "'\r\ngo test ./...\r\n"}
+			p.Nodes[i].Env["X"] = "a\x1b]0;title\x07b"
+		}
+	}
+
+	clip := new(bytes.Buffer)
+	m := NewModel(p, t0, WithMask(maskSecret), WithClipboard(clip))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	unit := fin("1/0", 3*time.Second, runbatch.ResultStatusError)
+	unit.Stderr = "bad\r\x1b]52;c;aGk=\x07 secret\r\n"
+	send(m, unit, fin(plan.RootID, 3*time.Second, runbatch.ResultStatusError))
+	m.Update(runDoneMsg{})
+
+	view := m.View()
+	assert.Contains(t, view, "First failure")
+	assert.NotContains(t, view, "\x1b]")
+	assert.NotContains(t, view, "\x1b[2J")
+	assert.NotContains(t, view, "\r")
+	assert.Contains(t, view, "printf ''", "the whole sequence is removed")
+	assert.Contains(t, view, "+X=ab")
+	assert.Len(t, strings.Split(view, "\n"), 30)
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	require.NotNil(t, cmd)
+	cmd()
+	assert.Equal(t, ansi.SetSystemClipboard("printf '"+osc+"'\r\ngo test ./...\n\nbad\r ***"), clip.String(),
+		"the command as written and stderr without escape sequences, masked; OSC 52 carries them encoded")
+}
+
+// A masked value with white space at its end is masked before the copy is trimmed.
+func TestModel_CopyMasksBeforeTrimming(t *testing.T) {
+	t.Parallel()
+
+	p := summaryPlan(t)
+	for i := range p.Nodes {
+		if p.Nodes[i].Label == unitLabel {
+			p.Nodes[i].Spec = &plan.ShellSpec{CommandLine: "login hunter22 "}
+		}
+	}
+
+	mask := func(s string) string { return strings.ReplaceAll(s, "hunter22 ", "***") }
+
+	clip := new(bytes.Buffer)
+	m := NewModel(p, t0, WithMask(mask), WithClipboard(clip))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	unit := fin("1/0", 3*time.Second, runbatch.ResultStatusError)
+	unit.Stderr = "token hunter22 \n"
+	send(m, unit, fin(plan.RootID, 3*time.Second, runbatch.ResultStatusError))
+	m.Update(runDoneMsg{})
+
+	assert.NotContains(t, m.View(), "hunter22")
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	require.NotNil(t, cmd)
+	cmd()
+	assert.Equal(t, ansi.SetSystemClipboard("login ***\n\ntoken ***"), clip.String())
 }

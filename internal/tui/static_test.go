@@ -171,3 +171,47 @@ func TestPlan_MultiLineSecretInCommand(t *testing.T) {
 	assert.Contains(t, run.View(), "First failure")
 	assert.NotContains(t, run.View(), "secret-line")
 }
+
+// Text from the configuration is drawn without its terminal controls: an OSC 52 sequence in a
+// command must not reach the terminal (it would set the clipboard), nor a carriage return.
+func TestPlan_CommandControlsAreNotDrawn(t *testing.T) {
+	t.Parallel()
+
+	osc := "\x1b]52;c;aGk=\x07"
+
+	cmd := planNode(plan.TypeShell, "copy\x1b[2J")
+	cmd.Spec = &plan.ShellSpec{CommandLine: "printf '" + osc + "'\r\necho done\r\n"}
+
+	p, err := plan.Finalize("controls", nil, planNode(plan.TypeSerial, "root", cmd))
+	require.NoError(t, err)
+
+	m := NewPlanModel(p)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+
+	var b strings.Builder
+	require.NoError(t, WritePlan(&b, p, nil, 120))
+
+	for name, out := range map[string]string{"view": m.View(), "print": b.String()} {
+		assert.NotContains(t, out, "\x1b]", name)
+		assert.NotContains(t, out, "\x1b[2J", name)
+		assert.NotContains(t, out, "\r", name)
+		assert.Contains(t, out, "printf '' …", name, "the whole sequence is removed")
+	}
+}
+
+// The printed tree fits the width it is given, its header lines too.
+func TestWritePlan_FitsWidth(t *testing.T) {
+	t.Parallel()
+
+	p := staticPlan(t)
+	p.Name = strings.Repeat("a very long configuration name ", 8)
+
+	for _, width := range []int{100, 40} {
+		var b strings.Builder
+		require.NoError(t, WritePlan(&b, p, nil, width))
+
+		for _, l := range strings.Split(strings.TrimSuffix(b.String(), "\n"), "\n") {
+			assert.LessOrEqual(t, lipgloss.Width(l), width, "%d: %q", width, l)
+		}
+	}
+}

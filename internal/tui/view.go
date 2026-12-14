@@ -356,12 +356,20 @@ func (m *Model) detailText(n *Node) (string, lipgloss.Style) {
 }
 
 // lineBreaks escapes line breaks as \n and \r (see oneLine).
-var lineBreaks = strings.NewReplacer("\n", `\n`, "\r", `\r`)
+var lineBreaks = strings.NewReplacer("\n", `\n`, "\r", `\r`, "\t", strings.Repeat(" ", tabWidth))
 
-// oneLine escapes the line breaks in s, so text drawn on one row stays on it: a label, a detail
-// or a value can hold one. Mask the text first, as a masked value can span lines.
+// oneLine makes text from the configuration or the run safe to draw on one row: a label, a detail,
+// a command or a value. Escape sequences (which could set the clipboard or move the cursor) and
+// other control characters are removed, line breaks are shown as \n and \r, and tabs become
+// spaces. Mask the text first: a masked value can span lines, or hold what is removed here.
 func oneLine(s string) string {
-	return lineBreaks.Replace(s)
+	return strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f || r >= 0x80 && r < 0xa0 { // C0, DEL and C1 controls.
+			return -1
+		}
+
+		return r
+	}, lineBreaks.Replace(ansi.Strip(s)))
 }
 
 // pad truncates or pads a styled string to the given width.

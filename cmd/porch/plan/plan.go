@@ -75,6 +75,16 @@ Nothing runs. Exits 1 when the configuration is not valid.
 }
 
 func planAction(ctx context.Context, cmd *cli.Command) error {
+	if cmd.Bool(jsonFlag) {
+		// With the plan on stdout, logs go to stderr, so the output can be saved as a plan file.
+		errW := cmd.Root().ErrWriter
+		if errW == nil {
+			errW = os.Stderr
+		}
+
+		ctxlog.SetOutput(errW)
+	}
+
 	logger := ctxlog.Logger(ctx).With("command", cmd.Name)
 
 	p, cleanup, err := run.CompileSources(ctx, cmd)

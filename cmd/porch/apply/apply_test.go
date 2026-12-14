@@ -179,6 +179,7 @@ func TestPlan_JSON(t *testing.T) {
 	out, err := porch(t, porchplan.NewPlanCmd(), "-f", writeConfig(t, dir, filepath.Join(dir, "log")), "--json")
 	require.NoError(t, err, out)
 
+	// Logs go to stderr, so stdout is the plan file alone.
 	p, err := plan.Read(strings.NewReader(out))
 	require.NoError(t, err)
 	assert.Equal(t, "equivalence", p.Name)

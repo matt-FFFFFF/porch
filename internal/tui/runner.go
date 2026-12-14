@@ -116,6 +116,9 @@ func (r *Runner) Run(
 		// Run the command
 		result := runnable.Run(ctx)
 
+		// Deliver every event to the TUI before it is told the run is over.
+		store.Close()
+
 		for _, fn := range onDone {
 			fn(result)
 		}

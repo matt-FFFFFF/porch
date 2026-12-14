@@ -384,6 +384,10 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 
 		var lastLogSent string
 
+		// The ticker runs faster when there is a reporter, to sample the last line of output; the
+		// "Running" message is still logged only every defaultTickerSeconds.
+		lastLogged := startTime
+
 		for {
 			select {
 			case <-done:
@@ -423,7 +427,11 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 					}
 				}
 
-				logger.Info(msg)
+				if time.Since(lastLogged) >= defaultTickerSeconds*time.Second {
+					lastLogged = time.Now()
+
+					logger.Info(msg)
+				}
 
 			case <-interrupted:
 				interrupted = nil // handle once

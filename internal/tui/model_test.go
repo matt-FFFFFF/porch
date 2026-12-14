@@ -321,3 +321,28 @@ func TestModel_FailureDiagnostic(t *testing.T) {
 	_, _, _, errMsg, _, _ := node.GetDisplayInfo()
 	assert.Equal(t, "missing file", errMsg, "stderr's first line is preferred over the error")
 }
+
+func TestModel_LabelsRefreshedFromLaterEvents(t *testing.T) {
+	model := NewModel(context.Background())
+
+	model.processProgressEvent(progress.Event{LabelPath: []string{"root"}, NodeID: ".", Kind: progress.KindStarted})
+	model.processProgressEvent(progress.Event{
+		LabelPath: []string{"root", "use s3cret"}, NodeID: "a", Kind: progress.KindStarted,
+	})
+	// The value was masked after the node was made.
+	model.processProgressEvent(progress.Event{
+		LabelPath: []string{"root ***", "use ***"}, NodeID: "a", Kind: progress.KindFinished,
+	})
+
+	node := model.nodeMap[nodeKey(nil, "a")]
+	require.NotNil(t, node)
+
+	_, name, _, _, _, _ := node.GetDisplayInfo()
+	assert.Equal(t, "use ***", name)
+
+	root := model.nodeMap[nodeKey(nil, ".")]
+	require.NotNil(t, root)
+
+	_, rootName, _, _, _, _ := root.GetDisplayInfo()
+	assert.Equal(t, "root ***", rootName, "the batch above is refreshed too")
+}

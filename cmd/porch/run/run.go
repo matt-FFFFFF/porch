@@ -451,21 +451,18 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		return cli.Exit(cliExitStr, 1)
 	}
 
-	factory := ctx.Value(commands.FactoryContextKey{}).(commands.CommanderFactory)
-
-	topRunnable, err := commands.FromPlan(ctx, p, factory)
-	if err != nil {
-		logger.Error(fmt.Errorf("%w: %w", ErrBuildConfig, err).Error())
-		return cli.Exit(cliExitStr, 1)
-	}
-
 	// The run's masks: the store masks events with them, the log output is masked as it is written,
 	// and the results are masked before they are shown.
 	masks := outputpipe.NewMaskRegistry()
 	runOpts.Masks = masks
 
-	// Register the values the configuration sets for masked variables now, so labels and working
-	// directories that contain them are masked even in events from before those commands run.
+	// Register the masked values now, porch's own and those the configuration sets, so labels and
+	// working directories that contain them are masked from the start, even in build errors and in
+	// events about commands that never run.
+	for _, name := range runOpts.MaskEnv {
+		masks.Add(os.Getenv(name))
+	}
+
 	for _, n := range p.Nodes {
 		runbatch.RegisterMaskedEnv(masks, runOpts.MaskEnv, n.Env)
 	}
@@ -479,6 +476,19 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 
 		_ = logMask.Close()
 	}()
+
+	// Mask log messages and attributes before they are formatted, too: formatting (JSON in debug
+	// mode) can escape a value so that the masking of the written bytes no longer matches it.
+	ctx = ctxlog.WithMask(ctx, masks.Mask)
+	logger = ctxlog.Logger(ctx).With("command", cmd.Name)
+
+	factory := ctx.Value(commands.FactoryContextKey{}).(commands.CommanderFactory)
+
+	topRunnable, err := commands.FromPlan(ctx, p, factory)
+	if err != nil {
+		logger.Error(fmt.Errorf("%w: %w", ErrBuildConfig, err).Error())
+		return cli.Exit(cliExitStr, 1)
+	}
 
 	ctx = runbatch.WithRunOptions(ctx, runOpts)
 
@@ -542,13 +552,16 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 
 	finishEvents := func(res runbatch.Results) {
 		finishOnce.Do(func() {
+			// The run is over now; waiting for the events to be written is not part of it.
+			elapsed := time.Since(runStart)
+
 			store.Close()
 
 			if events == nil {
 				return
 			}
 
-			events.RunFinished(res.OverallStatus().String(), time.Since(runStart))
+			events.RunFinished(res.OverallStatus().String(), elapsed)
 			events.Close()
 		})
 	}
@@ -566,7 +579,7 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		buf := new(bytes.Buffer)
 		// Create a TUI-friendly context that suppresses log output, masked as it is written.
 		tuiLog := outputpipe.NewMasker(masks, buf)
-		tuiCtx := ctxlog.NewForTUI(ctx, tuiLog)
+		tuiCtx := ctxlog.WithMask(ctxlog.NewForTUI(ctx, tuiLog), masks.Mask)
 
 		runner := tui.NewRunner(tuiCtx)
 		// The final results, set when the runnable finishes. Runner.Run can return provisional

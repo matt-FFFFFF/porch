@@ -512,7 +512,7 @@ func TestModel_SummaryControlsAreNotDrawn(t *testing.T) {
 	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
 	require.NotNil(t, cmd)
 	cmd()
-	assert.Equal(t, ansi.SetSystemClipboard("printf '"+osc+"'\r\ngo test ./...\n\nbad\r ***"), clip.String(),
+	assert.Equal(t, ansi.SetSystemClipboard("printf '"+osc+"'\r\ngo test ./...\r\n\n\nbad\r ***"), clip.String(),
 		"the command as written and stderr without escape sequences, masked; OSC 52 carries them encoded")
 }
 
@@ -544,4 +544,32 @@ func TestModel_CopyMasksBeforeTrimming(t *testing.T) {
 	require.NotNil(t, cmd)
 	cmd()
 	assert.Equal(t, ansi.SetSystemClipboard("login ***\n\ntoken ***"), clip.String())
+}
+
+// y copies the command verbatim, masked: trimming it could change what the shell runs.
+func TestModel_CopyKeepsCommandVerbatim(t *testing.T) {
+	t.Parallel()
+
+	command := "  echo foo\\ "
+
+	p := summaryPlan(t)
+	for i := range p.Nodes {
+		if p.Nodes[i].Label == unitLabel {
+			p.Nodes[i].Spec = &plan.ShellSpec{CommandLine: command}
+		}
+	}
+
+	clip := new(bytes.Buffer)
+	m := NewModel(p, t0, WithClipboard(clip))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 30})
+
+	unit := fin("1/0", 3*time.Second, runbatch.ResultStatusError)
+	unit.Stderr = "boom\n"
+	send(m, unit, fin(plan.RootID, 3*time.Second, runbatch.ResultStatusError))
+	m.Update(runDoneMsg{})
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	require.NotNil(t, cmd)
+	cmd()
+	assert.Equal(t, ansi.SetSystemClipboard(command+"\n\nboom"), clip.String())
 }

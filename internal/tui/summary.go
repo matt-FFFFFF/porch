@@ -333,7 +333,8 @@ func (m *Model) copyText(n *Node) string {
 	// has white space in it is still found. The command is copied as written; OSC 52 carries it
 	// encoded, so its escape sequences reach the clipboard, not the terminal.
 	if pn, ok := m.state.plan.Node(n.PlanID); ok {
-		if c := strings.TrimSpace(m.mask(pn.Command())); c != "" {
+		// Verbatim: trimming could change what the shell runs (a trailing "\ " escapes the space).
+		if c := m.mask(pn.Command()); strings.TrimSpace(c) != "" {
 			parts = append(parts, c)
 		}
 	}

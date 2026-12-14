@@ -456,7 +456,10 @@ func TestService_ReadyThenFinishedEvents(t *testing.T) {
 // and that what is still held back when it stops comes before its finished event.
 func TestService_OutputEvents(t *testing.T) {
 	dir := t.TempDir()
-	svc := svcCmd("daemon", dir, `echo $$ > "$DIR/pid"; echo up; echo warm >&2; printf 'bye'; exec sleep 30`, "")
+	// Ready only once the output is written, so the batch cannot stop the service before it.
+	svc := svcCmd("daemon", dir,
+		`echo $$ > "$DIR/pid"; echo up; echo warm >&2; printf 'bye'; touch "$DIR/ready"; exec sleep 30`,
+		`test -f ready`)
 	b := serialOf(svc, shCmd("after", "true"))
 
 	rep := &recordingReporter{}

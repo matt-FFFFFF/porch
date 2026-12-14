@@ -137,6 +137,29 @@ func (p *Program) String() string {
 	return p.src
 }
 
+// IsStatic reports whether the expression reads nothing that is only known when the command runs:
+// no env, commands, exists() or status function. A static expression can be evaluated when the
+// plan is made.
+func (p *Program) IsStatic() bool {
+	v := &identFinder{names: append([]string{EnvKey, CommandsKey, FuncExists}, statusFuncs...)}
+	node := p.program.Node()
+	ast.Walk(&node, v)
+
+	return !v.found
+}
+
+type identFinder struct {
+	names []string
+	found bool
+}
+
+// Visit implements ast.Visitor.
+func (v *identFinder) Visit(node *ast.Node) {
+	if id, ok := (*node).(*ast.IdentifierNode); ok && slices.Contains(v.names, id.Value) {
+		v.found = true
+	}
+}
+
 // UsesStatusFunc reports whether the expression calls success(), failure(), cancelled() or always().
 func (p *Program) UsesStatusFunc() bool {
 	return p.status

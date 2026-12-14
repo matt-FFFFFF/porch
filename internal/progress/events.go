@@ -18,6 +18,10 @@ type Event struct {
 	NodeID string
 	// LabelPath is the label of every node from the root of the run down to this one.
 	LabelPath []string
+	// Label is the node's own label as its result records it, which is empty for a command with no
+	// name, where LabelPath shows plan.DefaultLabel. The results use it (see eventstore.Results).
+	// Set for every kind but KindOutput; for KindSkipped and KindFinished it is the result's label.
+	Label string
 	// RunnableType is the type of the runnable, e.g. "SerialBatch".
 	RunnableType string
 	// Time is when it happened.

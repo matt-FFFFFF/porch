@@ -113,6 +113,7 @@ func newEvent(r Runnable, kind progress.Kind, t time.Time) progress.Event {
 		Kind:         kind,
 		NodeID:       id,
 		LabelPath:    slices.Clone(path),
+		Label:        r.GetLabel(),
 		RunnableType: r.GetType(),
 		Time:         t,
 	}
@@ -231,6 +232,7 @@ func reportFinished(ctx context.Context, r Runnable, results Results) {
 // setResult copies the result's own fields, without its children, into a skipped or finished event,
 // so the results can be built from the events (see ResultFromEvent).
 func setResult(e *progress.Event, res *Result) {
+	e.Label = res.Label
 	e.Status = res.Status.String()
 	e.ExitCode = res.ExitCode
 	e.Err = res.Error
@@ -251,6 +253,7 @@ func setResult(e *progress.Event, res *Result) {
 // commands after it is not in its events, since only the run itself uses it.
 func ResultFromEvent(e progress.Event) *Result {
 	r := &Result{
+		Label:      e.Label,
 		ExitCode:   e.ExitCode,
 		Error:      e.Err,
 		Status:     parseResultStatus(e.Status),
@@ -265,10 +268,6 @@ func ResultFromEvent(e progress.Event) *Result {
 		StartedAt:  e.StartedAt,
 		FinishedAt: e.FinishedAt,
 		Duration:   e.Duration,
-	}
-
-	if n := len(e.LabelPath); n > 0 {
-		r.Label = e.LabelPath[n-1]
 	}
 
 	return r

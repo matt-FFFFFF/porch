@@ -156,7 +156,7 @@ func TestStore_MasksResultFields(t *testing.T) {
 
 	outputs := map[string]string{"token": "hunter2"}
 	s.Report(progress.Event{
-		Kind: progress.KindFinished, NodeID: "deploy", Stdout: "out hunter2", Stderr: "err hunter2",
+		Kind: progress.KindFinished, NodeID: "deploy", Label: "deploy hunter2", Stdout: "out hunter2", Stderr: "err hunter2",
 		NewCwd: "/tmp/hunter2", LogFile: "/logs/hunter2.log", Outputs: outputs,
 	})
 	s.Report(progress.Event{Kind: progress.KindSkipped, NodeID: "s", Stderr: "hunter2"})
@@ -166,6 +166,7 @@ func TestStore_MasksResultFields(t *testing.T) {
 	require.Len(t, got, 2)
 
 	e := got[0]
+	assert.Equal(t, "deploy ***", e.Label)
 	assert.Equal(t, "out ***", e.Stdout)
 	assert.Equal(t, "err ***", e.Stderr)
 	assert.Equal(t, "/tmp/***", e.NewCwd)

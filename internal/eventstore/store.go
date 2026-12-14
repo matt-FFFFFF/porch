@@ -211,6 +211,7 @@ func (s *Store) mask(e progress.Event) progress.Event {
 		e.LabelPath = path
 	}
 
+	e.Label = m(e.Label)
 	e.Cwd = m(e.Cwd)
 	e.Reason = m(e.Reason)
 	e.Diagnostic = m(e.Diagnostic)

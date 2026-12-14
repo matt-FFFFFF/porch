@@ -42,7 +42,8 @@ func projectionPlan(t *testing.T) *plan.Plan {
 
 func finished(id string, path []string, typ string, status runbatch.ResultStatus) progress.Event {
 	return progress.Event{
-		Kind: progress.KindFinished, NodeID: id, LabelPath: path, RunnableType: typ, Status: status.String(),
+		Kind: progress.KindFinished, NodeID: id, LabelPath: path, Label: path[len(path)-1],
+		RunnableType: typ, Status: status.String(),
 	}
 }
 
@@ -85,13 +86,13 @@ func TestResults_Projection(t *testing.T) {
 		// A service is ready first, and finishes when its batch ends.
 		{Kind: progress.KindReady, NodeID: "2", LabelPath: []string{"root", "svc"}},
 		{
-			Kind: progress.KindSkipped, NodeID: "3", LabelPath: []string{"root", "skipped"},
+			Kind: progress.KindSkipped, NodeID: "3", LabelPath: []string{"root", "skipped"}, Label: "skipped",
 			RunnableType: runbatch.OSCommandType, Status: runbatch.ResultStatusSkipped.String(),
 			Err: runbatch.ErrSkipOnError, Reason: "Command skipped due to previous error",
 		},
 		// Cancelled before it started: none of its children report.
 		{
-			Kind: progress.KindFinished, NodeID: "4", LabelPath: []string{"root", "later"},
+			Kind: progress.KindFinished, NodeID: "4", LabelPath: []string{"root", "later"}, Label: "later",
 			RunnableType: runbatch.SerialBatchType, Status: runbatch.ResultStatusCancelled.String(), ExitCode: -1,
 		},
 		svcFinished,
@@ -142,6 +143,24 @@ func TestResults_Projection(t *testing.T) {
 	assert.True(t, later.StartedAt.IsZero())
 }
 
+func TestResults_UnnamedCommandKeepsItsLabel(t *testing.T) {
+	t.Parallel()
+
+	p := projectionPlan(t)
+
+	// A command with no name has an empty label; only its label path shows the default label.
+	build := finished("0", []string{"root", plan.DefaultLabel}, runbatch.OSCommandType, runbatch.ResultStatusSuccess)
+	build.Label = ""
+
+	res := Results(p, []progress.Event{
+		build,
+		finished(".", []string{"root"}, runbatch.SerialBatchType, runbatch.ResultStatusSuccess),
+	})
+	require.Len(t, res, 1)
+	require.Len(t, res[0].Children, 1)
+	assert.Empty(t, res[0].Children[0].Label)
+}
+
 func TestResults_RootForeach(t *testing.T) {
 	t.Parallel()
 
@@ -177,7 +196,7 @@ func TestResults_NotFinished(t *testing.T) {
 		res := Results(p, []progress.Event{
 			{Kind: progress.KindStarted, NodeID: ".", LabelPath: []string{"root"}, RunnableType: runbatch.SerialBatchType},
 			{
-				Kind: progress.KindStarted, NodeID: "0", LabelPath: []string{"root", "build"},
+				Kind: progress.KindStarted, NodeID: "0", LabelPath: []string{"root", "build"}, Label: "build",
 				RunnableType: runbatch.OSCommandType, Time: start,
 			},
 		})
@@ -203,8 +222,8 @@ func TestResults_NotFinished(t *testing.T) {
 		res := Results(p, []progress.Event{
 			{Kind: progress.KindStarted, NodeID: "."},
 			finished("0", []string{"root", "build"}, runbatch.OSCommandType, runbatch.ResultStatusSuccess),
-			{Kind: progress.KindStarted, NodeID: "2", LabelPath: []string{"root", "svc"}},
-			{Kind: progress.KindReady, NodeID: "2", LabelPath: []string{"root", "svc"}, Cwd: "/srv"},
+			{Kind: progress.KindStarted, NodeID: "2", LabelPath: []string{"root", "svc"}, Label: "svc"},
+			{Kind: progress.KindReady, NodeID: "2", LabelPath: []string{"root", "svc"}, Label: "svc", Cwd: "/srv"},
 		})
 		require.Len(t, res, 1)
 

@@ -98,7 +98,7 @@ func (pr *projection) node(n plan.Node, id string) *runbatch.Result {
 		children = pr.children(n, id)
 	}
 
-	return pr.result(id, n.EffectiveLabel(), children)
+	return pr.result(id, n.Label, children)
 }
 
 // children returns the results of the plan children of n, under the node ID parent: n's own, or
@@ -116,6 +116,7 @@ func (pr *projection) children(n plan.Node, parent string) runbatch.Results {
 }
 
 // result returns the result of the node with the given ID and children, from its final event.
+// label is the node's label for when it did not start, as its result would have it.
 // A node with no final event did not finish: it has a result if it started or a child has one,
 // and none if it never started.
 func (pr *projection) result(id, label string, children runbatch.Results) *runbatch.Result {
@@ -124,6 +125,10 @@ func (pr *projection) result(id, label string, children runbatch.Results) *runba
 		s, started := pr.started[id]
 		if !started && len(children) == 0 {
 			return nil
+		}
+
+		if started {
+			label = s.Label
 		}
 
 		return &runbatch.Result{

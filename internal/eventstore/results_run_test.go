@@ -170,6 +170,14 @@ commands:
   - { type: shell, name: skip codes, command_line: "exit 4", skip_exit_codes: [4] }
   - { type: shell, name: skipped after, command_line: "echo no" }
 `,
+	"commands without a name": `
+name: unnamed
+commands:
+  - { type: shell, command_line: "echo one" }
+  - type: serial
+    commands:
+      - { type: shell, command_line: "echo two" }
+`,
 	"foreach with fail-fast items": `
 name: foreach
 commands:

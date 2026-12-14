@@ -5,6 +5,7 @@ package runbatch
 
 import (
 	"context"
+	"io"
 	"maps"
 	"reflect"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/matt-FFFFFF/porch/internal/outputpipe"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 )
 
@@ -291,4 +293,54 @@ func bytesOrNil(s string) []byte {
 	}
 
 	return []byte(s)
+}
+
+// outputEvents reports a command's output as KindOutput events while it runs, one ChunkWriter per
+// stream, so stdout and stderr keep their own partial lines. A nil *outputEvents reports nothing.
+type outputEvents struct {
+	stdout, stderr *outputpipe.ChunkWriter
+}
+
+// newOutputEvents returns the output reporting for r, or nil when r has no reporter.
+// Give its sinks to the output pipelines, which mask the output before it reaches them.
+func newOutputEvents(r Runnable) *outputEvents {
+	rep := r.GetProgressReporter()
+	if rep == nil {
+		return nil
+	}
+
+	chunks := func(stream progress.Stream) *outputpipe.ChunkWriter {
+		return outputpipe.NewChunkWriter(func(chunk string) {
+			e := newEvent(r, progress.KindOutput, time.Now())
+			e.Stream = stream
+			e.Chunk = chunk
+
+			rep.Report(e)
+		})
+	}
+
+	return &outputEvents{stdout: chunks(progress.Stdout), stderr: chunks(progress.Stderr)}
+}
+
+// sink returns the writer for a stream, or nil (which outputpipe.New skips) when o is nil.
+func (o *outputEvents) sink(stream progress.Stream) io.Writer {
+	switch {
+	case o == nil:
+		return nil
+	case stream == progress.Stderr:
+		return o.stderr
+	default:
+		return o.stdout
+	}
+}
+
+// close reports the output still held back. Call it once both streams have ended and before the
+// command's finished event, so no output is reported after it; later writes are dropped.
+func (o *outputEvents) close() {
+	if o == nil {
+		return
+	}
+
+	_ = o.stdout.Close()
+	_ = o.stderr.Close()
 }

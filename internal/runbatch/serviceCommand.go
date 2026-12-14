@@ -19,6 +19,7 @@ import (
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/outputpipe"
+	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 )
 
@@ -222,8 +223,9 @@ func (c *ServiceCommand) start(
 
 	svc.stdoutBuf = outputpipe.NewHeadTailBuffer(head, tail)
 	svc.stderrBuf = outputpipe.NewHeadTailBuffer(head, tail)
-	svc.stdoutPipe = outputpipe.New(masks, svc.stdoutBuf, logW)
-	svc.stderrPipe = outputpipe.New(masks, svc.stderrBuf, logW)
+	svc.outEvents = newOutputEvents(c)
+	svc.stdoutPipe = outputpipe.New(masks, svc.stdoutBuf, logW, svc.outEvents.sink(progress.Stdout))
+	svc.stderrPipe = outputpipe.New(masks, svc.stderrBuf, logW, svc.outEvents.sink(progress.Stderr))
 
 	closeLog := func() {
 		if svc.logFile != nil {
@@ -532,6 +534,7 @@ type runningService struct {
 	readers                []*os.File
 	stdoutBuf, stderrBuf   *outputpipe.HeadTailBuffer
 	stdoutPipe, stderrPipe *outputpipe.AddMaskScanner
+	outEvents              *outputEvents // nil without a reporter
 	logFile                *os.File
 	logSink                *outputpipe.SyncWriter
 	logPath                string
@@ -624,6 +627,9 @@ func (s *runningService) stop(ctx context.Context) {
 			case <-time.After(serviceDrainWait):
 			}
 		}
+
+		// Report the output still held back now that it has ended, before the service finishes.
+		s.outEvents.close()
 
 		if s.logFile != nil {
 			logErr := s.logSink.Err()

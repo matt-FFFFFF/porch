@@ -223,3 +223,88 @@ func TestRun_EventsWriteFailure(t *testing.T) {
 	require.Error(t, err, output)
 	assert.Contains(t, output, "✓ HCL Test", "the results are still shown")
 }
+
+const outputWorkflow = `name: Output
+commands:
+  - type: shell
+    name: talk
+    command_line: 'echo "token $PORCH_EVENTS_SECRET"; echo warn >&2'
+`
+
+// TestRun_EventsOutput checks that --events-output adds output events, masked and before the
+// command's finished event, and that without it there are none.
+func TestRun_EventsOutput(t *testing.T) {
+	const secret = "events-output-secret-31337"
+
+	t.Setenv("PORCH_EVENTS_SECRET", secret)
+
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "workflow.yaml")
+	require.NoError(t, os.WriteFile(cfg, []byte(outputWorkflow), 0o600))
+
+	run := func(extra ...string) []progress.JSONEvent {
+		t.Helper()
+
+		eventsPath := filepath.Join(t.TempDir(), "events.jsonl")
+		args := append([]string{"-f", cfg, "--mask-env", "PORCH_EVENTS_SECRET", "--events", eventsPath}, extra...)
+
+		output, err := runCommand(t, args...)
+		require.NoError(t, err, output)
+
+		data, err := os.ReadFile(eventsPath)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), secret)
+
+		return parseEvents(t, data)
+	}
+
+	for _, ev := range run() {
+		assert.NotEqual(t, progress.JSONEventOutput, ev.Event, "no output events without --events-output")
+	}
+
+	var (
+		stdout, stderr string
+		finished       bool
+		talkID         string
+	)
+
+	for _, ev := range run("--events-output") {
+		if ev.Label != "Output/talk" {
+			continue
+		}
+
+		require.NotEmpty(t, ev.NodeID)
+
+		if talkID == "" {
+			talkID = ev.NodeID
+		}
+
+		assert.Equal(t, talkID, ev.NodeID)
+
+		switch ev.Event {
+		case progress.JSONEventOutput:
+			assert.False(t, finished, "output after the finished event")
+
+			switch ev.Stream {
+			case "stdout":
+				stdout += ev.Data
+			case "stderr":
+				stderr += ev.Data
+			default:
+				t.Errorf("unexpected stream %q", ev.Stream)
+			}
+		case progress.JSONEventFinished:
+			finished = true
+		}
+	}
+
+	assert.True(t, finished)
+	assert.Equal(t, "token ***\n", stdout)
+	assert.Equal(t, "warn\n", stderr)
+}
+
+func TestRun_EventsOutputNeedsEvents(t *testing.T) {
+	output, err := runCommand(t, "-f", "./testdata/hcl", "--events-output")
+	require.Error(t, err, output)
+	assert.NotContains(t, output, "HCL Test", "nothing runs")
+}

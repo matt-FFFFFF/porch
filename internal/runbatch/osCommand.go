@@ -12,25 +12,20 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/matt-FFFFFF/porch/internal/color"
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
 	"github.com/matt-FFFFFF/porch/internal/outputpipe"
+	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/signalbroker"
-	"github.com/matt-FFFFFF/porch/internal/teereader"
 )
 
 const (
 	// OSCommandType is the type identifier for OSCommand runnables.
-	OSCommandType                          = "OSCommand"
-	maxBufferSize                          = 8 * 1024 * 1024 // 8MB kept in memory per stream without a log file
-	maxLastLineLength                      = 120
-	defaultTickerSeconds                   = 10 // Default ticker interval for process status updates
-	defaultProgressiveLogChannelBufferSize = 10 // Size of the log channel buffer
-	defaultProgressiveLogUpdateInterval    = 500 * time.Millisecond
+	OSCommandType        = "OSCommand"
+	maxBufferSize        = 8 * 1024 * 1024 // 8MB kept in memory per stream without a log file
+	defaultTickerSeconds = 10              // How often the watchdog logs that a command is still running
 )
 
 var _ Runnable = (*OSCommand)(nil)
@@ -107,8 +102,6 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 
 	logger.Debug("command info", "path", masks.Mask(c.Path), "cwd", masks.Mask(cwdFor(ctx, c)), "args", maskedArgs)
 
-	tickerInterval := defaultTickerSeconds * time.Second // Interval for the process watchdog ticker
-
 	// Wait for a free process slot (--max-processes) before starting.
 	// Time spent waiting does not count towards the command's own timeout.
 	release, err := opts.acquireProcess(ctx)
@@ -142,14 +135,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	ctx, cancelTimeout, _ := withTimeout(ctx, timeout)
 	defer cancelTimeout()
 
-	var logCh chan<- string
-
-	// Report start and setup progress reporting if we have a reporter
-	if rep := c.GetProgressReporter(); rep != nil {
-		reportStarted(c)
-		logCh = c.setupProgressReporting(ctx)
-		tickerInterval = defaultProgressiveLogUpdateInterval
-	}
+	reportStarted(c)
 
 	if c.SuccessExitCodes == nil {
 		c.SuccessExitCodes = []int{0} // Default to success on exit code 0
@@ -188,7 +174,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	// commands exported, and the command's own env.
 	cmdEnv, env, err := expandCommandEnv(ctx, c.Env)
 	if err != nil {
-		return c.failBeforeStart(ctx, res, err, logCh)
+		return c.failBeforeStart(ctx, res, err)
 	}
 
 	// Let the process's own spans nest under the command's span.
@@ -210,7 +196,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	if path := logFilePath(c, opts); path != "" {
 		f, err := createLogFile(path, masks.Mask)
 		if err != nil {
-			return c.failBeforeStart(ctx, res, err, logCh)
+			return c.failBeforeStart(ctx, res, err)
 		}
 
 		defer f.Close() //nolint:errcheck
@@ -230,7 +216,9 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 
 	stdoutBuf := outputpipe.NewHeadTailBuffer(head, tail)
 	stderrBuf := outputpipe.NewHeadTailBuffer(head, tail)
-	lastLine := teereader.NewLastLineWriter()
+
+	// With a reporter, output is also reported as it is written, one stream at a time.
+	outEvents := newOutputEvents(c)
 
 	var logW io.Writer
 	if logSink != nil {
@@ -238,12 +226,12 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	}
 
 	// Every sink gets masked output; see package outputpipe.
-	stdoutPipe := outputpipe.New(masks, stdoutBuf, lastLine, logW)
-	stderrPipe := outputpipe.New(masks, stderrBuf, logW)
+	stdoutPipe := outputpipe.New(masks, stdoutBuf, logW, outEvents.sink(progress.Stdout))
+	stderrPipe := outputpipe.New(masks, stderrBuf, logW, outEvents.sink(progress.Stderr))
 
 	rOut, wOut, err := os.Pipe()
 	if err != nil {
-		return c.failBeforeStart(ctx, res, errors.Join(ErrFailedToCreatePipe, err), logCh)
+		return c.failBeforeStart(ctx, res, errors.Join(ErrFailedToCreatePipe, err))
 	}
 
 	// Release every pipe end whichever way we return, including when the process fails to start.
@@ -253,7 +241,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 
 	rErr, wErr, err := os.Pipe()
 	if err != nil {
-		return c.failBeforeStart(ctx, res, errors.Join(ErrFailedToCreatePipe, err), logCh)
+		return c.failBeforeStart(ctx, res, errors.Join(ErrFailedToCreatePipe, err))
 	}
 
 	defer rErr.Close() //nolint:errcheck
@@ -268,7 +256,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 		}
 
 		if err != nil {
-			return c.failBeforeStart(ctx, res, errors.Join(ErrPrepareFailed, err), logCh)
+			return c.failBeforeStart(ctx, res, errors.Join(ErrPrepareFailed, err))
 		}
 
 		runArgs = slices.Concat(c.Args, extraArgs)
@@ -276,13 +264,13 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 		// The run may have been stopped while it was being prepared, so check again rather than
 		// start a process that would only be stopped straight away.
 		if reason := notStartedReason(ctx); reason != nil {
-			return c.stoppedBeforeStart(ctx, res, reason, logCh)
+			return c.stoppedBeforeStart(ctx, res, reason)
 		}
 	}
 
 	data, err := newDataPipes()
 	if err != nil {
-		return c.failBeforeStart(ctx, res, err, logCh)
+		return c.failBeforeStart(ctx, res, err)
 	}
 
 	defer data.closeAll()
@@ -313,7 +301,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	logger.Info(fmt.Sprintf("Starting %s", fullLabel))
 
 	if err != nil {
-		return c.failBeforeStart(ctx, res, errors.Join(ErrCouldNotStartProcess, err), logCh)
+		return c.failBeforeStart(ctx, res, errors.Join(ErrCouldNotStartProcess, err))
 	}
 
 	logger.Debug("process started", "pid", ps.Pid)
@@ -379,14 +367,8 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 		// channel (for example, absorbed above), so the force-stop notification is watched too.
 		forceStopped := signalbroker.ForceStopped(ctx)
 
-		ticker := time.NewTicker(tickerInterval)
+		ticker := time.NewTicker(defaultTickerSeconds * time.Second)
 		defer ticker.Stop()
-
-		var lastLogSent string
-
-		// The ticker runs faster when there is a reporter, to sample the last line of output; the
-		// "Running" message is still logged only every defaultTickerSeconds.
-		lastLogged := startTime
 
 		for {
 			select {
@@ -394,44 +376,10 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 				return
 
 			case <-ticker.C:
-				diff := time.Since(startTime)
-				diff = diff.Round(time.Second) // Round to the nearest second for display
-
-				// Format the ticker status message
-				lastLine := lastLine.GetLastLine(maxLastLineLength)
-				sb := strings.Builder{}
-				sb.WriteString("Running ")
-				sb.WriteString(fullLabel)
-				sb.WriteString(": [")
-				sb.WriteString(diff.String())
-				sb.WriteString("]")
-
-				if lastLine != "" {
-					sb.WriteString(". Last output...\n")
-					sb.WriteString(color.Colorize("=> ", color.FgGreen))
-					sb.WriteString(lastLine)
-				}
-
-				msg := sb.String()
-
-				if logCh != nil && lastLine != lastLogSent {
-					logger.Debug("sending last log message to log channel", "message", lastLine)
-
-					// Never block: the consumer stops when the context is done, but the watchdog
-					// keeps running through a stop's grace period.
-					select {
-					case logCh <- lastLine:
-						lastLogSent = lastLine // Update last log sent to avoid duplicates
-					default:
-						logger.Debug("log channel full, dropping progress line")
-					}
-				}
-
-				if time.Since(lastLogged) >= defaultTickerSeconds*time.Second {
-					lastLogged = time.Now()
-
-					logger.Info(msg)
-				}
+				// Output itself is reported as it is written (see newOutputEvents), so the log only
+				// says how long the command has been running.
+				diff := time.Since(startTime).Round(time.Second)
+				logger.Info(fmt.Sprintf("Running %s: [%s]", fullLabel, diff))
 
 			case <-interrupted:
 				interrupted = nil // handle once
@@ -541,7 +489,7 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 	executionTime = executionTime.Round(time.Second)
 	logger.Info(fmt.Sprintf("Finished %s in %s", fullLabel, executionTime))
 
-	// Signal watchdog to stop and wait for it, so it can't send on logCh after it is closed below.
+	// Signal the watchdog to stop and wait for it, so it can't signal the process after this.
 	close(done)
 	<-watchdogDone
 	stopping.Wait() // returns promptly: the stop ends once done is closed
@@ -695,15 +643,10 @@ func (c *OSCommand) Run(ctx context.Context) (results Results) {
 		}
 	}
 
-	// Close the log channel if we created it
-	if logCh != nil {
-		close(logCh)
-	}
+	// Report the output still held back before the command finishes, so it comes first.
+	outEvents.close()
 
-	// Report completion if we have a reporter
-	if rep := c.GetProgressReporter(); rep != nil {
-		reportFinished(ctx, c, Results{res})
-	}
+	reportFinished(ctx, c, Results{res})
 
 	return Results{res}
 }

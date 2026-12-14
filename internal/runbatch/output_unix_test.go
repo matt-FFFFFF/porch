@@ -411,12 +411,67 @@ func TestOSCommand_MaskedInProgressEvents(t *testing.T) {
 		assert.NotContains(t, e.Chunk, secret)
 		assert.NotContains(t, e.Reason, secret)
 
-		if e.Kind == progress.KindOutput && e.Chunk == "value ***" {
+		if e.Kind == progress.KindOutput && e.Chunk == "value ***\n" {
 			sawOutput = true
 		}
 	}
 
 	assert.True(t, sawOutput, "the masked output line is reported")
+}
+
+// TestOSCommand_OutputEvents checks that output is reported per stream as it is written, masked,
+// and before the command's finished event, including a last line that does not end.
+func TestOSCommand_OutputEvents(t *testing.T) {
+	const secret = "output-secret-4242"
+
+	t.Setenv("PORCH_OUTPUT_SECRET", secret)
+
+	rep := &recordingReporter{}
+	cmd := shCmd("talks", `echo "one $PORCH_OUTPUT_SECRET"; echo oops >&2; sleep 0.2; printf 'two'`)
+	cmd.SetProgressReporter(rep)
+
+	res := cmd.Run(testCtx(t, RunOptions{MaskEnv: []string{"PORCH_OUTPUT_SECRET"}}))[0]
+	require.NoError(t, res.Error)
+
+	events := rep.Events()
+	require.NotEmpty(t, events)
+
+	var stdout, stderr strings.Builder
+
+	finished := -1
+
+	for i, e := range events {
+		assert.NotContains(t, e.Chunk, secret)
+
+		switch e.Kind {
+		case progress.KindOutput:
+			assert.Equal(t, -1, finished, "output event %d after the finished event", i)
+			assert.Equal(t, nodeIDOf(cmd), e.NodeID)
+			assert.Equal(t, []string{"talks"}, e.LabelPath)
+
+			if e.Stream == progress.Stderr {
+				stderr.WriteString(e.Chunk)
+			} else {
+				stdout.WriteString(e.Chunk)
+			}
+		case progress.KindFinished:
+			finished = i
+		}
+	}
+
+	assert.Equal(t, len(events)-1, finished, "the finished event is the last one")
+	assert.Equal(t, "one ***\ntwo", stdout.String())
+	assert.Equal(t, "oops\n", stderr.String())
+}
+
+// TestOSCommand_NoOutputEventsWithoutReporter checks that a command without a reporter, which gets
+// no output event sinks, still captures its output.
+func TestOSCommand_NoOutputEventsWithoutReporter(t *testing.T) {
+	cmd := shCmd("quiet", "echo hello")
+
+	res := cmd.Run(testCtx(t, RunOptions{}))[0]
+	require.NoError(t, res.Error)
+	assert.Equal(t, "hello\n", string(res.StdOut))
 }
 
 func assertNoSecrets(t *testing.T, data []byte, secrets ...string) {

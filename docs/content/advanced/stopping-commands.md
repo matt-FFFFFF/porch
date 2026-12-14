@@ -11,15 +11,37 @@ Porch can stop commands before they finish: when a `timeout` expires, when a `fa
 2. It waits for the grace period, set with `--kill-grace-period` (default `10s`).
 3. If the command is still running, porch sends **SIGKILL**.
 
-On Linux and macOS, each command runs in its own process group, and both signals go to the whole group. Processes the command started, such as `sleep 30 &` in a shell script, are stopped with it, so they can't keep porch waiting.
+Both signals go to every process the command started, such as `sleep 30 &` in a shell script, so they are stopped with it and can't keep porch waiting. How porch keeps track of those processes depends on the platform:
 
-On Windows there is no SIGTERM, so the command is killed straight away.
+| Platform | Processes tracked by | A process that starts its own session (`setsid`) or process group | How a command is stopped |
+| --- | --- | --- | --- |
+| Linux, with a writable cgroup v2 | A cgroup per command | Stopped with the command | SIGTERM to every process, then SIGKILL to the whole cgroup (`cgroup.kill`) |
+| Linux, without one | The command's process group | Not stopped | SIGTERM, then SIGKILL, to the group |
+| macOS | The command's process group | Not stopped | SIGTERM, then SIGKILL, to the group |
+| Windows | A Job Object per command | Stopped with the command | Ctrl-Break, then every process in the job is terminated |
+
+When porch waits for a command's processes to exit, it doesn't count zombies (processes that have exited but not been reaped).
+
+### Linux cgroups
+
+Porch creates a cgroup for each command under its own cgroup, which needs write access to that cgroup. A process can't leave its cgroup without privileges, so nothing a command starts can escape. Porch has write access when:
+
+- it runs as root, or
+- it runs in a delegated cgroup, for example `systemd-run --user --scope -p Delegate=yes porch run`, or as a systemd service with `Delegate=yes`.
+
+Otherwise, which is common in containers and CI, porch falls back to process groups without any change in behaviour. Run porch with `PORCH_LOG_LEVEL=DEBUG` to see which one it uses.
+
+### Windows
+
+Each command starts in a new console process group and in a Job Object, so every process it starts is in the job too. A stop sends Ctrl-Break to the command's process group, waits for the grace period, then terminates every process in the job. If porch has no console, the job is terminated straight away.
 
 ### Background Processes
 
 To run a daemon for later steps, use a [`service`](../../commands/service/) command: porch waits until it is ready and stops it when its batch ends.
 
-When a command exits normally, porch leaves running any processes it started in the background. A background process that still writes to the command's output (stdout or stderr) keeps porch waiting for that output, so redirect a daemon's output to a file: `dockerd > dockerd.log 2>&1 &`. If the command's `timeout` expires, or porch is interrupted, while porch is still waiting, porch stops the whole process group. If the output is still open after the grace period, for example because a process left the group by starting its own session, porch stops reading it and keeps the output captured so far.
+When a command exits normally, porch leaves running any processes it started in the background. On Windows they keep running until porch exits, when porch closes the command's job and the processes in it are stopped. On Linux and macOS they can outlive porch.
+
+A background process that still writes to the command's output (stdout or stderr) keeps porch waiting for that output, so redirect a daemon's output to a file: `dockerd > dockerd.log 2>&1 &`. If the command's `timeout` expires, or porch is interrupted, while porch is still waiting, porch stops every process the command started. If the output is still open after the grace period, for example because a process left the process group by starting its own session where porch tracks commands by process group, porch stops reading it and keeps the output captured so far.
 
 ### Ctrl-C
 

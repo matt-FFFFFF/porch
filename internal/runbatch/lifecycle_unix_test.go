@@ -242,7 +242,7 @@ func TestSignalGroup_FallsBackToProcessWhenGroupIsGone(t *testing.T) {
 
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
 
-	require.NoError(t, killGroup(cmd.Process))
+	require.NoError(t, (&procTree{ps: cmd.Process}).kill())
 
 	done := make(chan error, 1)
 
@@ -255,7 +255,7 @@ func TestSignalGroup_FallsBackToProcessWhenGroupIsGone(t *testing.T) {
 		t.Fatal("process was not signalled when its group did not exist")
 	}
 
-	require.ErrorIs(t, killGroup(cmd.Process), os.ErrProcessDone)
+	require.ErrorIs(t, (&procTree{ps: cmd.Process}).kill(), os.ErrProcessDone)
 }
 
 func TestOSCommand_TimeoutWhenCommandLeavesItsGroup(t *testing.T) {

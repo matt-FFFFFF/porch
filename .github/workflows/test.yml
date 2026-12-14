@@ -52,6 +52,9 @@ jobs:
       - name: govulncheck
         run: govulncheck ./...
 
+      - name: vet for windows
+        run: GOOS=windows go vet ./...
+
       - name: lint
         run: make lint
 
@@ -98,3 +101,51 @@ jobs:
         run: |
           make testrace
         if: ${{ matrix.os == 'ubuntu-latest' }}
+
+      # As root, porch can create cgroups under the runner's cgroup, so the cgroup tracking is
+      # tested rather than skipped.
+      - name: test cgroup tracking (root)
+        if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: |
+          go test -c -o "$RUNNER_TEMP/runbatch.test" ./internal/runbatch/
+          cd internal/runbatch
+          sudo env PORCH_TEST_REQUIRE_CGROUPS=1 "$RUNNER_TEMP/runbatch.test" -test.count=1 -test.v \
+            -test.run 'Cgroup|Escaped|LeavesItsGroup|StopsProcessGroup|Service_'
+
+  test-windows:
+    runs-on: windows-latest
+    concurrency:
+      group: test-windows-${{ github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: checkout code
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: install tools
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          version: "2026.12.2"
+          install_args: "go"
+
+      - name: go cache paths
+        id: go-paths
+        run: |
+          echo "mod=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: go cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-paths.outputs.mod }}
+            ${{ steps.go-paths.outputs.build }}
+          key: go-${{ runner.os }}-${{ github.job }}-${{ hashFiles('go.sum', 'mise.lock') }}
+          restore-keys: |
+            go-${{ runner.os }}-${{ github.job }}-
+
+      # Most of porch's tests use /bin/sh; these are the Windows process tree tests.
+      - name: test process trees
+        run: go test -count=1 -v -run 'Windows' ./internal/runbatch/

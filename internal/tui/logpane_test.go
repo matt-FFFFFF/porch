@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/progress"
+	"github.com/matt-FFFFFF/porch/internal/runbatch"
 	"github.com/muesli/termenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -753,4 +754,24 @@ func TestModel_SecretsSplitByColoursAreMasked(t *testing.T) {
 			assert.Len(t, m.matches, 3)
 		})
 	}
+}
+
+func TestModel_NoOutputFallbackIsSafe(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(testPlan(t), t0, WithMask(func(s string) string { return strings.ReplaceAll(s, "hunter22", "***") }))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+
+	failed := fin("0", time.Second, runbatch.ResultStatusError)
+	failed.Diagnostic = "pw=hunt\x1b[31mer22\x1b[2K\x07 bad"
+	send(m, ev(progress.KindStarted, "0", 0), failed)
+
+	require.Equal(t, "0", m.logNode)
+	require.True(t, m.log.empty(), "the pane shows the node's detail in place of output")
+
+	pane := m.logView.View()
+	assert.Contains(t, ansi.Strip(pane), "pw=*** bad")
+	assert.NotContains(t, ansi.Strip(pane), "hunter22")
+	assert.NotContains(t, pane, "\x1b[2K")
+	assert.NotContains(t, pane, "\x07")
 }

@@ -25,13 +25,29 @@ runnables ──► eventstore.Store ──► tui.Runner ──► Bubble Tea p
 - **Waiting on**: a pending node lists the nodes in its plan `Needs` (the previous command of a serial batch, or `depends_on` in a graph) that have not finished.
 - **Labels**: labels come from the plan, then from each event's masked `LabelPath`, so a value registered as a mask during the run is hidden from then on.
 - **Counts and ETA**: counted over commands (nodes without children). ETA = elapsed × commands left / commands finished.
-- **Output**: only the last line with text in it is kept per node; the store keeps a bounded tail of each node's output (`Store.Output`) and the log files hold all of it.
+- **Output**: only the last line with text in it is kept per node, for the detail column. The output pane reads the rest from the store (see below).
 
 A node that the plan does not have, from a command built outside the plan, is added under its batch when its first event arrives.
 
+## Model
+
+`Model` (`model.go`) holds the `State` and what the user has done with the view. Its pieces are in separate files:
+
+- `nav.go`: the selection (a node ID), the collapsed batches, the filter and the pane with the focus. `visibleRows` turns the `State` into the rows of the tree as shown, after collapsing and filtering, and the selection is kept on a visible row (`fixSelection`). Until the user moves it, the selection follows the command that started last (`autoSelect`).
+- `logpane.go`: the output pane. It holds the selected node's output as lines (`logBuffer`), cleaned up to be drawn (`cleanLine`: carriage returns, tabs, and every escape sequence but SGR colours), and the search.
+- `keys.go`: the key bindings, as `bubbles/key` bindings, and the short and full help (`bubbles/help`).
+
+### Output
+
+`tui.WithOutput` gives the model a function to read a node's stored output; `porch run` passes `Store.Output`. When the selection changes, `loadLog` reads what the store kept of the node's output; after that, `Update` appends each `KindOutput` event of the node as it arrives.
+
+The store's subscription is asynchronous, so the store can already hold output events that are still on their way to the model. To show each chunk once, the model counts the output events it has received per node (`seen`) and `loadLog` leaves out the store's events beyond that count; they are appended when they arrive.
+
+The output is masked when it is drawn, as are the labels, so a value masked during the run is hidden from then on. Searches look at the masked text.
+
 ## Rendering
 
-`view.go` renders the header, a tree in a `bubbles/viewport` and a footer. It reads the model and changes nothing. `Model.now` is the clock, so tests can fix it.
+`view.go` renders the header, the two panes and a footer with the status and the help, or the search being typed. It reads the model and changes nothing. Both panes are `bubbles/viewport`s. The model handles every key itself; the viewports only take mouse wheel events. From 90 columns the panes are side by side; below that, only the pane with the focus is shown. `Model.now` is the clock, so tests can fix it.
 
 ## Mode selection
 
@@ -40,4 +56,5 @@ A node that the plan does not have, from a command built outside the plan, is ad
 ## Testing
 
 - `state_test.go`: table-style tests of `State`, with no terminal.
-- `view_test.go`: golden tests of whole views (initial plan, mid-run with a foreach expanded, finished with a failure) in `testdata/*.golden`. Run `go test ./internal/tui -run TestView -update` to rewrite them after a deliberate change, and review the diff.
+- `nav_test.go` and `logpane_test.go`: tests of the keys, the selection, the filter, following and searching the output, and reading it from a store, driven through `Model.Update`.
+- `view_test.go`: golden tests of whole views (initial plan, mid-run with a foreach expanded, finished with a failure, the output pane, a narrow terminal, a filter with the full help) in `testdata/*.golden`. Run `go test ./internal/tui -run TestView -update` to rewrite them after a deliberate change, and review the diff.

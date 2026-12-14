@@ -94,6 +94,23 @@ type serviceRegistry struct {
 	closed   bool
 	// starting counts services between beginStart and addStarted, so StopServices can wait for them.
 	starting sync.WaitGroup
+	// probes counts readiness checks that are running, so StopServices can wait for their cleanup.
+	probes sync.WaitGroup
+}
+
+// beginProbe must be called before a readiness check starts. It returns false once StopServices
+// has run, in which case the check must not start. Otherwise the caller must call probes.Done.
+func (r *serviceRegistry) beginProbe() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.closed {
+		return false
+	}
+
+	r.probes.Add(1)
+
+	return true
 }
 
 // beginStart must be called before a service's process is started. It returns false once
@@ -159,4 +176,7 @@ func StopServices(ctx context.Context) {
 	}
 
 	wg.Wait()
+
+	// A stopped service cancels its running check, which then kills the check's process group.
+	o.allServices.probes.Wait()
 }

@@ -113,15 +113,17 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 		Type:  c.GetType(),
 	}
 
-	fail := func(err error) Results {
+	failWithCode := func(err error, code int) Results {
 		res.Error = err
-		res.ExitCode = -1
+		res.ExitCode = code
 		res.Status = statusForStopCause(err)
 
 		ReportExecutionComplete(ctx, rep, c.GetLabel(), Results{res}, "", "Service failed: "+c.GetLabel())
 
 		return Results{res}
 	}
+
+	fail := func(err error) Results { return failWithCode(err, -1) }
 
 	_, env, err := expandCommandEnv(ctx, c.Env)
 	if err != nil {
@@ -161,7 +163,13 @@ func (c *ServiceCommand) Run(ctx context.Context) Results {
 		svc.fill(res)
 		res.markTimes(svc.startTime)
 
-		return fail(maskError(opts, err))
+		// Keep the exit code of a service that exited on its own, so runs_on_exit_codes can match it.
+		code := -1
+		if errors.Is(err, ErrServiceExited) && svc.exitCode() > 0 {
+			code = svc.exitCode()
+		}
+
+		return failWithCode(maskError(opts, err), code)
 	}
 
 	logger.Info("Service ready " + fullLabel)
@@ -356,7 +364,7 @@ func (c *ServiceCommand) waitReady(ctx context.Context, svc *runningService, env
 	)
 
 	for {
-		code, out, err := runProbe(readyCtx, c.Ready, c.GetCwd(), env, opts.Masks)
+		code, out, err := c.probe(readyCtx, env, opts)
 		if err == nil && slices.Contains(codes, code) && readyCtx.Err() == nil {
 			// The service may have exited while the check ran.
 			select {
@@ -414,6 +422,17 @@ func (c *ServiceCommand) waitReady(ctx context.Context, svc *runningService, env
 	return fmt.Errorf("%w: %w after %s; last check: %s", ErrServiceNotReady, ErrTimeoutExceeded, timeout, last)
 }
 
+// probe runs one readiness check, unless StopServices has run.
+func (c *ServiceCommand) probe(ctx context.Context, env []string, opts *RunOptions) (int, string, error) {
+	if !opts.allServices.beginProbe() {
+		return -1, "", ErrServiceScopeClosed
+	}
+
+	defer opts.allServices.probes.Done()
+
+	return runProbe(ctx, c.Ready, c.GetCwd(), env, opts.Masks)
+}
+
 // runProbe runs one readiness check in its own process group and returns its exit code and the
 // end of its (masked) output. A check that is stopped returns exit code -1.
 func runProbe(
@@ -445,6 +464,12 @@ func runProbe(
 
 	if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 		return exitErr.ExitCode(), out, nil
+	}
+
+	// The check exited but something it started kept its output open past WaitDelay. That child
+	// has been killed above; the check's own exit code still counts unless it was cancelled.
+	if errors.Is(err, exec.ErrWaitDelay) && ctx.Err() == nil && cmd.ProcessState != nil {
+		return cmd.ProcessState.ExitCode(), out, nil
 	}
 
 	if err != nil {

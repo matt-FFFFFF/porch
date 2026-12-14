@@ -141,6 +141,7 @@ func TestService_ExitsBeforeReady(t *testing.T) {
 	assert.Equal(t, ResultStatusError, res.Status)
 	require.ErrorIs(t, res.Error, ErrServiceExited)
 	assert.Contains(t, res.Error.Error(), "exit code 3 before it became ready")
+	assert.Equal(t, 3, res.ExitCode, "the service's own exit code is kept")
 	assert.Contains(t, string(res.StdErr), "boom")
 }
 
@@ -381,4 +382,50 @@ func TestService_CheckOutputIsMasked(t *testing.T) {
 	require.ErrorIs(t, res.Error, ErrServiceNotReady)
 	assert.NotContains(t, res.Error.Error(), "very-secret")
 	assert.Contains(t, res.Error.Error(), "***")
+}
+
+func TestService_CheckWhoseChildHoldsOutputStillPasses(t *testing.T) {
+	dir := t.TempDir()
+	svc := svcCmd("daemon", dir, `echo $$ > "$DIR/pid"; exec sleep 30`, `sleep 10 & exit 0`)
+	svc.Ready.Timeout = 10 * time.Second
+	ctx := testCtx(t, RunOptions{})
+
+	start := time.Now()
+	res := svc.Run(ctx)[0]
+
+	require.Equal(t, ResultStatusSuccess, res.Status, res.Error)
+	assert.Less(t, time.Since(start), 5*time.Second)
+
+	StopServices(ctx)
+	assertServiceGone(t, dir)
+}
+
+func TestStopServices_WaitsForRunningCheck(t *testing.T) {
+	dir := t.TempDir()
+	svc := svcCmd("daemon", dir, `echo $$ > "$DIR/pid"; exec sleep 30`,
+		`echo $$ > check; exec sleep 30`)
+	svc.Ready.Timeout = 20 * time.Second
+	ctx := testCtx(t, RunOptions{})
+
+	done := make(chan Results, 1)
+
+	go func() { done <- svc.Run(ctx) }()
+
+	require.Eventually(t, func() bool {
+		b, err := os.ReadFile(filepath.Join(dir, "check"))
+		return err == nil && len(strings.TrimSpace(string(b))) > 0
+	}, 5*time.Second, 10*time.Millisecond)
+
+	b, err := os.ReadFile(filepath.Join(dir, "check"))
+	require.NoError(t, err)
+
+	check, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	require.NoError(t, err)
+
+	StopServices(ctx)
+	assert.False(t, processLive(check), "the check is stopped before StopServices returns")
+	assertServiceGone(t, dir)
+
+	res := (<-done)[0]
+	assert.NotEqual(t, ResultStatusSuccess, res.Status)
 }

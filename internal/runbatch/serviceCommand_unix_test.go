@@ -451,3 +451,47 @@ func TestService_ReadyThenFinishedEvents(t *testing.T) {
 
 	assert.Equal(t, []string{"svc started ", "svc ready ", "svc finished success", "batch finished"}, seq)
 }
+
+// TestService_OutputEvents checks that a service's output is reported per stream while it runs,
+// and that what is still held back when it stops comes before its finished event.
+func TestService_OutputEvents(t *testing.T) {
+	dir := t.TempDir()
+	// Ready only once the output is written, so the batch cannot stop the service before it.
+	svc := svcCmd("daemon", dir,
+		`echo $$ > "$DIR/pid"; echo up; echo warm >&2; printf 'bye'; touch "$DIR/ready"; exec sleep 30`,
+		`test -f ready`)
+	b := serialOf(svc, shCmd("after", "true"))
+
+	rep := &recordingReporter{}
+	b.SetProgressReporter(rep)
+
+	res := b.Run(testCtx(t, RunOptions{}))
+	require.Equal(t, ResultStatusSuccess, res[0].Status)
+
+	var stdout, stderr strings.Builder
+
+	finished := false
+
+	for _, e := range rep.Events() {
+		if e.NodeID != svc.NodeID {
+			continue
+		}
+
+		switch e.Kind {
+		case progress.KindOutput:
+			assert.False(t, finished, "output after the service finished")
+
+			if e.Stream == progress.Stderr {
+				stderr.WriteString(e.Chunk)
+			} else {
+				stdout.WriteString(e.Chunk)
+			}
+		case progress.KindFinished:
+			finished = true
+		}
+	}
+
+	assert.True(t, finished)
+	assert.Equal(t, "up\nbye", stdout.String())
+	assert.Equal(t, "warm\n", stderr.String())
+}

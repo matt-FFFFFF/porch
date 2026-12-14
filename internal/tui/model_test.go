@@ -5,6 +5,7 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -345,4 +346,85 @@ func TestModel_LabelsRefreshedFromLaterEvents(t *testing.T) {
 
 	_, rootName, _, _, _, _ := root.GetDisplayInfo()
 	assert.Equal(t, "root ***", rootName, "the batch above is refreshed too")
+}
+
+func TestModel_OutputEventKeepsLastLine(t *testing.T) {
+	model := NewModel(context.Background())
+	path := []string{"root", "build"}
+
+	model.processProgressEvent(progress.Event{LabelPath: path, NodeID: "0", Kind: progress.KindStarted})
+	model.processProgressEvent(progress.Event{LabelPath: path, NodeID: "0", Kind: progress.KindOutput,
+		Chunk: "compiling a\ncompiling b\n\n"})
+
+	node := model.nodeMap[nodeKey(nil, "0")]
+	require.NotNil(t, node)
+
+	_, _, output, _, _, _ := node.GetDisplayInfo()
+	assert.Equal(t, "compiling b", output, "the last line with text in it")
+
+	model.processProgressEvent(progress.Event{LabelPath: path, NodeID: "0", Kind: progress.KindOutput, Chunk: "\n  \n"})
+
+	_, _, output, _, _, _ = node.GetDisplayInfo()
+	assert.Equal(t, "compiling b", output, "a chunk without text keeps the line shown")
+}
+
+func TestModel_OutputEventContinuesLine(t *testing.T) {
+	model := NewModel(context.Background())
+	path := []string{"root", "build"}
+
+	report := func(stream progress.Stream, chunk string) string {
+		t.Helper()
+
+		model.processProgressEvent(progress.Event{
+			LabelPath: path, NodeID: "0", Kind: progress.KindOutput, Stream: stream, Chunk: chunk,
+		})
+
+		node := model.nodeMap[nodeKey(nil, "0")]
+		require.NotNil(t, node)
+
+		_, _, output, _, _, _ := node.GetDisplayInfo()
+
+		return output
+	}
+
+	// printf 'compiling '; sleep 0.2; printf 'module\n' gives two chunks.
+	assert.Equal(t, "compiling", report(progress.Stdout, "compiling "))
+	assert.Equal(t, "compiling module", report(progress.Stdout, "module\n"), "the second chunk continues the line")
+	assert.Equal(t, "next", report(progress.Stdout, "next"), "a finished line is not continued")
+
+	// Each stream has its own unfinished line.
+	assert.Equal(t, "warn", report(progress.Stderr, "warn"))
+	assert.Equal(t, "next step", report(progress.Stdout, " step\n"))
+	assert.Equal(t, "warning", report(progress.Stderr, "ing\n"))
+}
+
+func TestCommandNode_AppendOutputKeepsPartialLineBounded(t *testing.T) {
+	node := NewCommandNode([]string{"test"}, "command")
+
+	node.AppendOutput(progress.Stdout, strings.Repeat("x", 3*maxPartialLine))
+	node.AppendOutput(progress.Stdout, "y\n")
+
+	_, _, output, _, _, _ := node.GetDisplayInfo()
+	assert.Equal(t, strings.Repeat("x", maxPartialLine)+"y", output, "only the end of a long line is kept")
+	assert.Empty(t, node.partial[progress.Stdout])
+}
+
+func TestLastNonEmptyLine(t *testing.T) {
+	t.Parallel()
+
+	for chunk, want := range map[string]string{
+		"":                      "",
+		"\n\n":                  "",
+		"one":                   "one",
+		"one\ntwo\n":            "two",
+		"one\n  two  \n \n":     "two",
+		"10%\r50%\r100%\n":      "100%",
+		"10%\r50%\r100%\r\n":    "100%",
+		"10%\r50%\r100%\r":      "100%",
+		"done\r   \n":           "done",
+		"\x1b[32mok\x1b[0m\n":   "\x1b[32mok\x1b[0m",
+		"first\n\npartial line": "partial line",
+	} {
+		assert.Equal(t, want, lastNonEmptyLine(chunk), "%q", chunk)
+	}
 }

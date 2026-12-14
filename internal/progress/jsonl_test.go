@@ -127,3 +127,45 @@ func TestJSONLReporter_WriteError(t *testing.T) {
 	require.Error(t, r.Err())
 	assert.Contains(t, r.Err().Error(), "disk full")
 }
+
+func TestJSONLReporter_Output(t *testing.T) {
+	t.Parallel()
+
+	t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	path := []string{"a", "b"}
+	events := []Event{
+		{Kind: KindStarted, NodeID: "0/1", LabelPath: path, Time: t0, RunnableType: "OSCommand"},
+		{Kind: KindOutput, NodeID: "0/1", LabelPath: path, Time: t0, Stream: Stdout, Chunk: "\x1b[32mok\x1b[0m\n"},
+		{Kind: KindOutput, NodeID: "0/1", LabelPath: path, Time: t0, Stream: Stderr, Chunk: "warn\n"},
+		{Kind: KindFinished, NodeID: "0/1", LabelPath: path, Time: t0, Status: "success"},
+	}
+
+	report := func(opts ...JSONLOption) *bytes.Buffer {
+		buf := &bytes.Buffer{}
+		r := NewJSONLReporter(buf, opts...)
+
+		for _, e := range events {
+			r.Report(e)
+		}
+
+		require.NoError(t, r.Err())
+
+		return buf
+	}
+
+	lines := decodeLines(t, report())
+	require.Len(t, lines, 2, "output events are not written by default")
+	assert.Equal(t, "started", lines[0]["event"])
+	assert.Equal(t, "finished", lines[1]["event"])
+
+	lines = decodeLines(t, report(WithOutput()))
+	require.Len(t, lines, 4)
+	assert.Equal(t, map[string]any{
+		"event": "output", "label": "a/b", "path": []any{"a", "b"}, "nodeId": "0/1",
+		"time": "2026-01-02T03:04:05Z", "stream": "stdout", "data": "\x1b[32mok\x1b[0m\n",
+	}, lines[1])
+	assert.Equal(t, "stderr", lines[2]["stream"])
+	assert.Equal(t, "warn\n", lines[2]["data"])
+	assert.NotContains(t, lines[3], "data", "other events have no data")
+	assert.NotContains(t, lines[3], "stream")
+}

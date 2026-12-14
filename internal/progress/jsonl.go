@@ -19,6 +19,8 @@ const (
 	JSONEventFinished    = "finished"
 	JSONEventSkipped     = "skipped"
 	JSONEventRunFinished = "run_finished"
+	// JSONEventOutput is a chunk of a command's output. It is only written with WithOutput.
+	JSONEventOutput = "output"
 )
 
 // Status strings used when an event carries no status of its own.
@@ -46,6 +48,11 @@ type JSONEvent struct {
 	ExitCode   *int      `json:"exitCode,omitempty"`
 	DurationMs *int64    `json:"durationMs,omitempty"`
 	Error      string    `json:"error,omitempty"`
+	// Stream is "stdout" or "stderr". Set for output events.
+	Stream string `json:"stream,omitempty"`
+	// Data is a chunk of output, masked, as the command wrote it (ANSI sequences included).
+	// Set for output events.
+	Data string `json:"data,omitempty"`
 }
 
 // JSONLReporter is a Reporter that writes events as JSON Lines, one object per line.
@@ -55,18 +62,37 @@ type JSONEvent struct {
 type JSONLReporter struct {
 	mu     sync.Mutex
 	enc    *json.Encoder
+	output bool
 	closed bool
 	err    error
 }
 
-// NewJSONLReporter returns a reporter that writes JSON Lines events to w.
-func NewJSONLReporter(w io.Writer) *JSONLReporter {
-	return &JSONLReporter{
-		enc: json.NewEncoder(w),
+// JSONLOption configures a JSONLReporter.
+type JSONLOption func(*JSONLReporter)
+
+// WithOutput makes the reporter write output events too, one per chunk of a command's output.
+// They are left out by default, since output can be large and the results hold it already.
+func WithOutput() JSONLOption {
+	return func(r *JSONLReporter) {
+		r.output = true
 	}
 }
 
-// Report implements Reporter.Report. Progress events are not written.
+// NewJSONLReporter returns a reporter that writes JSON Lines events to w.
+func NewJSONLReporter(w io.Writer, opts ...JSONLOption) *JSONLReporter {
+	r := &JSONLReporter{
+		enc: json.NewEncoder(w),
+	}
+
+	for _, opt := range opts {
+		opt(r)
+	}
+
+	return r
+}
+
+// Report implements Reporter.Report. Output events are written only with WithOutput, and
+// expanded events are not written.
 func (r *JSONLReporter) Report(event Event) {
 	je, ok := r.toJSON(event)
 	if !ok {
@@ -163,7 +189,13 @@ func (r *JSONLReporter) toJSON(event Event) (JSONEvent, bool) {
 	case KindFinished:
 		je.Event = JSONEventFinished
 		je.Status = event.Status
-	case KindOutput, KindExpanded:
+	case KindOutput:
+		je.Event = JSONEventOutput
+		je.Stream = event.Stream.String()
+		je.Data = event.Chunk
+
+		return je, r.output
+	case KindExpanded:
 		return je, false
 	default:
 		return je, false

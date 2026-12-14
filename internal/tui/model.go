@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -84,8 +85,13 @@ type CommandNode struct {
 	LastOutput string         // Last line of output from this command
 	ErrorMsg   string         // Error message if failed
 	Children   []*CommandNode // Child commands for hierarchical display
+	partial    [2]string      // The unfinished last line of each stream, by progress.Stream
 	mutex      sync.RWMutex   // Protects concurrent access to fields
 }
+
+// maxPartialLine bounds the unfinished line a CommandNode keeps per stream, so a stream that
+// never ends a line does not grow memory without limit. Only the end of such a line is kept.
+const maxPartialLine = 4096
 
 // NewCommandNode creates a new command node.
 func NewCommandNode(path []string, name string) *CommandNode {
@@ -141,6 +147,36 @@ func (cn *CommandNode) UpdateOutput(output string) {
 			cn.LastOutput = strings.TrimSpace(lines[len(lines)-1])
 		}
 	}
+}
+
+// AppendOutput adds a chunk of a stream's output and shows the last line with text in it. A chunk
+// can end in the middle of a line that the next chunk continues, so the unfinished line is kept
+// per stream and the next chunk of that stream is read after it.
+func (cn *CommandNode) AppendOutput(stream progress.Stream, chunk string) {
+	cn.mutex.Lock()
+	defer cn.mutex.Unlock()
+
+	if stream != progress.Stderr {
+		stream = progress.Stdout
+	}
+
+	text := cn.partial[stream] + chunk
+
+	if line := lastNonEmptyLine(text); line != "" {
+		cn.LastOutput = line
+	}
+
+	rest := text[strings.LastIndexByte(text, '\n')+1:]
+	if len(rest) > maxPartialLine {
+		rest = rest[len(rest)-maxPartialLine:]
+
+		// Don't start the kept part in the middle of a character.
+		for rest != "" && !utf8.RuneStart(rest[0]) {
+			rest = rest[1:]
+		}
+	}
+
+	cn.partial[stream] = rest
 }
 
 // UpdateError safely updates the error message.
@@ -476,10 +512,7 @@ func (m *Model) processProgressEvent(event progress.Event) tea.Cmd {
 		node.UpdateOutput("ready")
 
 	case progress.KindOutput:
-		// A chunk can hold many lines, or none at all; show the last one with text in it.
-		if line := lastNonEmptyLine(event.Chunk); line != "" {
-			node.UpdateOutput(line)
-		}
+		node.AppendOutput(event.Stream, event.Chunk)
 
 	case progress.KindSkipped:
 		node.UpdateStatus(StatusSkipped)

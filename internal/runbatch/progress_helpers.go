@@ -44,7 +44,7 @@ func newGeneratedID() string {
 func identity(r Runnable) (id string, path []string) {
 	b := baseOf(r)
 	if b == nil {
-		if !reflect.TypeOf(r).Comparable() {
+		if !reflect.ValueOf(r).Comparable() {
 			// Cannot be a map key; such a runnable is a value, not one node, so a fresh ID will do.
 			return newGeneratedID(), []string{r.GetLabel()}
 		}
@@ -90,7 +90,7 @@ func prepareChildren(parent Runnable, children []Runnable) {
 			if len(b.LabelPath) == 0 {
 				b.LabelPath = append(slices.Clone(ppath), c.GetLabel())
 			}
-		} else if reflect.TypeOf(c).Comparable() {
+		} else if reflect.ValueOf(c).Comparable() {
 			foreignIdentities.LoadOrStore(c, foreignIdentity{
 				id:   pid + "/" + strconv.Itoa(i),
 				path: append(slices.Clone(ppath), c.GetLabel()),

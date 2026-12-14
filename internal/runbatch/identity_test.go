@@ -159,3 +159,28 @@ func TestEvents_IdentityWithoutBaseCommand(t *testing.T) {
 	idL, _ := identity(lone)
 	assert.NotEqual(t, idA, idL, "a runnable outside a batch gets a generated ID of its own")
 }
+
+// anyFieldRunnable is a comparable type, with value receivers, whose values can hold a slice,
+// which cannot be a map key.
+type anyFieldRunnable struct {
+	label string
+	extra any
+}
+
+func (a anyFieldRunnable) Run(context.Context) Results             { return nil }
+func (a anyFieldRunnable) GetCwd() string                          { return "." }
+func (a anyFieldRunnable) GetLabel() string                        { return a.label }
+func (a anyFieldRunnable) ShouldRun(CommandStatus) ShouldRunAction { return ShouldRunActionRun }
+func (a anyFieldRunnable) SetProgressReporter(progress.Reporter)   {}
+func (a anyFieldRunnable) GetProgressReporter() progress.Reporter  { return nil }
+func (a anyFieldRunnable) GetType() string                         { return "anyField" }
+
+func TestEvents_IdentityNonComparableValue(t *testing.T) {
+	t.Parallel()
+
+	r := anyFieldRunnable{label: "v", extra: []int{1}}
+	batch := &SerialBatch{BaseCommand: NewBaseCommand("b", ".", RunOnAlways, nil, nil), Commands: []Runnable{r}}
+
+	assert.NotPanics(t, func() { prepareChildren(batch, batch.Commands) })
+	assert.NotPanics(t, func() { identity(r) })
+}

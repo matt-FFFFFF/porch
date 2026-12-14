@@ -320,6 +320,8 @@ func (m *Model) detail(n *Node) string {
 		return ""
 	}
 
+	// Output can hold escape sequences, which could split a masked value or move the cursor: the
+	// column shows the text without them (safe strips them, then masks again), in its own style.
 	return style.Render(m.safe(text))
 }
 

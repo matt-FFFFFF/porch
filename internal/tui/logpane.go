@@ -62,7 +62,7 @@ func newLogLine(text string, stderr bool, mask func(string) string) logLine {
 
 // remask masks the line again with mask, and reports whether that changed it.
 func (l *logLine) remask(mask func(string) string) bool {
-	masked := mask(l.text)
+	masked := maskANSI(l.text, mask)
 	if l.ready && masked == l.masked {
 		return false
 	}
@@ -73,6 +73,22 @@ func (l *logLine) remask(mask func(string) string) bool {
 	l.ready = true
 
 	return true
+}
+
+// maskANSI masks text that can hold escape sequences. A masked value split by one, as in
+// "hunt\x1b[31mer22", would not match the mask but would show whole: then the text is masked without
+// its escape sequences, so it loses its colours.
+func maskANSI(text string, mask func(string) string) string {
+	masked := mask(text)
+	if !strings.ContainsRune(text, esc) {
+		return masked
+	}
+
+	if plain := mask(ansi.Strip(text)); plain != ansi.Strip(masked) {
+		return plain
+	}
+
+	return masked
 }
 
 // logBuffer is the output of the node the log pane shows, as lines.

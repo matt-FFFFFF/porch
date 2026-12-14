@@ -375,13 +375,9 @@ var lineBreaks = strings.NewReplacer("\n", `\n`, "\r", `\r`, "\t", strings.Repea
 // Removing controls can join the parts of a secret ("hunt\aer22"): use Model.safe, which masks the
 // text again afterwards.
 func oneLine(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < ' ' || r == 0x7f || r >= 0x80 && r < 0xa0 { // C0, DEL and C1 controls.
-			return -1
-		}
-
-		return r
-	}, lineBreaks.Replace(ansi.Strip(s)))
+	// The output pane's sanitizer, without colours: escape sequences and controls in their 7-bit
+	// and 8-bit (C1) forms, and bytes that are not UTF-8, are removed whole.
+	return sanitize(lineBreaks.Replace(s), false)
 }
 
 // pad truncates or pads a styled string to the given width.

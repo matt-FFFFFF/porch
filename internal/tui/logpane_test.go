@@ -48,6 +48,19 @@ func TestCleanLine(t *testing.T) {
 		{name: "colon parameters are colours", in: "\x1b[38:5:1mx", want: "\x1b[38:5:1mx" + ansi.ResetStyle},
 		{name: "lone escape", in: "text\x1b", want: "text"},
 		{name: "unicode", in: "✅ ok", want: "✅ ok"},
+		{name: "8-bit CSI byte", in: "\x9b31mred\x9b2J", want: "red"},
+		{name: "8-bit CSI rune", in: "\xc2\x9b31mred", want: "red"},
+		{name: "8-bit CSI that is not a sequence", in: "a\x9b\x07b", want: "ab"},
+		{name: "8-bit OSC ended by BEL", in: "\x9d0;title\x07text", want: "text"},
+		{name: "8-bit OSC ended by ST", in: "\x9d52;c;eA==\x9ctext", want: "text"},
+		{name: "8-bit DCS ended by an ST rune", in: "\x90q#0\xc2\x9ctext", want: "text"},
+		{name: "8-bit APC, PM and SOS", in: "\x9fa\x9c\x9eb\x9c\x98c\x9ctext", want: "text"},
+		{name: "8-bit OSC with no end", in: "text\x9d0;title", want: "text"},
+		{name: "7-bit OSC ended by an 8-bit ST", in: "\x1b]0;t\x9ctext", want: "text"},
+		{name: "7-bit SOS", in: "\x1bXs\x1b\\text", want: "text"},
+		{name: "other C1 controls", in: "a\x85b\xc2\x84c", want: "abc"},
+		{name: "invalid UTF-8", in: "a\xffb\xc3", want: "ab"},
+		{name: "runes made of C1-range bytes are kept", in: "é ü \xc2\xa0 ✅", want: "é ü \xc2\xa0 ✅"},
 	}
 
 	for _, tt := range tests {
@@ -62,7 +75,7 @@ func TestCleanLine(t *testing.T) {
 func texts(lines []logLine) []string {
 	out := make([]string, 0, len(lines))
 	for _, l := range lines {
-		out = append(out, l.text)
+		out = append(out, l.masked)
 	}
 
 	return out
@@ -96,7 +109,7 @@ func TestLogBuffer_KeepsTheEnd(t *testing.T) {
 	b.append(progress.Stdout, strings.Repeat("more\n", maxLogLines-2)+"end\n")
 	assert.Len(t, b.lines, maxLogLines)
 	assert.Equal(t, maxLogLines, b.first)
-	assert.Equal(t, "end", b.lines[maxLogLines-1].text)
+	assert.Equal(t, "end", b.lines[maxLogLines-1].masked)
 	assert.True(t, b.dropped)
 
 	b.append(progress.Stdout, strings.Repeat("x", 2*maxPartialLine))
@@ -774,4 +787,35 @@ func TestModel_NoOutputFallbackIsSafe(t *testing.T) {
 	assert.NotContains(t, ansi.Strip(pane), "hunter22")
 	assert.NotContains(t, pane, "\x1b[2K")
 	assert.NotContains(t, pane, "\x07")
+}
+
+func TestModel_MaskedAgainFromWhatWasWritten(t *testing.T) {
+	t.Parallel()
+
+	secret := ""
+	mask := func(s string) string {
+		if secret == "" {
+			return s
+		}
+
+		return strings.ReplaceAll(s, secret, "***")
+	}
+
+	m := NewModel(testPlan(t), t0, WithMask(mask))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+	send(m,
+		ev(progress.KindStarted, "0", 0),
+		out("0", progress.Stdout, "token=abc\tdef\n"),
+		out("0", progress.Stderr, "key=abc\tdef"),
+	)
+	require.Contains(t, m.logView.View(), "token=abc    def", "the tab is drawn as spaces")
+
+	secret = "abc\tdef" // Masked during the run, with what cleaning changes.
+
+	m.Update(tickMsg(t0))
+
+	view := ansi.Strip(m.logView.View())
+	assert.NotContains(t, view, "abc")
+	assert.Contains(t, view, "token=***")
+	assert.Contains(t, view, "key=***")
 }

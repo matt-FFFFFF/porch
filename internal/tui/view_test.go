@@ -246,8 +246,12 @@ func TestOneLine(t *testing.T) {
 		{name: "tabs become spaces", in: "a\tb", want: "a    b"},
 		{name: "escape sequences are removed", in: "\x1b[31mred\x1b[0m\x1b[2K\x1b]52;c;eA==\x07", want: "red"},
 		{name: "C0 and DEL are removed", in: "a\x07\x08\x7fb", want: "ab"},
-		{name: "C1 is removed", in: "a\xc2\x85\xc2\x9bb", want: "ab"},
+		{name: "C1 is removed", in: "a\xc2\x85\xc2\x84b", want: "ab"},
 		{name: "unicode is kept", in: "✅ ok", want: "✅ ok"},
+		{name: "8-bit sequences are removed whole", in: "\x9b31mred\xc2\x9b2J \x9d52;c;eA==\x9cok", want: "red ok"},
+		{name: "8-bit strings ended by BEL", in: "\x90q\x07ok", want: "ok"},
+		{name: "colours are removed", in: "\x1b[31mred\x1b[0m", want: "red"},
+		{name: "invalid UTF-8 is removed", in: "a\xffb", want: "ab"},
 	}
 
 	for _, tt := range tests {

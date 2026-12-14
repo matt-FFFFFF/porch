@@ -127,27 +127,3 @@ func TestJSONLReporter_WriteError(t *testing.T) {
 	require.Error(t, r.Err())
 	assert.Contains(t, r.Err().Error(), "disk full")
 }
-
-type recordingReporter struct {
-	events []Event
-	closed bool
-}
-
-func (r *recordingReporter) Report(e Event) { r.events = append(r.events, e) }
-func (r *recordingReporter) Close()         { r.closed = true }
-
-func TestMultiReporter(t *testing.T) {
-	t.Parallel()
-
-	a, b := &recordingReporter{}, &recordingReporter{}
-	m := NewMultiReporter(a, nil, b)
-
-	m.Report(Event{Kind: KindStarted})
-	m.Report(Event{Kind: KindFinished})
-	m.Close()
-
-	assert.Len(t, a.events, 2)
-	assert.Len(t, b.events, 2)
-	assert.True(t, a.closed)
-	assert.True(t, b.closed)
-}

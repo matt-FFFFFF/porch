@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/matt-FFFFFF/porch/internal/eventstore"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 )
@@ -17,7 +18,6 @@ type Runner struct {
 	model    *Model
 	program  *tea.Program
 	reporter *Reporter
-	extra    []progress.Reporter
 	onDone   []func(runbatch.Results)
 	done     chan struct{}
 	mutex    sync.Mutex
@@ -74,15 +74,6 @@ func NewRunner(ctx context.Context) *Runner {
 	}
 }
 
-// AddReporter adds a reporter that receives the progress events as well as the TUI,
-// for example to write them to a file. The runner does not close it.
-func (r *Runner) AddReporter(rep progress.Reporter) {
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-
-	r.extra = append(r.extra, rep)
-}
-
 // OnFinished adds a function that is called with the results as soon as the runnable finishes,
 // before the user closes the TUI. It is called from another goroutine.
 func (r *Runner) OnFinished(fn func(runbatch.Results)) {
@@ -98,9 +89,11 @@ func (r *Runner) Done() <-chan struct{} {
 	return r.done
 }
 
-// Run starts the TUI and executes the given runnable with progress reporting.
-// It must be called only once per Runner.
-func (r *Runner) Run(ctx context.Context, runnable runbatch.Runnable) (runbatch.Results, error) {
+// Run starts the TUI and executes the given runnable, which reports to store; the TUI subscribes
+// to the store. It must be called only once per Runner.
+func (r *Runner) Run(
+	ctx context.Context, runnable runbatch.Runnable, store *eventstore.Store,
+) (runbatch.Results, error) {
 	r.mutex.Lock()
 	defer r.mutex.Unlock()
 
@@ -109,11 +102,7 @@ func (r *Runner) Run(ctx context.Context, runnable runbatch.Runnable) (runbatch.
 
 	var cmdError error
 
-	var rep progress.Reporter = r.reporter
-	if len(r.extra) > 0 {
-		// Only the TUI's own reporter is closed below; the caller owns the extra ones.
-		rep = progress.NewMultiReporter(append([]progress.Reporter{r.reporter}, r.extra...)...)
-	}
+	store.Subscribe(r.reporter, eventstore.Async)
 
 	// Start the command execution in a goroutine
 	onDone := r.onDone
@@ -122,8 +111,7 @@ func (r *Runner) Run(ctx context.Context, runnable runbatch.Runnable) (runbatch.
 		defer close(r.done)
 		defer close(resultChan)
 
-		// Set the progress reporter on the runnable
-		runnable.SetProgressReporter(rep)
+		runnable.SetProgressReporter(store)
 
 		// Run the command
 		result := runnable.Run(ctx)

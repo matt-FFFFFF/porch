@@ -19,6 +19,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/matt-FFFFFF/porch/internal/eventstore"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
 )
@@ -246,8 +247,9 @@ func TestSpanReporterTraceContext(t *testing.T) {
 	tr, exp := newTestTracing(t, nil)
 	rep := tr.Reporter()
 
-	// The command reports, and asks, through a wrapper.
-	cmdRep := progress.NewMultiReporter(progress.NewNullReporter(), rep)
+	// The command reports, and asks, through the run's event store.
+	cmdRep := eventstore.New(nil)
+	cmdRep.Subscribe(rep, eventstore.Sync)
 
 	tp, _ := progress.TraceContextFor(cmdRep, "cmd")
 	assert.Empty(t, tp, "no span open yet")

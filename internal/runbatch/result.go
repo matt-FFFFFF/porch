@@ -290,3 +290,17 @@ func (r Results) WriteTextWithOptions(w io.Writer, options *OutputOptions) error
 func (r Results) WriteBinary(w io.Writer) error {
 	return writeResultGob(w, r)
 }
+
+// MaskLabels replaces masked values in the label and working directories of every result in the
+// tree, using mask, so they can be shown. The commands have already run in the real directories.
+func (r Results) MaskLabels(mask func(string) string) {
+	for _, res := range r {
+		if res == nil {
+			continue
+		}
+
+		res.Label = mask(res.Label)
+		res.Cwd = mask(res.Cwd)
+		res.Children.MaskLabels(mask)
+	}
+}

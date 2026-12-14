@@ -167,7 +167,7 @@ A marker such as `... [1048576 bytes truncated] ...` shows where output was remo
 
 ## Secret Masking
 
-porch can replace secret values with `***` before output is stored anywhere: in results, the `--out` file, the TUI, progress messages and log files.
+porch can replace secret values with `***` before output is stored anywhere: in results, the `--out` file, the TUI, progress events and log files. Command labels and working directories are masked too, wherever they are shown; commands still run in the real directories.
 
 Name the environment variables whose values to mask on the command line, in the configuration, or both:
 
@@ -344,7 +344,7 @@ Each line is one JSON object. The field names and status values are the same as 
 | `skipped`      | It was skipped and did not run                             | `status`, `error`                               |
 | `run_finished` | The run is over; always the last line                      | `status` (overall), `durationMs`                |
 
-`label` is the label path joined with `/`, and `path` the same path as an array, in case a label contains `/`. `nodeId` is the command's ID in the plan, as `porch plan` shows it; every event has one, and it tells apart commands with the same label path. A command that runs once per `foreachdirectory` item has the ID `<foreach ID>/<item index>/<its ID under the foreach>`. A command cancelled before it started has a `finished` event but no `started` event, and `durationMs` 0. porch writes each line with a single write, so a follower never sees a partial line. Writes are synchronous, so no event is lost, but a reader that doesn't keep up with a pipe slows the run down. If an event can't be written, porch exits with a nonzero code even when every command succeeded.
+`label` is the label path joined with `/`, and `path` the same path as an array, in case a label contains `/`. `nodeId` is the command's ID in the plan, as `porch plan` shows it; every event has one, and it tells apart commands with the same label path. A command that runs once per `foreachdirectory` item has the ID `<foreach ID>/<item index>/<its ID under the foreach>`. A command cancelled before it started has a `finished` event but no `started` event, and `durationMs` 0. porch writes each line with a single write, so a follower never sees a partial line. Events are written on their own goroutine, so a reader that doesn't keep up with a pipe doesn't slow the run down: porch keeps the events in memory until they are written, and no event is lost. `run_finished` is written after every other event. If an event can't be written, porch exits with a nonzero code even when every command succeeded.
 
 With `--tui`, `run_finished` is written when the run ends, not when you close the TUI.
 

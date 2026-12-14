@@ -47,7 +47,7 @@ func (b *SerialBatch) Run(ctx context.Context) Results {
 		start = time.Now()
 	}
 
-	label := FullLabel(b)
+	label := maskedFullLabel(ctx, b)
 	logger := ctxlog.Logger(ctx).
 		With("label", label).
 		With("runnableType", "SerialBatch")

@@ -81,7 +81,7 @@ func (c *ServiceCommand) GetType() string {
 func (c *ServiceCommand) Run(ctx context.Context) Results {
 	ctx = ensureRunOptions(ctx)
 
-	fullLabel := FullLabel(c)
+	fullLabel := maskedFullLabel(ctx, c)
 	logger := ctxlog.Logger(ctx).With("runnableType", "ServiceCommand").With("label", fullLabel)
 	opts := runOptionsFrom(ctx)
 	opts.maskEnv(c.Env)

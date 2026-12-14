@@ -23,6 +23,8 @@ import (
 	"github.com/matt-FFFFFF/porch/internal/config"
 	"github.com/matt-FFFFFF/porch/internal/config/hcl"
 	"github.com/matt-FFFFFF/porch/internal/ctxlog"
+	"github.com/matt-FFFFFF/porch/internal/eventstore"
+	"github.com/matt-FFFFFF/porch/internal/outputpipe"
 	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/progress"
 	"github.com/matt-FFFFFF/porch/internal/runbatch"
@@ -456,6 +458,10 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		return cli.Exit(cliExitStr, 1)
 	}
 
+	// The run's masks: the store masks events with them, and the results are masked before they are shown.
+	masks := outputpipe.NewMaskRegistry()
+	runOpts.Masks = masks
+
 	ctx = runbatch.WithRunOptions(ctx, runOpts)
 
 	// Services inside a batch stop when their batch ends; this stops any left over, for example when
@@ -500,15 +506,30 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 
 	runStart := time.Now()
 
-	// finishEvents writes run_finished once, as soon as the run is over.
+	// Every consumer of the run's events subscribes to the store, which masks them.
+	store := eventstore.New(masks)
+	defer store.Close()
+
+	if spans := tracing.Reporter(); spans != nil {
+		// Commands ask the spans for their trace context as they start, so they must be up to date.
+		store.Subscribe(spans, eventstore.Sync)
+	}
+
+	if events != nil {
+		store.Subscribe(events, eventstore.Async)
+	}
+
+	// finishEvents writes run_finished once, as soon as the run is over, after every event.
 	var finishOnce sync.Once
 
 	finishEvents := func(res runbatch.Results) {
-		if events == nil {
-			return
-		}
-
 		finishOnce.Do(func() {
+			store.Close()
+
+			if events == nil {
+				return
+			}
+
 			events.RunFinished(res.OverallStatus().String(), time.Since(runStart))
 			events.Close()
 		})
@@ -533,16 +554,7 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		// results before that when the run is cancelled.
 		var finalRes runbatch.Results
 
-		spans := tracing.Reporter()
-		following := events != nil || spans != nil
-
-		if spans != nil {
-			runner.AddReporter(spans)
-		}
-
-		if events != nil {
-			runner.AddReporter(events)
-		}
+		following := events != nil || tracing.Reporter() != nil
 
 		if following {
 			// The run is over when the runnable finishes, not when the user closes the TUI.
@@ -554,7 +566,7 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 			})
 		}
 
-		res, execErr = runner.Run(tuiCtx, topRunnable)
+		res, execErr = runner.Run(tuiCtx, topRunnable, store)
 
 		buf.WriteTo(cmd.Writer) //nolint:errcheck // Write any buffered log output to the command writer
 
@@ -573,15 +585,16 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		}
 	default:
 		// Run in standard mode
-		if rep := runReporter(events, tracing.Reporter()); rep != nil {
-			topRunnable.SetProgressReporter(rep)
-		}
+		topRunnable.SetProgressReporter(store)
 
 		res = topRunnable.Run(ctx)
 	}
 
 	finishEvents(res)
 	finishTracing(res.OverallStatus().String())
+
+	// Labels and working directories can contain masked values too (#74).
+	res.MaskLabels(masks.Mask)
 
 	var eventsErr error
 	if events != nil {
@@ -939,18 +952,4 @@ func splitFileNameFromGetterURL(url string) (string, string) {
 	}
 
 	return newURL, fileName
-}
-
-// runReporter returns the reporter for a run without the TUI: the events, the spans, both, or nil.
-func runReporter(events *progress.JSONLReporter, spans *telemetry.SpanReporter) progress.Reporter {
-	switch {
-	case events != nil && spans != nil:
-		return progress.NewMultiReporter(events, spans)
-	case events != nil:
-		return events
-	case spans != nil:
-		return spans
-	}
-
-	return nil
 }

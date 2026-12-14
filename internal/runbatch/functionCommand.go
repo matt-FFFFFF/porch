@@ -70,7 +70,7 @@ type FunctionCommandReturn struct {
 // Run implements the Runnable interface for FunctionCommand.
 func (f *FunctionCommand) Run(ctx context.Context) Results {
 	start := time.Now()
-	fullLabel := FullLabel(f)
+	fullLabel := maskedFullLabel(ctx, f)
 	logger := ctxlog.Logger(ctx)
 	logger = logger.With("runnableType", "functionCommand").
 		With("label", fullLabel)

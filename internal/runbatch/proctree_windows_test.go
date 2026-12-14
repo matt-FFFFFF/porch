@@ -36,7 +36,14 @@ const (
 func TestWindowsHelperProcess(_ *testing.T) {
 	switch mode := os.Getenv(helperModeEnv); mode {
 	case helperParent, helperParentExit:
-		child := exec.Command(os.Args[0], "-test.run=^TestWindowsHelperProcess$")
+		// porch passes only the file name as argv[0], so os.Args[0] can't be run again.
+		self, err := os.Executable()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "finding the helper:", err)
+			os.Exit(3)
+		}
+
+		child := exec.Command(self, "-test.run=^TestWindowsHelperProcess$")
 
 		child.Env = append(os.Environ(), helperModeEnv+"=child")
 

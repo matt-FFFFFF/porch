@@ -20,20 +20,29 @@ import (
 // procTreeRegistry holds the trees of a run that still had processes in them when their command
 // ended, such as a daemon a command left running, so they can be released when the run ends.
 type procTreeRegistry struct {
-	mu    sync.Mutex
-	trees []*procTree
+	mu     sync.Mutex
+	trees  []*procTree
+	closed bool // releaseAll has run
 }
 
-// add records a tree to release when the run ends.
+// add records a tree to release when the run ends. A tree added after the run's cleanup has run
+// (a command that ended after porch started to exit) is released straight away.
 func (r *procTreeRegistry) add(t *procTree) {
 	if r == nil {
 		return
 	}
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
+
+	if r.closed {
+		r.mu.Unlock()
+		t.finalRelease()
+
+		return
+	}
 
 	r.trees = append(r.trees, t)
+	r.mu.Unlock()
 }
 
 // releaseAll releases every recorded tree. On Windows this stops the processes left in them.
@@ -45,6 +54,7 @@ func (r *procTreeRegistry) releaseAll() {
 	r.mu.Lock()
 	trees := r.trees
 	r.trees = nil
+	r.closed = true
 	r.mu.Unlock()
 
 	for _, t := range trees {

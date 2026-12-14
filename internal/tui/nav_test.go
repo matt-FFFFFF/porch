@@ -5,6 +5,7 @@ package tui
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -307,8 +308,20 @@ func TestModel_OnlyTheRunFailed(t *testing.T) {
 	assert.Equal(t, "1", m.selected, "there is no failure for e to select")
 
 	view := m.View()
+	assert.Contains(t, view, "Run failed: root", "the summary says the run failed")
+	assert.Contains(t, view, "listing items: boom", "and why")
+	assert.Contains(t, view, "Run failed, see below; press y to copy the error", "the status line points to it")
+	assert.Equal(t, 1, strings.Count(view, "listing items: boom"), "the error is not repeated")
+	assert.NotContains(t, view, "press e")
+	assert.Len(t, strings.Split(view, "\n"), 20)
+
+	// Without room for the summary, the status line says why.
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+	view = m.View()
+	assert.NotContains(t, view, "Run failed: root")
 	assert.Contains(t, view, "Run failed: listing items: boom")
 	assert.NotContains(t, view, "press e")
+	assert.Len(t, strings.Split(view, "\n"), 10)
 }
 
 func TestFilter_Next(t *testing.T) {

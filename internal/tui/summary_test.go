@@ -437,7 +437,8 @@ func TestModel_SummaryOfFailedRoot(t *testing.T) {
 	assert.Equal(t, plan.RootID, n.ID)
 
 	view := m.View()
-	assert.Contains(t, view, "First failure: each")
+	assert.Contains(t, view, "Run failed: each")
+	assert.Contains(t, view, "Run failed, see below")
 	assert.Contains(t, view, "listing directories: no such directory")
 	assert.Len(t, strings.Split(view, "\n"), 24)
 

@@ -162,6 +162,11 @@ func (m *Model) summaryLines() []string {
 
 	// Labels are masked whole, then their line breaks escaped, so the title is one row.
 	title := "❌ First failure: " + oneLine(m.mask(strings.Join(m.state.Path(n), " › ")))
+	if n.ID == m.state.Root {
+		// Only the run itself failed: no command did.
+		title = "❌ Run failed: " + oneLine(m.mask(n.Label))
+	}
+
 	if n.ExitCode != 0 {
 		title += fmt.Sprintf(" (exit code %d)", n.ExitCode)
 	}

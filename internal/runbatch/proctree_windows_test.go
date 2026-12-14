@@ -7,6 +7,7 @@ package runbatch
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,7 @@ func TestWindowsHelperProcess(_ *testing.T) {
 		}
 
 		if err := child.Start(); err != nil {
+			fmt.Fprintln(os.Stderr, "starting the helper's child:", err)
 			os.Exit(3)
 		}
 
@@ -68,6 +70,10 @@ func winCtx(t *testing.T, o RunOptions) context.Context {
 	t.Cleanup(cancel)
 
 	return WithRunOptions(ctxlog.New(ctx, ctxlog.DefaultLogger), o)
+}
+
+func describe(res *Result) string {
+	return fmt.Sprintf("error: %v, exit code: %d\nstdout: %s\nstderr: %s", res.Error, res.ExitCode, res.StdOut, res.StdErr)
 }
 
 func helperEnv(pidFile string) map[string]string {
@@ -119,7 +125,7 @@ func TestProcTreeWindows_KillStopsGrandchild(t *testing.T) {
 
 	ps, tree, err := startInTree(ctx, func(pt *procTree) (*os.Process, error) {
 		return os.StartProcess(os.Args[0], []string{os.Args[0], "-test.run=^TestWindowsHelperProcess$"},
-			&os.ProcAttr{Env: env, Sys: pt.sysProcAttr()})
+			&os.ProcAttr{Env: env, Files: []*os.File{os.Stdin, os.Stdout, os.Stderr}, Sys: pt.sysProcAttr()})
 	})
 	require.NoError(t, err)
 	t.Cleanup(tree.finalRelease)
@@ -151,7 +157,7 @@ func TestOSCommandWindows_TimeoutStopsTree(t *testing.T) {
 
 	res := cmd.Run(winCtx(t, RunOptions{KillGracePeriod: 2 * time.Second}))[0]
 
-	assert.Equal(t, ResultStatusTimedOut, res.Status)
+	require.Equal(t, ResultStatusTimedOut, res.Status, describe(res))
 
 	child := waitForPid(t, pidFile)
 	assert.Eventually(t, func() bool { return processGone(child) }, 5*time.Second, 20*time.Millisecond,
@@ -174,7 +180,7 @@ func TestOSCommandWindows_LeftoverLivesUntilRunEnds(t *testing.T) {
 	ctx := winCtx(t, RunOptions{})
 	res := cmd.Run(ctx)[0]
 
-	require.Equal(t, ResultStatusSuccess, res.Status, res.Error)
+	require.Equal(t, ResultStatusSuccess, res.Status, describe(res))
 
 	child := waitForPid(t, pidFile)
 	assert.False(t, processGone(child), "a leftover keeps running until the run ends")

@@ -8,13 +8,13 @@
 │├── ❌ checks                                                                                     │
 ││   ├── ❌ unit (4s)                                       │ FAIL: TestThing                      │
 ││   └── ✅ db (4s)                                                                                │
-│└── ⏩ deploy                                              │ a previous command failed            │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭──────────────────────────────────────────────────────────────────────────────────────────────────╮
+│❌ First failure: checks › unit                                                                   │
+│cwd      .                                                                                        │
+│env      same as its batch                                                                        │
+│error    FAIL: TestThing                                                                          │
+│y copy the command and stderr                                                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ⚠️  Finished with errors, press q to see full details
 ↑/↓ or j/k to scroll, PgUp/PgDn for pages, q to quit

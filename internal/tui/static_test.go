@@ -1,0 +1,99 @@
+// Copyright (c) matt-FFFFFF 2025. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package tui
+
+import (
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/matt-FFFFFF/porch/internal/plan"
+	"github.com/muesli/termenv"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// staticPlan is a plan with what is only known after apply: a foreach, a copycwdtotemp, an if
+// that reads outputs, one that skips, and a graph with depends_on.
+func staticPlan(t *testing.T) *plan.Plan {
+	t.Helper()
+
+	shell := func(label, command string) *plan.Node {
+		n := planNode(plan.TypeShell, label)
+		n.Spec = &plan.ShellSpec{CommandLine: command}
+
+		return n
+	}
+
+	no := false
+
+	skipped := shell("docs", "make docs")
+	skipped.If = "false"
+	skipped.IfStatic = &no
+
+	later := shell("publish", "make publish")
+	later.If = "outputs.build.version != ''"
+
+	copied := shell("in temp", "ls")
+	copied.CwdKnownAfterApply = true
+
+	lint := shell("lint", "golangci-lint run\n--fix")
+	lint.Template = true
+	lint.CwdKnownAfterApply = true
+
+	each := planNode(plan.TypeForEachDirectory, "each", lint)
+	each.Spec = &plan.ForEachSpec{Mode: "parallel"}
+
+	a, b := shell("a", "echo a secret"), shell("b", "echo b")
+	a.LocalID, b.LocalID = "a", "b"
+	b.DependsOn = []string{"a"}
+
+	p, err := plan.Finalize("static secret", nil, planNode(plan.TypeSerial, "root",
+		shell("build", "go build ./..."),
+		each,
+		planNode(plan.TypeGraph, "graph", a, b),
+		copied,
+		skipped,
+		later,
+	))
+	require.NoError(t, err)
+
+	return p
+}
+
+//nolint:paralleltest // The colour profile is global.
+func TestView_Plan(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	m := NewPlanModel(staticPlan(t), WithMask(maskSecret))
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+
+	assert.Nil(t, m.Init(), "a plan shown without running it does not tick")
+
+	view := m.View()
+	assert.NotContains(t, view, "secret")
+	assertGolden(t, "plan", view)
+}
+
+//nolint:paralleltest // The colour profile is global.
+func TestWritePlan(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	var b strings.Builder
+	require.NoError(t, WritePlan(&b, staticPlan(t), maskSecret, 120))
+
+	assert.NotContains(t, b.String(), "secret")
+	assertGolden(t, "plan_print", b.String())
+}
+
+func TestPlanModel_QuitKey(t *testing.T) {
+	t.Parallel()
+
+	m := NewPlanModel(staticPlan(t))
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
+	require.NotNil(t, cmd)
+	assert.Equal(t, tea.QuitMsg{}, cmd())
+}

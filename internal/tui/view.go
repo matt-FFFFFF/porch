@@ -25,7 +25,7 @@ const (
 
 // chromeHeight returns the number of lines around the viewport.
 func (m *Model) chromeHeight() int {
-	h := headerLines + footerLines + borderSize
+	h := headerLines + footerLines + borderSize + m.summaryHeight()
 	if m.signalCount > 0 {
 		h++
 	}
@@ -41,12 +41,7 @@ func (m *Model) View() string {
 
 	var b strings.Builder
 
-	title := "🏗️  Porch"
-	if m.name != "" {
-		title += " · " + m.mask(m.name)
-	}
-
-	b.WriteString(m.styles.Title.Render(title))
+	b.WriteString(m.renderTitle())
 	b.WriteString("\n")
 	b.WriteString(m.renderProgress())
 	b.WriteString("\n")
@@ -60,6 +55,12 @@ func (m *Model) View() string {
 
 	b.WriteString(m.styles.Border.Render(m.viewport.View()))
 	b.WriteString("\n")
+
+	if s := m.renderSummary(); s != "" {
+		b.WriteString(s)
+		b.WriteString("\n")
+	}
+
 	b.WriteString(m.renderStatus())
 	b.WriteString("\n")
 	b.WriteString(m.styles.Help.Render("↑/↓ or j/k to scroll, PgUp/PgDn for pages, q to quit"))
@@ -67,8 +68,22 @@ func (m *Model) View() string {
 	return b.String()
 }
 
+// renderTitle renders the title line: porch and the name of the configuration.
+func (m *Model) renderTitle() string {
+	title := "🏗️  Porch"
+	if m.name != "" {
+		title += " · " + m.mask(m.name)
+	}
+
+	return m.styles.Title.Render(title)
+}
+
 // renderProgress renders the progress bar over the commands, the counts, the elapsed time and the ETA.
 func (m *Model) renderProgress() string {
+	if m.static {
+		return m.renderPlanHeader()
+	}
+
 	c := m.state.Counts()
 
 	filled := 0
@@ -99,6 +114,8 @@ func (m *Model) renderProgress() string {
 // renderStatus renders the line that says how the run is going.
 func (m *Model) renderStatus() string {
 	switch {
+	case m.static:
+		return m.styles.Pending.Render("📋  Plan preview, nothing runs; press q to exit")
 	case !m.done:
 		return m.styles.Pending.Render("⏳  Running, please wait...")
 	case m.state.Failed():
@@ -163,6 +180,10 @@ func (m *Model) renderTree() string {
 
 // look returns the icon and the label style of a node.
 func (m *Model) look(n *Node) (string, lipgloss.Style) {
+	if m.static {
+		return m.planLook(n)
+	}
+
 	switch n.Status {
 	case StatusRunning:
 		if n.Ready {
@@ -209,6 +230,10 @@ func (m *Model) detail(n *Node) string {
 
 // detailText returns the text of the node's detail column and its style.
 func (m *Model) detailText(n *Node) (string, lipgloss.Style) {
+	if m.static {
+		return m.planDetail(n)
+	}
+
 	switch n.Status {
 	case StatusFailed, StatusCancelled:
 		return n.Message, m.styles.Error

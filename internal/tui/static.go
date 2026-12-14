@@ -1,0 +1,126 @@
+// Copyright (c) matt-FFFFFF 2025. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/matt-FFFFFF/porch/internal/plan"
+)
+
+// NewPlanModel returns a model that shows the plan without running it, as porch plan --tui does:
+// the same tree as a run, with what each command runs and what is only known after apply.
+func NewPlanModel(p *plan.Plan, opts ...Option) *Model {
+	m := NewModel(p, time.Time{}, opts...)
+	m.static = true
+	m.resize(m.width, m.height)
+
+	return m
+}
+
+// ShowPlan shows the plan in the terminal until the user quits or ctx is cancelled. mask masks the
+// text it shows (see WithMask).
+func ShowPlan(ctx context.Context, p *plan.Plan, mask func(string) string) error {
+	prog := tea.NewProgram(NewPlanModel(p, WithMask(mask)),
+		tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
+
+	if _, err := prog.Run(); err != nil && !errors.Is(err, tea.ErrProgramKilled) {
+		return fmt.Errorf("showing the plan: %w", err)
+	}
+
+	return nil
+}
+
+// WritePlan writes the tree ShowPlan shows to w once, fitted to width columns, for when porch plan
+// --tui does not write to a terminal. Styles follow lipgloss's colour profile, which has none then.
+func WritePlan(w io.Writer, p *plan.Plan, mask func(string) string, width int) error {
+	m := NewPlanModel(p, WithMask(mask))
+	m.viewport.Width = max(width, 1)
+
+	var b strings.Builder
+
+	b.WriteString(m.renderTitle())
+	b.WriteString("\n")
+	b.WriteString(m.renderPlanHeader())
+	b.WriteString("\n\n")
+	b.WriteString(m.renderTree())
+	b.WriteString("\n")
+
+	if _, err := io.WriteString(w, b.String()); err != nil {
+		return fmt.Errorf("writing the plan: %w", err)
+	}
+
+	return nil
+}
+
+// renderPlanHeader renders the line under the title of a plan shown without running it.
+func (m *Model) renderPlanHeader() string {
+	c := m.state.Counts()
+
+	return fmt.Sprintf("Plan preview · %d commands · nothing runs", c.Total)
+}
+
+// planLook returns the icon and label style of a node of a plan shown without running it.
+func (m *Model) planLook(n *Node) (string, lipgloss.Style) {
+	if n.Batch {
+		return "▾", m.styles.Title
+	}
+
+	return "•", lipgloss.NewStyle()
+}
+
+// planDetail returns the detail column of a node of a plan shown without running it: what is only
+// known after apply, whether it will run, what it waits for and the first line of what it runs.
+func (m *Model) planDetail(n *Node) (string, lipgloss.Style) {
+	pn, ok := m.state.plan.Node(n.PlanID)
+	if !ok {
+		return "", m.styles.Output
+	}
+
+	var parts []string
+
+	if pn.Template {
+		// What it runs in is the item's; the item is only known after apply.
+		parts = append(parts, "per item "+plan.KnownAfterApply)
+	} else if pn.CwdKnownAfterApply {
+		parts = append(parts, "cwd "+plan.KnownAfterApply)
+	}
+
+	switch {
+	case pn.IfStatic != nil && !*pn.IfStatic:
+		parts = append(parts, "will skip")
+	case pn.IfStatic == nil && pn.If != "":
+		parts = append(parts, "if "+plan.KnownAfterApply)
+	}
+
+	if len(pn.DependsOn) > 0 {
+		var labels []string
+
+		for _, id := range n.Needs {
+			if need, ok := m.state.Node(id); ok {
+				labels = append(labels, need.Label)
+			}
+		}
+
+		parts = append(parts, "after "+strings.Join(labels, ", "))
+	}
+
+	if c := strings.TrimSpace(pn.Command()); c != "" {
+		first, _, more := strings.Cut(c, "\n")
+		if more {
+			first += " …"
+		}
+
+		parts = append(parts, first)
+	}
+
+	return strings.Join(parts, " · "), m.styles.Output
+}

@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"io"
 	"os"
 	"time"
 
@@ -45,6 +46,13 @@ type Model struct {
 	now      func() time.Time
 	done     bool
 	quitting bool
+
+	// static is true for a plan shown without running it (see NewPlanModel).
+	static bool
+	// summary is about the first failure, once a run has finished with one (see summary.go).
+	summary summary
+	// clipboard is where y writes the OSC 52 sequence that copies to the clipboard, nil for nowhere.
+	clipboard io.Writer
 
 	signals     <-chan os.Signal
 	signalCount int
@@ -93,6 +101,10 @@ func (m *Model) State() *State {
 
 // Init implements tea.Model.
 func (m *Model) Init() tea.Cmd {
+	if m.static {
+		return nil
+	}
+
 	return tea.Batch(tick(), m.listenForSignals())
 }
 
@@ -126,6 +138,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.state.Apply(msg.event)
 	case runDoneMsg:
 		m.done = true
+		m.showSummary()
+	case copiedMsg:
+		m.copied(msg)
 	case tickMsg:
 		m.refresh()
 
@@ -184,6 +199,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 		m.quitting = true
 
 		return tea.Quit, true
+	case "y":
+		if m.summary.id != "" {
+			return m.copyFailure(), true
+		}
 	}
 
 	return nil, false

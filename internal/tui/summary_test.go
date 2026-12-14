@@ -1,0 +1,242 @@
+// Copyright (c) matt-FFFFFF 2025. All rights reserved.
+// SPDX-License-Identifier: MIT
+
+package tui
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/matt-FFFFFF/porch/internal/plan"
+	"github.com/matt-FFFFFF/porch/internal/progress"
+	"github.com/matt-FFFFFF/porch/internal/runbatch"
+	"github.com/muesli/termenv"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// summaryPlan is a serial root with an env, holding a command and a parallel batch whose test
+// command changes the env and runs a script of several lines.
+func summaryPlan(t *testing.T) *plan.Plan {
+	t.Helper()
+
+	shell := func(label, command string, env map[string]string) *plan.Node {
+		n := planNode(plan.TypeShell, label)
+		n.Spec = &plan.ShellSpec{CommandLine: command}
+		n.Env = env
+
+		return n
+	}
+
+	root := planNode(plan.TypeSerial, "pipeline",
+		shell("build", "go build ./...", map[string]string{"GOFLAGS": "-mod=mod"}),
+		planNode(plan.TypeParallel, "checks",
+			shell("unit", "echo testing\ngo test ./...\necho done\nexit 2",
+				map[string]string{"GOFLAGS": "-race", "TOKEN": "secret", "VERBOSE": "1"}),
+			shell("vet", "go vet ./...", map[string]string{"GOFLAGS": "-mod=mod"}),
+		),
+	)
+	root.Kids()[1].Env = map[string]string{"GOFLAGS": "-mod=mod", "CI": "true"}
+
+	p, err := plan.Finalize("summary", []string{"TOKEN"}, root)
+	require.NoError(t, err)
+
+	return p
+}
+
+// failedRun sends the events of a run of summaryPlan in which unit fails, then says it is over.
+func failedRun(m *Model) {
+	unit := fin("1/0", 3*time.Second, runbatch.ResultStatusError)
+	unit.ExitCode = 2
+	unit.Cwd = "/work/secret"
+	unit.Err = errors.New("exit status 2")
+	unit.Diagnostic = "line 1"
+	unit.Stderr = "line 1\n\x1b[31mline 2\x1b[0m\n\nline 3\tTAB\nline 4\nline 5\nline 6\nline 7 secret\n"
+
+	send(m,
+		ev(progress.KindStarted, plan.RootID, 0),
+		ev(progress.KindStarted, "0", 0),
+		fin("0", time.Second, runbatch.ResultStatusSuccess),
+		ev(progress.KindStarted, "1/0", time.Second),
+		ev(progress.KindStarted, "1/1", time.Second),
+		fin("1/1", 2*time.Second, runbatch.ResultStatusSuccess),
+		unit,
+		fin("1", 3*time.Second, runbatch.ResultStatusError),
+		fin(plan.RootID, 3*time.Second, runbatch.ResultStatusError),
+	)
+	m.Update(runDoneMsg{})
+}
+
+func maskSecret(s string) string { return strings.ReplaceAll(s, "secret", "***") }
+
+func TestState_FirstFailure(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		events []progress.Event
+		want   string // "" for none.
+	}{
+		{name: "none", events: []progress.Event{fin("0", time.Second, runbatch.ResultStatusSuccess)}},
+		{
+			name: "first command in plan order",
+			events: []progress.Event{
+				fin("3", time.Second, runbatch.ResultStatusError),
+				fin("2/1", 2*time.Second, runbatch.ResultStatusError),
+				fin("2", 2*time.Second, runbatch.ResultStatusError),
+			},
+			want: "2/1",
+		},
+		{
+			name: "a command before a batch",
+			events: []progress.Event{
+				fin("1", time.Second, runbatch.ResultStatusError),
+				fin("3", time.Second, runbatch.ResultStatusError),
+			},
+			want: "3",
+		},
+		{
+			name:   "a batch when no command failed",
+			events: []progress.Event{fin("1", time.Second, runbatch.ResultStatusError)},
+			want:   "1",
+		},
+		{
+			name:   "cancelled is not a failure",
+			events: []progress.Event{fin("0", time.Second, runbatch.ResultStatusCancelled)},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := NewState(testPlan(t), t0)
+			for _, e := range tt.events {
+				s.Apply(e)
+			}
+
+			n, ok := s.FirstFailure()
+			if tt.want == "" {
+				assert.False(t, ok)
+
+				return
+			}
+
+			require.True(t, ok)
+			assert.Equal(t, tt.want, n.ID)
+		})
+	}
+}
+
+func TestTailLines(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, in, want string
+		limit          int
+	}{
+		{name: "empty", in: "", want: "", limit: 3},
+		{name: "last lines with text", in: "a\nb\n\n  \nc\nd\n", want: "b\nc\nd", limit: 3},
+		{name: "ansi stripped", in: "\x1b[31mred\x1b[0m\n", want: "red", limit: 3},
+		{name: "carriage returns", in: "10%\r50%\r100%\r\n", want: "100%", limit: 3},
+		{name: "tabs", in: "a\tb", want: "a    b", limit: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, tailLines(tt.in, tt.limit))
+		})
+	}
+}
+
+func TestEnvDiffText(t *testing.T) {
+	t.Parallel()
+
+	assert.Equal(t, "same as its batch", envDiffText(nil))
+	assert.Equal(t, "+A=1  ~B=(masked)  -C", envDiffText([]plan.EnvChange{
+		{Name: "A", Value: "1", Kind: plan.EnvAdded},
+		{Name: "B", Masked: true, Kind: plan.EnvChanged},
+		{Name: "C", Kind: plan.EnvRemoved},
+	}))
+}
+
+//nolint:paralleltest // The colour profile is global.
+func TestView_Summary(t *testing.T) {
+	lipgloss.SetColorProfile(termenv.Ascii)
+
+	m := NewModel(summaryPlan(t), t0, WithMask(maskSecret))
+	m.now = func() time.Time { return t0.Add(3 * time.Second) }
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+
+	failedRun(m)
+
+	view := m.View()
+	assert.NotContains(t, view, "secret")
+	assertGolden(t, "summary", view)
+}
+
+func TestModel_NoSummaryWithoutFailure(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(summaryPlan(t), t0, WithClipboard(new(bytes.Buffer)))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	send(m,
+		fin("0", time.Second, runbatch.ResultStatusSuccess),
+		fin(plan.RootID, time.Second, runbatch.ResultStatusSuccess),
+	)
+	m.Update(runDoneMsg{})
+
+	assert.NotContains(t, m.View(), "First failure")
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	assert.Nil(t, cmd, "nothing to copy")
+}
+
+func TestModel_SummaryNeedsRoom(t *testing.T) {
+	t.Parallel()
+
+	m := NewModel(summaryPlan(t), t0)
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 10})
+	failedRun(m)
+
+	assert.NotContains(t, m.View(), "First failure", "the tree keeps the room it needs")
+
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+	view := m.View()
+	assert.Contains(t, view, "First failure")
+	assert.Contains(t, view, "y copy the command and stderr", "the hint stays when lines are cut")
+	assert.Len(t, strings.Split(view, "\n"), 16)
+}
+
+func TestModel_CopyFailure(t *testing.T) {
+	t.Parallel()
+
+	clip := new(bytes.Buffer)
+	m := NewModel(summaryPlan(t), t0, WithMask(maskSecret), WithClipboard(clip))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	failedRun(m)
+
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("y")})
+	require.NotNil(t, cmd)
+
+	msg := cmd()
+	assert.Equal(t, copiedMsg{}, msg)
+
+	want := "echo testing\ngo test ./...\necho done\nexit 2\n\n" +
+		"line 1\nline 2\n\nline 3\tTAB\nline 4\nline 5\nline 6\nline 7 ***"
+	assert.Equal(t, ansi.SetSystemClipboard(want), clip.String())
+
+	m.Update(msg)
+	assert.Contains(t, m.View(), "copied to the clipboard")
+
+	m.Update(copiedMsg{err: errors.New("broken pipe")})
+	assert.Contains(t, m.View(), "copy failed: broken pipe")
+}

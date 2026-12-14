@@ -3,179 +3,41 @@ title = "TUI Implementation Details"
 weight = 2
 +++
 
-## Overview
+This page describes how the TUI (`internal/tui`) is built, for people working on porch.
 
-The Porch orchestration tool now includes a real-time Terminal User Interface (TUI) that provides live progress monitoring during command execution. This enhancement offers better visibility into complex workflows compared to traditional text-based output.
-
-## Features Implemented
-
-### ✅ Core TUI Infrastructure
-
-- **Event-driven progress system**: Real-time progress events flow from executing commands to the TUI
-- **Channel-based reporters**: Thread-safe progress reporting with proper resource cleanup
-- **Hierarchical progress contexts**: Commands can report progress with full command path context
-
-### ✅ Interactive TUI Display
-
-- **Real-time command tree**: Shows the hierarchical structure of executing commands
-- **Status indicators**: Visual icons for command states (⏳ pending, ⚡ running, ✅ success, ❌ failed)
-- **Live timing**: Shows elapsed time for running and completed commands
-- **Keyboard controls**: 'q' to quit, 'r' to refresh
-
-### ✅ Progressive Command Support
-
-- **Progressive shell commands**: Shell commands now support real-time progress reporting
-- **Progressive batch commands**: Serial and parallel batches propagate progress events
-- **Backward compatibility**: Existing commands work unchanged; TUI is opt-in
-
-### ✅ CLI Integration
-
-- **TUI flag**: `--tui`, `-t`, or `--interactive` enables the TUI mode
-- **Graceful fallback**: If TUI can't initialize, falls back to standard mode
-- **Clean shutdown**: Proper cleanup of TUI and progress resources
-
-## Usage
-
-### Basic TUI Usage
-
-```bash
-# Run with TUI
-./porch run -f config.yaml --tui
-
-# Alternative flags
-./porch run -f config.yaml -t
-./porch run -f config.yaml --interactive
-
-# Standard mode (unchanged)
-./porch run -f config.yaml
-```
-
-### Example YAML Configuration
-
-The TUI works with any existing Porch YAML configuration. Here's an example that showcases the TUI features:
-
-```yaml
-name: Build Pipeline
-description: Demonstration of TUI capabilities
-commands:
-  - type: serial
-    name: Main Pipeline
-    commands:
-      - type: shell
-        name: Setup
-        command_line: echo "Setting up..." && sleep 1
-
-      - type: parallel
-        name: Quality Checks
-        commands:
-          - type: shell
-            name: Linting
-            command_line: echo "Running linter..." && sleep 2
-
-          - type: shell
-            name: Unit Tests
-            command_line: echo "Running tests..." && sleep 3
-
-      - type: shell
-        name: Build
-        command_line: echo "Building..." && sleep 2
-```
-
-## Architecture
-
-### Progress Event System
+## Data flow
 
 ```text
-Commands → Reporter → Events → TUI Display
+runnables ──► eventstore.Store ──► tui.Runner ──► Bubble Tea program ──► Model.Update ──► State
+               (masks events)      (Async subscriber)                     (only writer)
 ```
 
-1. **Commands**: Execute while emitting progress events
-2. **Reporter**: Thread-safe event routing
-3. **Events**: Structured event data (started, progress, output, completed, failed)
-4. **TUI Display**: Real-time tree view with bubbletea framework
+1. The runnables report typed `progress.Event`s, keyed by node ID, to the run's `eventstore.Store`. The store masks each event and passes it to its subscribers.
+2. `tui.Runner` is a `progress.Reporter`. `porch run` subscribes it to the store with `eventstore.Async`, so a slow terminal never holds up the run. Its `Report` hands each event to the Bubble Tea program as a message.
+3. `Model.Update` is the only code that changes the model. It applies each event to the `State`. Nothing in the TUI takes a lock.
+4. When the run is over, `porch run` closes the store. That delivers every event to the TUI, and only then is `Runner.Run`'s `done` channel closed, so the TUI can say how the run went.
 
-### Key Components
+## State
 
-#### Progress Events (`internal/progress/`)
+`State` (`state.go`) is plain data, built from the compiled `plan.Plan` before the run starts, so the whole plan shows as pending from the first frame. Nodes are kept by the node ID they run with, in plan order:
 
-- `Event`: Core event structure with command path, type, and data
-- `Reporter`: Interface for sending events
-- `NullReporter`: No-op implementation
-- `JSONLReporter`: Writes started, finished and skipped events as JSON Lines
-- `MultiReporter`: Sends every event to several reporters
+- **Foreach**: a `foreachdirectory` only knows its items at run time. Until it reports `KindExpanded`, its commands are shown once, as templates. The expanded event replaces them with one batch per item, holding a copy of the commands with the IDs the item runs them with (`eventstore.RuntimeID`).
+- **Waiting on**: a pending node lists the nodes in its plan `Needs` (the previous command of a serial batch, or `depends_on` in a graph) that have not finished.
+- **Labels**: labels come from the plan, then from each event's masked `LabelPath`, so a value registered as a mask during the run is hidden from then on.
+- **Counts and ETA**: counted over commands (nodes without children). ETA = elapsed × commands left / commands finished.
+- **Output**: only the last line with text in it is kept per node; the store keeps a bounded tail of each node's output (`Store.Output`) and the log files hold all of it.
 
-#### TUI System (`internal/tui/`)
+A node that the plan does not have, from a command built outside the plan, is added under its batch when its first event arrives.
 
-- `Model`: Main TUI state and bubbletea model
-- `CommandNode`: Tree structure for command hierarchy
-- `Runner`: Orchestrates TUI and command execution
-- `Reporter` (created by `NewTUIReporter`): Forwards progress events to the bubbletea program as messages
+## Rendering
 
-#### Command Reporters (`internal/runbatch/`)
+`view.go` renders the header, a tree in a `bubbles/viewport` and a footer. It reads the model and changes nothing. `Model.now` is the clock, so tests can fix it.
 
-- `ChildReporter`: Prefixes command paths for nested commands
-- `TransparentReporter`: Passes events through unchanged, for intermediate commands such as `foreachdirectory`
+## Mode selection
+
+`cmd/porch/run` decides whether to show the TUI in `wantTUI`: `--no-tui` and `--tui` win; otherwise the TUI is shown when stdout is a terminal, the `CI` environment variable is not set and the events do not go to stdout.
 
 ## Testing
 
-The implementation includes comprehensive tests:
-
-```bash
-# Run all tests
-go test ./internal/...
-
-# Run with race detector
-go test ./internal/... -race
-
-# Test specific packages
-go test ./internal/tui/...
-go test ./internal/progress/...
-go test ./internal/runbatch/...
-```
-
-## Examples
-
-### Complex Workflow
-
-```bash
-./porch run -f examples/tui-demo.yaml --tui
-```
-
-## Implementation Status
-
-### ✅ Completed
-
-- Core progress event infrastructure
-- TUI display with command tree and status indicators
-- Progressive shell command implementation
-- Progressive serial and parallel batch support
-- CLI integration with TUI flag
-- Thread-safe progress reporting
-- Comprehensive test coverage
-
-## Technical Details
-
-### Thread Safety
-
-- All progress reporters use proper synchronization
-- Command tree updates are mutex-protected
-- Race detector passes on all tests
-
-### Resource Management
-
-- Proper cleanup of goroutines and channels
-- Graceful shutdown on context cancellation
-- TUI resources cleaned up on exit
-
-### Backward Compatibility
-
-- Existing configurations work unchanged
-- Non-TUI mode behavior is identical
-- Progressive features are additive
-
-## Dependencies Added
-
-- `github.com/charmbracelet/bubbletea`: TUI framework
-- `github.com/charmbracelet/lipgloss`: Styling for TUI
-
-The TUI implementation provides a solid foundation for real-time command monitoring while maintaining full backward compatibility with existing Porch workflows.
+- `state_test.go`: table-style tests of `State`, with no terminal.
+- `view_test.go`: golden tests of whole views (initial plan, mid-run with a foreach expanded, finished with a failure) in `testdata/*.golden`. Run `go test ./internal/tui -run TestView -update` to rewrite them after a deliberate change, and review the diff.

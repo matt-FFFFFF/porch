@@ -107,7 +107,7 @@ func (pr *projection) children(n plan.Node, parent string) runbatch.Results {
 	var out runbatch.Results
 
 	for _, c := range pr.plan.Children(n.ID) {
-		if r := pr.node(c, runtimeID(n.ID, parent, c.ID)); r != nil {
+		if r := pr.node(c, RuntimeID(n.ID, parent, c.ID)); r != nil {
 			out = append(out, r)
 		}
 	}
@@ -149,11 +149,11 @@ func (pr *projection) result(id, label string, children runbatch.Results) *runba
 	return r
 }
 
-// runtimeID returns the node ID that the plan node childID ran with, when its parent, the plan node
+// RuntimeID returns the node ID that the plan node childID ran with, when its parent, the plan node
 // parentID, ran with the node ID parent. Under a foreach item the IDs are made at run time: the
 // item's ID replaces the foreach's at the start (see runbatch's rebase). The IDs of the root's
 // children have no prefix, so under a root foreach the item's ID is put in front of them.
-func runtimeID(parentID, parent, childID string) string {
+func RuntimeID(parentID, parent, childID string) string {
 	if parent == parentID {
 		return childID
 	}

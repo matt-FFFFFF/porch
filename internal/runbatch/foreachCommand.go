@@ -218,6 +218,8 @@ func (f *ForEachCommand) Run(ctx context.Context) Results {
 		result.markTimes(start)
 
 		reportStartedAt(f, start)
+		// Say there are no items, so the commands under the foreach are known not to run.
+		reportExpanded(f, []progress.Item{})
 		reportFinished(ctx, f, Results{result})
 
 		return Results{result}

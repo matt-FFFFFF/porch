@@ -259,6 +259,6 @@ func TestRuntimeID(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		assert.Equal(t, tc.want, runtimeID(tc.parentID, tc.parent, tc.childID), "%+v", tc)
+		assert.Equal(t, tc.want, RuntimeID(tc.parentID, tc.parent, tc.childID), "%+v", tc)
 	}
 }

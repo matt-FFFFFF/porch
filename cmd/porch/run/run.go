@@ -32,6 +32,7 @@ import (
 	"github.com/matt-FFFFFF/porch/internal/telemetry"
 	"github.com/matt-FFFFFF/porch/internal/tui"
 	"github.com/urfave/cli/v3"
+	"golang.org/x/term"
 )
 
 const (
@@ -42,6 +43,7 @@ const (
 	outputSuccessDetailsFlag    = "output-success-details"
 	parallelismFlag             = "parallelism"
 	tuiFlag                     = "tui"
+	noTUIFlag                   = "no-tui"
 	configTimeoutFlag           = "config-timeout"
 	configTimeoutSecondsDefault = 30
 	cliExitStr                  = ""
@@ -254,13 +256,19 @@ func ExecutionFlags() []cli.Flag {
 			OnlyOnce: true,
 		},
 		&cli.BoolFlag{
-			Name:        tuiFlag,
-			Aliases:     []string{"t", "interactive"},
-			Usage:       "Run with interactive Terminal User Interface (TUI) showing real-time progress",
+			Name:    tuiFlag,
+			Aliases: []string{"t", "interactive"},
+			Usage: "Show the run in the interactive terminal user interface (TUI). Without --tui or --no-tui, " +
+				"the TUI is shown when stdout is a terminal and the CI environment variable is not set",
 			Value:       false,
-			DefaultText: "false",
+			DefaultText: "auto",
 			TakesFile:   false,
 			OnlyOnce:    true,
+		},
+		&cli.BoolFlag{
+			Name:     noTUIFlag,
+			Usage:    "Never show the TUI, even when stdout is a terminal",
+			OnlyOnce: true,
 		},
 		&cli.BoolFlag{
 			Name:        showDetailsFlag,
@@ -334,6 +342,11 @@ func startExecution(ctx context.Context, cmd *cli.Command) (execution, error) {
 		}
 
 		eventsOpts = append(eventsOpts, progress.WithOutput())
+	}
+
+	if cmd.IsSet(tuiFlag) && cmd.Bool(tuiFlag) && cmd.Bool(noTUIFlag) {
+		logger.Error(fmt.Sprintf("--%s cannot be used with --%s", tuiFlag, noTUIFlag))
+		return execution{}, cli.Exit(cliExitStr, 1)
 	}
 
 	if toStdout {
@@ -590,51 +603,69 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		})
 	}
 
-	// Execute with TUI or regular mode based on flag
+	// Show the run in the TUI, or run it plainly.
 	var execErr error
 
-	switch cmd.Bool(tuiFlag) {
+	switch wantTUI(cmd, toStdout) {
 	case true:
 		// Run with TUI - use TUI-compatible logger that won't interfere with display
 		logger.Info("Starting interactive TUI mode...")
 
-		buf := new(bytes.Buffer)
-		// Create a TUI-friendly context that suppresses log output, masked as it is written.
-		tuiLog := outputpipe.NewMasker(masks, buf)
+		// Hold the log while the TUI is shown, masked as it is written.
+		held := new(heldWriter)
+		tuiLog := outputpipe.NewMasker(masks, held)
 		tuiCtx := ctxlog.WithMask(ctxlog.NewForTUI(ctx, tuiLog), masks.Mask)
 
-		runner := tui.NewRunner(tuiCtx)
+		// The TUI shows the whole plan from the start and follows the run's events in the store.
+		runner := tui.NewRunner(tuiCtx, p, runStart, masks.Mask)
+		store.Subscribe(runner, eventstore.Async)
 
 		following := events != nil || tracing.Reporter() != nil
+		runDone := make(chan struct{})
 
-		if following {
+		go func() {
+			defer close(runDone)
+
+			topRunnable.SetProgressReporter(store)
+			topRunnable.Run(tuiCtx)
+
 			// The run is over when the runnable finishes, not when the user closes the TUI. Every
 			// event has been reported by then, so the store holds the run's results.
-			runner.OnFinished(func(runbatch.Results) {
+			if following {
 				r := store.Results(p)
 
 				finishEvents(r)
 				finishTracing(r.OverallStatus().String())
-			})
-		}
+			}
 
-		_, execErr = runner.Run(tuiCtx, topRunnable, store)
+			// Deliver every event to the TUI before it is told the run is over.
+			store.Close()
+		}()
 
-		_ = tuiLog.Close()
+		execErr = runner.Run(tuiCtx, runDone)
 
-		buf.WriteTo(cmd.Writer) //nolint:errcheck // Write any buffered log output to the command writer
+		// Print the log held while the TUI was shown; what the run logs from now on is printed as
+		// it is written, as the user can close the TUI before the run is over.
+		held.release(cmd.Writer)
 
 		if execErr != nil {
 			logger.Error(fmt.Sprintf("TUI execution error: %s", execErr.Error()), "error", execErr.Error())
 		}
 
-		// The TUI returns early when the run is cancelled; let the commands report how they stopped.
-		if following {
-			select {
-			case <-runner.Done():
-			case <-time.After(eventsDrainTimeout):
+		// The user can close the TUI before the run is over: wait for it, unless porch is stopping,
+		// when the commands get a while to report how they stopped.
+		select {
+		case <-runDone:
+		case <-ctx.Done():
+			if following {
+				select {
+				case <-runDone:
+				case <-time.After(eventsDrainTimeout):
+				}
 			}
 		}
+
+		_ = tuiLog.Close()
 	default:
 		// Run in standard mode
 		topRunnable.SetProgressReporter(store)
@@ -1013,3 +1044,64 @@ func splitFileNameFromGetterURL(url string) (string, string) {
 
 // writerOnly hides the Close method of a writer, so closing a Masker that writes to it does not close it.
 type writerOnly struct{ io.Writer }
+
+// wantTUI reports whether to show the run in the TUI: as --no-tui or --tui (which can be false)
+// say, otherwise when porch writes to a terminal, not in CI, and the events do not go to stdout.
+func wantTUI(cmd *cli.Command, toStdout bool) bool {
+	switch {
+	case cmd.Bool(noTUIFlag):
+		return false
+	case cmd.IsSet(tuiFlag):
+		return cmd.Bool(tuiFlag)
+	case toStdout || inCI():
+		return false
+	}
+
+	w := cmd.Writer
+	if w == nil {
+		w = cmd.Root().Writer
+	}
+
+	f, ok := w.(*os.File)
+
+	return ok && term.IsTerminal(int(f.Fd()))
+}
+
+// inCI reports whether porch runs in CI, which sets the CI environment variable.
+func inCI() bool {
+	switch strings.ToLower(os.Getenv("CI")) {
+	case "", "0", "false":
+		return false
+	default:
+		return true
+	}
+}
+
+// heldWriter holds what is written to it until release, then writes it on, and from then on
+// writes straight through. It is safe for concurrent use.
+type heldWriter struct {
+	mu   sync.Mutex
+	held bytes.Buffer
+	w    io.Writer
+}
+
+// Write implements io.Writer.
+func (h *heldWriter) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.w != nil {
+		return h.w.Write(p) //nolint:wrapcheck // A writer passes on its destination's errors.
+	}
+
+	return h.held.Write(p) //nolint:wrapcheck // bytes.Buffer.Write does not fail.
+}
+
+// release writes what was held to w, and makes later writes go straight to w.
+func (h *heldWriter) release(w io.Writer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.w = w
+	_, _ = h.held.WriteTo(w)
+}

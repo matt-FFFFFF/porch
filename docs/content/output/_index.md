@@ -325,7 +325,7 @@ porch run -f workflow.yaml --events - | my-follower  # events on stdout
 porch run -f workflow.yaml --events 3 3>events.jsonl
 ```
 
-With `--events -` (or `--events 1`), stdout carries only the events: the results tree is not shown, and log messages go to stderr. It can't be combined with `--tui`. The exit code still reports whether the run failed.
+With `--events -` (or `--events 1`), stdout carries only the events: the results tree is not shown, and log messages go to stderr. It can't be combined with `--tui`, and without `--tui` porch does not show the TUI. The exit code still reports whether the run failed.
 
 Each line is one JSON object. The field names and status values are the same as in the JSON results:
 

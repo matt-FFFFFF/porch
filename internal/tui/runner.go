@@ -5,187 +5,70 @@ package tui
 
 import (
 	"context"
-	"sync"
+	"fmt"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/matt-FFFFFF/porch/internal/eventstore"
+	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/progress"
-	"github.com/matt-FFFFFF/porch/internal/runbatch"
+	"github.com/matt-FFFFFF/porch/internal/signalbroker"
 )
 
-// Runner manages the TUI application and progress event integration.
+// Runner shows a run of a plan in the terminal. Subscribe it to the run's event store before the
+// run starts; it is the store's progress.Reporter and hands each event to the Bubble Tea program.
 type Runner struct {
-	model    *Model
-	program  *tea.Program
-	reporter *Reporter
-	onDone   []func(runbatch.Results)
-	done     chan struct{}
-	mutex    sync.Mutex
-}
-
-// Reporter implements ProgressReporter and forwards events to the TUI.
-type Reporter struct {
 	program *tea.Program
-	closed  bool
-	mutex   sync.RWMutex
 }
 
-// NewTUIReporter creates a new TUI progress reporter.
-func NewTUIReporter(program *tea.Program) *Reporter {
-	return &Reporter{
-		program: program,
-	}
+// NewRunner returns a runner for a run of the plan that started at start. Signals porch receives
+// while ctx lasts are shown. mask masks the text it shows (see WithMask).
+func NewRunner(ctx context.Context, p *plan.Plan, start time.Time, mask func(string) string) *Runner {
+	m := NewModel(p, start, WithMask(mask))
+	m.signals = signalbroker.New(ctx)
+
+	return &Runner{program: tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithoutSignalHandler())}
 }
 
-// Report implements ProgressReporter.Report.
-func (tr *Reporter) Report(event progress.Event) {
-	tr.mutex.RLock()
-	defer tr.mutex.RUnlock()
-
-	if tr.closed || tr.program == nil {
-		return
-	}
-
-	// Send the event to the TUI program
-	tr.program.Send(ProgressEventMsg{Event: event})
+// Report implements progress.Reporter. It waits for the program to take the event, so subscribe
+// the runner asynchronously (eventstore.Async); it returns at once after the program has ended.
+func (r *Runner) Report(e progress.Event) {
+	r.program.Send(eventMsg{event: e})
 }
 
-// Close implements ProgressReporter.Close.
-func (tr *Reporter) Close() {
-	tr.mutex.Lock()
-	defer tr.mutex.Unlock()
+// Close implements progress.Reporter.
+func (*Runner) Close() {}
 
-	tr.closed = true
-}
-
-// NewRunner creates a new TUI runner.
-func NewRunner(ctx context.Context) *Runner {
-	model := NewModel(ctx)
-	program := tea.NewProgram(model, tea.WithAltScreen(), tea.WithoutSignalHandler())
-	reporter := NewTUIReporter(program)
-
-	model.SetReporter(reporter)
-
-	return &Runner{
-		model:    model,
-		program:  program,
-		reporter: reporter,
-		done:     make(chan struct{}),
-	}
-}
-
-// OnFinished adds a function that is called with the results as soon as the runnable finishes,
-// before the user closes the TUI. It is called from another goroutine.
-func (r *Runner) OnFinished(fn func(runbatch.Results)) {
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-
-	r.onDone = append(r.onDone, fn)
-}
-
-// Done returns a channel that is closed when the runnable has finished. Run can return before
-// that, when the context is cancelled.
-func (r *Runner) Done() <-chan struct{} {
-	return r.done
-}
-
-// Run starts the TUI and executes the given runnable, which reports to store; the TUI subscribes
-// to the store. It must be called only once per Runner.
-func (r *Runner) Run(
-	ctx context.Context, runnable runbatch.Runnable, store *eventstore.Store,
-) (runbatch.Results, error) {
-	r.mutex.Lock()
-	defer r.mutex.Unlock()
-
-	// Channel to receive results from the command execution
-	resultChan := make(chan runbatch.Results, 1)
-
-	var cmdError error
-
-	store.Subscribe(r.reporter, eventstore.Async)
-
-	// Start the command execution in a goroutine
-	onDone := r.onDone
+// Run shows the run until the user quits or ctx is cancelled. Close done once the run is over and
+// the store has delivered every event (eventstore.Store.Close returns), so the TUI can say how it
+// went.
+func (r *Runner) Run(ctx context.Context, done <-chan struct{}) error {
+	stop := make(chan struct{})
+	defer close(stop)
 
 	go func() {
-		defer close(r.done)
-		defer close(resultChan)
-
-		runnable.SetProgressReporter(store)
-
-		// Run the command
-		result := runnable.Run(ctx)
-
-		// The callbacks first: they time the run, which does not include draining the events.
-		for _, fn := range onDone {
-			fn(result)
-		}
-
-		// Deliver every event to the TUI before it is told the run is over.
-		store.Close()
-
-		resultChan <- result
-	}()
-
-	// Start the TUI program in a goroutine
-	tuiDone := make(chan error, 1)
-
-	go func() {
-		_, err := r.program.Run()
-		tuiDone <- err
-	}()
-
-	// Wait for either the command to complete or context cancellation
-	var result runbatch.Results
-	select {
-	case result = <-resultChan:
-		// Command completed, notify TUI but don't quit yet
-		r.program.Send(CommandCompletedMsg{Results: result})
-
-		// Wait for user to manually exit the TUI
-		err := <-tuiDone
-		cmdError = err
-
-		r.reporter.Close()
-
-	case err := <-tuiDone:
-		// TUI exited (user pressed 'q' or error occurred)
-		cmdError = err
-
-		r.reporter.Close()
-
-		// Wait for command to complete or timeout
 		select {
-		case result = <-resultChan:
-			// Command completed normally
+		case <-done:
+			r.program.Send(runDoneMsg{})
 		case <-ctx.Done():
-			// Context cancelled, return what we have
-			result = runbatch.Results{&runbatch.Result{
-				Error: ctx.Err(),
-				Cwd:   runnable.GetCwd(),
-				Type:  runnable.GetType(),
-			}}
-		}
+			r.program.Quit()
 
-	case <-ctx.Done():
-		// Context cancelled
-		r.reporter.Close()
-		r.program.Quit()
+			return
+		case <-stop:
+			return
+		}
 
 		select {
-		case result = <-resultChan:
-			// Command finished just as context was cancelled
-		default:
-			// Return cancellation error
-			result = runbatch.Results{&runbatch.Result{
-				Error: ctx.Err(),
-				Cwd:   runnable.GetCwd(),
-				Type:  runnable.GetType(),
-			}}
+		case <-ctx.Done():
+			r.program.Quit()
+		case <-stop:
 		}
+	}()
 
-		<-tuiDone // Wait for TUI cleanup
+	if _, err := r.program.Run(); err != nil {
+		return fmt.Errorf("running the TUI: %w", err)
 	}
 
-	return result, cmdError
+	return nil
 }
+
+var _ progress.Reporter = (*Runner)(nil)

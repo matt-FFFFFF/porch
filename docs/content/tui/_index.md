@@ -3,288 +3,83 @@ title = "Terminal User Interface (TUI)"
 weight = 4
 +++
 
-Porch includes a real-time Terminal User Interface (TUI) that provides live progress monitoring during command execution. The TUI offers better visibility into complex workflows compared to traditional text-based output.
+The TUI shows a run as it happens. It shows the whole plan from the start, every command as pending, and updates each one as it starts, writes output and finishes.
 
 ![TUI Example](/porch/images/tui-example.png)
 
-## Enabling the TUI
+## When the TUI is shown
 
-Use one of these flags to enable the TUI:
+By default, porch picks the TUI on its own:
+
+- When stdout is a terminal and the `CI` environment variable is not set (or is `0` or `false`), porch shows the TUI.
+- Otherwise, for example when you pipe porch's output, run it in CI or use `--events -`, porch runs plainly and prints the results tree at the end.
+
+Use a flag to choose yourself:
 
 ```bash
-# Using --tui flag
+# Always show the TUI (also -t or --interactive)
 porch run -f workflow.yaml --tui
 
-# Using -t shorthand
-porch run -f workflow.yaml -t
-
-# Using --interactive flag
-porch run -f workflow.yaml --interactive
+# Never show the TUI
+porch run -f workflow.yaml --no-tui
 ```
 
-## Features
+`porch apply` takes the same flags. `--tui` cannot be combined with `--no-tui`, or with `--events -`, which needs stdout for the events.
 
-### Real-Time Command Tree
+## What it shows
 
-The TUI displays a hierarchical tree structure showing:
+The top line is a progress bar over the commands, the counts of running, successful, failed and skipped commands, the elapsed time and, once a command has finished, an estimate of the time left. The estimate assumes the commands left take as long, on average, as those that have finished.
 
-- **Command names**: Clear identification of each command
-- **Status indicators**: Visual icons showing command state
-- **Execution timing**: Live elapsed time for running and completed commands
-- **Progress updates**: Real-time progress as commands execute
+Below it is the tree of the plan, grouped by batch. Each line shows a command or batch, its status and how long it ran. The column on the right adds a detail:
 
-### Status Indicators
+| Status | Detail |
+| ------ | ------ |
+| Running | the last line of output |
+| Failed or cancelled | the first line of stderr, or the error |
+| Skipped | why it was skipped |
+| Pending | the commands it is waiting for (`waiting on build`), or `not run` once the run is over |
 
-| Icon | Status  | Description                    |
-| ---- | ------- | ------------------------------ |
-| ⏳   | Pending | Command waiting to execute     |
-| ⚡   | Running | Command currently executing    |
-| ✅   | Success | Command completed successfully |
-| ❌   | Failed    | Command failed with error, or timed out          |
-| ⏩   | Skipped   | Command intentionally skipped                    |
-| ⊘    | Cancelled | Command stopped or not started by `fail_fast` |
+A `foreachdirectory` shows its commands once, marked `runs for each item`, until it has listed its items. Then it shows a batch for each item, with the commands under it.
 
-### Keyboard Controls
+### Status icons
 
-| Key     | Action                                  |
-| ------- | --------------------------------------- |
-| `q`     | Quit the TUI and stop workflow          |
-| `r`     | Refresh the display                     |
-| `↑`/`↓` | Scroll through command tree (if needed) |
+| Icon | Status    | Description                                   |
+| ---- | --------- | --------------------------------------------- |
+| ⏳   | Pending   | Not started yet                               |
+| ⚡   | Running   | Running                                       |
+| ⚑    | Ready     | A service that is ready; it runs until it stops |
+| ✅   | Success   | Finished successfully                         |
+| ❌   | Failed    | Failed, or timed out                          |
+| ⏩   | Skipped   | Skipped, see the detail for why               |
+| ⊘    | Cancelled | Stopped, or not started, because porch cancelled it (e.g. `--fail-fast`) |
 
-## Example TUI Output
+### Keys
 
-```
-Build Pipeline                                                    ⚡ 5.2s
+| Key | Action |
+| --- | ------ |
+| `↑`/`↓`, `j`/`k` | Scroll the tree |
+| `PgUp`/`PgDn` | Scroll a page |
+| `q` | Close the TUI |
+| `Ctrl+C` | Stop the run, as it does without the TUI |
 
-  ✅ Setup Environment                                           0.1s
-  ⚡ Quality Checks                                              3.8s
-    ⚡ Unit Tests                                                2.1s
-    ✅ Linting                                                   1.2s
-    ⚡ Security Scan                                             0.5s
-  ⏳ Build and Package
-    ⏳ Build Application
-    ⏳ Create Archive
+When you close the TUI before the run is over, porch waits for the run to finish and then prints the results tree. Log messages written while the TUI was open are printed then too.
 
-[q] Quit  [r] Refresh
-```
+## Saving results
 
-## When to Use the TUI
-
-### Best Use Cases
-
-**Long-running workflows**: Monitor progress of builds, tests, or deployments
+The TUI can be combined with `--out` and `--events`:
 
 ```bash
-porch run -f ci-pipeline.yaml --tui
-```
-
-**Complex parallel execution**: See which parallel tasks are still running
-
-```bash
-porch run -f parallel-tests.yaml --tui
-```
-
-**Interactive debugging**: Watch workflow execution in real-time
-
-```bash
-porch run -f workflow.yaml --tui
-```
-
-**Development**: Get immediate feedback during workflow development
-
-```bash
-porch run -f new-workflow.yaml --tui
-```
-
-### When NOT to Use the TUI
-
-**CI/CD pipelines**: Use standard output for log collection
-
-```bash
-# CI/CD - Don't use --tui
-NO_COLOR=1 porch run -f workflow.yaml --out results
-```
-
-**Scripting**: When output needs to be parsed
-
-```bash
-# Scripting - Don't use --tui
-porch run -f workflow.yaml --out results
-```
-
-**Background jobs**: TUI requires interactive terminal
-
-```bash
-# Background - Don't use --tui
-nohup porch run -f workflow.yaml --out results &
-```
-
-## Architecture
-
-The TUI is built on the [Bubble Tea](https://github.com/charmbracelet/bubbletea) framework and uses a sophisticated event-driven architecture:
-
-### Progress Event System
-
-```
-Commands → Reporter → Events → TUI Display
-```
-
-1. **Commands**: Execute while emitting progress events
-2. **Reporter**: Thread-safe event routing to the TUI as Bubble Tea messages
-3. **Events**: Structured event data (started, progress, output, completed, failed)
-4. **TUI Display**: Real-time tree view updates
-
-### Event Types
-
-The TUI responds to several event types:
-
-- **Started**: Command begins execution
-- **Progress**: Command reports progress update
-- **Output**: Command produces stdout/stderr
-- **Completed**: Command finishes successfully
-- **Failed**: Command fails with error
-- **Skipped**: Command intentionally skipped
-
-## Graceful Fallback
-
-If the TUI cannot initialize (e.g., not a TTY, terminal not supported):
-
-- Porch automatically falls back to standard output mode
-- No error is raised
-- Workflow continues normally with text output
-
-```bash
-# TUI fallback example
-porch run -f workflow.yaml --tui 2>&1 | tee log.txt
-# Falls back to standard output because stdout is redirected
-```
-
-## Resource Management
-
-The TUI properly manages resources:
-
-- **Goroutines**: Cleaned up on exit
-- **Channels**: Properly closed after use
-- **Terminal**: Restored to normal mode on exit
-- **Context**: Respects cancellation signals
-
-### Clean Shutdown
-
-Press `q` or `Ctrl+C` to quit:
-
-- TUI closes gracefully
-- Running commands receive cancellation signal
-- Terminal is restored to normal state
-- Partial results are displayed
-
-## Combining with Output Flags
-
-TUI can be combined with result saving:
-
-```bash
-# Use TUI for monitoring, save results for later
 porch run -f workflow.yaml --tui --out results
-
-# Review results later without TUI
-porch show results --stdout --success
+porch show results
 ```
 
-## Thread Safety
+`run_finished` is written to the events when the run ends, not when you close the TUI.
 
-The TUI implementation is thread-safe:
+## Masking
 
-- Progress reporters use proper synchronization
-- Command tree updates are mutex-protected
-- All tests pass with `-race` flag
-
-## Example Workflows
-
-### Development Workflow
-
-```bash
-# Watch tests run in real-time
-porch run -f test-workflow.yaml --tui
-```
-
-### CI/CD Pipeline Monitoring
-
-```bash
-# Monitor deployment locally
-porch run -f deploy.yaml --tui
-
-# In CI/CD (no TUI)
-porch run -f deploy.yaml --out deployment-results
-```
-
-### Debugging Failed Workflow
-
-```bash
-# Run with TUI to see where it fails
-porch run -f broken-workflow.yaml --tui
-
-# See which command fails in real-time
-# Press 'q' to quit if needed
-```
-
-## Best Practices
-
-1. **Use for interactive sessions**: Perfect for local development and debugging
-2. **Skip in CI/CD**: Use standard output mode for automated environments
-3. **Save results**: Combine `--tui` with `--out` to save results
-4. **Monitor long workflows**: TUI is ideal for workflows that take several minutes
-5. **Watch parallel execution**: See which parallel tasks complete first
-
-## Limitations
-
-1. **Terminal required**: Must run in an interactive terminal
-2. **No piping**: Output redirection disables TUI (fallback to standard mode)
-3. **Screen space**: Very large command trees may require scrolling
-4. **Single workflow**: TUI shows one workflow at a time
-
-## Technical Details
-
-### Dependencies
-
-The TUI uses these libraries:
-
-- **Bubble Tea**: TUI framework
-- **Lipgloss**: Terminal styling
-- **Charmbracelet**: Terminal utilities
-
-### Implementation
-
-Key components:
-
-- `internal/tui/model.go`: Main TUI state and Bubble Tea model
-- `internal/tui/runner.go`: Orchestrates TUI and command execution
-- `internal/progress/`: Progress event system
-- `internal/runbatch/progressive.go`: Progressive command implementations
-
-### Testing
-
-Comprehensive test coverage:
-
-```bash
-# Run TUI tests
-go test ./internal/tui/...
-go test ./internal/progress/...
-
-# Run with race detector
-go test -race ./internal/...
-```
-
-## Backward Compatibility
-
-The TUI is fully backward compatible:
-
-- Existing workflows work unchanged
-- TUI is opt-in via flags
-- Non-TUI mode behavior is identical
-- Progressive features are additive
+Labels, output and errors are masked before the TUI shows them, as in every other output. See [Output Control](../output/).
 
 ## Related
 
-- [Output Control](../output/) - Configure logging and output
-- [Flow Control](../basics/flow-control/) - Understanding command execution
-- [Commands](../commands/) - All command types support the TUI
+- [Output Control](../output/) - Results, events and masking
+- [TUI implementation](../advanced/tui-implementation/) - How the TUI is built

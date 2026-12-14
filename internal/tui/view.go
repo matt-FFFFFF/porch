@@ -43,7 +43,7 @@ func (m *Model) View() string {
 
 	title := "🏗️  Porch"
 	if m.name != "" {
-		title += " · " + m.name
+		title += " · " + m.mask(m.name)
 	}
 
 	b.WriteString(m.styles.Title.Render(title))
@@ -141,7 +141,7 @@ func (m *Model) renderTree() string {
 
 		icon, style := m.look(n)
 
-		line := m.styles.TreeBranch.Render(prefix.String()) + icon + " " + style.Render(n.Label)
+		line := m.styles.TreeBranch.Render(prefix.String()) + icon + " " + style.Render(m.mask(n.Label))
 		if d := m.duration(n); d != "" {
 			line += m.styles.Output.Render(" (" + d + ")")
 		}
@@ -204,7 +204,7 @@ func (m *Model) detail(n *Node) string {
 		return ""
 	}
 
-	return style.Render(text)
+	return style.Render(m.mask(text))
 }
 
 // detailText returns the text of the node's detail column and its style.

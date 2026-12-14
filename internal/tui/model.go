@@ -37,6 +37,7 @@ type signalMsg struct{ signal os.Signal }
 type Model struct {
 	state    *State
 	name     string
+	mask     func(string) string
 	styles   *Styles
 	viewport viewport.Model
 	width    int
@@ -56,6 +57,7 @@ func NewModel(p *plan.Plan, start time.Time) *Model {
 	m := &Model{
 		state:    NewState(p, start),
 		name:     p.Name,
+		mask:     func(s string) string { return s },
 		styles:   NewStyles(),
 		viewport: viewport.New(defaultWidth, defaultHeight),
 		now:      time.Now,

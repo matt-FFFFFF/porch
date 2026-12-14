@@ -232,8 +232,9 @@ func (s *State) Apply(e progress.Event) {
 	case progress.KindExpanded:
 	}
 
-	if e.Kind != progress.KindOutput && len(e.LabelPath) > 0 {
-		// Labels can hold values masked after the plan was made: the event's are masked.
+	if len(e.LabelPath) > 0 {
+		// Labels can hold values masked after the plan was made, even while a command runs (with
+		// ::add-mask::): the event's are masked.
 		s.relabel(n, e.LabelPath)
 	}
 
@@ -453,7 +454,8 @@ func (s *State) Counts() Counts {
 // Failed reports whether a command or batch failed or was cancelled. A batch can fail when none of
 // its commands did, as a foreach does when it cannot list its items.
 func (s *State) Failed() bool {
-	failed := false
+	root, ok := s.nodes[s.Root]
+	failed := ok && (root.Status == StatusFailed || root.Status == StatusCancelled)
 
 	s.Walk(func(n *Node, _ int, _ bool) {
 		failed = failed || n.Status == StatusFailed || n.Status == StatusCancelled

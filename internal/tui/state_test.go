@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -222,6 +223,62 @@ func TestState_EmptyForeachIsNotACommand(t *testing.T) {
 
 	assert.Equal(t, 4, s.Counts().Total)
 }
+
+func TestState_EmptyForeachFromTheExecutor(t *testing.T) {
+	t.Parallel()
+
+	fe := runbatch.NewForEachCommand(runbatch.NewBaseCommand("each", ".", runbatch.RunOnSuccess, nil, nil),
+		func(context.Context, string) ([]string, error) { return nil, nil },
+		runbatch.ForEachSerial, nil)
+	fe.NodeID = "1"
+	fe.LabelPath = []string{"root", "each"}
+
+	rec := &recorder{}
+	fe.SetProgressReporter(rec)
+	fe.Run(t.Context())
+
+	s := NewState(testPlan(t), t0)
+	for _, e := range rec.events {
+		s.Apply(e)
+	}
+
+	f, _ := s.Node("1")
+	assert.Equal(t, StatusSuccess, f.Status)
+	assert.Empty(t, f.Children, "a foreach with no items runs no commands")
+	assert.Equal(t, 4, s.Counts().Total)
+}
+
+func TestState_FailedRoot(t *testing.T) {
+	t.Parallel()
+
+	p, err := plan.Finalize("root foreach", nil, planNode(plan.TypeForEachDirectory, "each",
+		planNode(plan.TypeShell, "lint"),
+	))
+	require.NoError(t, err)
+
+	s := NewState(p, t0)
+	s.Apply(fin(plan.RootID, time.Second, runbatch.ResultStatusError))
+
+	assert.True(t, s.Failed(), "the root failed listing its items, with no command failing")
+}
+
+func TestState_OutputRefreshesLabels(t *testing.T) {
+	t.Parallel()
+
+	s := NewState(testPlan(t), t0)
+
+	e := progress.Event{Kind: progress.KindOutput, NodeID: "0", LabelPath: []string{"root", "build ***"}, Chunk: "x\n"}
+	s.Apply(e)
+
+	n, _ := s.Node("0")
+	assert.Equal(t, "build ***", n.Label)
+}
+
+// recorder records the events reported to it. The runnable reports from one goroutine.
+type recorder struct{ events []progress.Event }
+
+func (r *recorder) Report(e progress.Event) { r.events = append(r.events, e) }
+func (*recorder) Close()                    {}
 
 func TestState_StatusMapping(t *testing.T) {
 	t.Parallel()

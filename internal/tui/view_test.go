@@ -8,6 +8,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,6 +122,29 @@ func TestView_Finished(t *testing.T) {
 	m.Update(runDoneMsg{})
 
 	assertGolden(t, "finished", m.View())
+}
+
+func TestView_MasksPlanLabels(t *testing.T) {
+	t.Parallel()
+
+	p := testPlan(t)
+	p.Name = "deploy secret"
+
+	m := NewModel(p, t0)
+	m.mask = func(s string) string { return strings.ReplaceAll(s, "secret", "***") }
+
+	for i := range p.Nodes {
+		if p.Nodes[i].Label == "build" {
+			m.state.nodes[p.Nodes[i].ID].Label = "build secret"
+		}
+	}
+
+	m.refresh()
+	view := m.View()
+
+	assert.NotContains(t, view, "secret")
+	assert.Contains(t, view, "deploy ***")
+	assert.Contains(t, view, "build ***")
 }
 
 func TestModel_QuitKey(t *testing.T) {

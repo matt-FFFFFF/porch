@@ -21,10 +21,15 @@ type Runner struct {
 }
 
 // NewRunner returns a runner for a run of the plan that started at start. Signals porch receives
-// while ctx lasts are shown.
-func NewRunner(ctx context.Context, p *plan.Plan, start time.Time) *Runner {
+// while ctx lasts are shown. mask masks the text it shows, as the run's masks stand when it is
+// drawn: the labels from the plan are not masked, and values can be masked during the run.
+func NewRunner(ctx context.Context, p *plan.Plan, start time.Time, mask func(string) string) *Runner {
 	m := NewModel(p, start)
 	m.signals = signalbroker.New(ctx)
+
+	if mask != nil {
+		m.mask = mask
+	}
 
 	return &Runner{program: tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithoutSignalHandler())}
 }

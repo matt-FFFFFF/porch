@@ -55,6 +55,23 @@ func TestWantTUI(t *testing.T) {
 	}
 }
 
+func TestHeldWriter(t *testing.T) {
+	t.Parallel()
+
+	var h heldWriter
+
+	_, _ = h.Write([]byte("held\n"))
+
+	var out bytes.Buffer
+
+	h.release(&out)
+	assert.Equal(t, "held\n", out.String())
+
+	_, _ = h.Write([]byte("after\n"))
+
+	assert.Equal(t, "held\nafter\n", out.String(), "written after release goes straight through")
+}
+
 //nolint:paralleltest // t.Setenv.
 func TestInCI(t *testing.T) {
 	for v, want := range map[string]bool{"": false, "0": false, "false": false, "FALSE": false, "true": true, "1": true} {

@@ -611,13 +611,13 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 		// Run with TUI - use TUI-compatible logger that won't interfere with display
 		logger.Info("Starting interactive TUI mode...")
 
-		buf := new(bytes.Buffer)
-		// Create a TUI-friendly context that suppresses log output, masked as it is written.
-		tuiLog := outputpipe.NewMasker(masks, buf)
+		// Hold the log while the TUI is shown, masked as it is written.
+		held := new(heldWriter)
+		tuiLog := outputpipe.NewMasker(masks, held)
 		tuiCtx := ctxlog.WithMask(ctxlog.NewForTUI(ctx, tuiLog), masks.Mask)
 
 		// The TUI shows the whole plan from the start and follows the run's events in the store.
-		runner := tui.NewRunner(tuiCtx, p, runStart)
+		runner := tui.NewRunner(tuiCtx, p, runStart, masks.Mask)
 		store.Subscribe(runner, eventstore.Async)
 
 		following := events != nil || tracing.Reporter() != nil
@@ -644,9 +644,9 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 
 		execErr = runner.Run(tuiCtx, runDone)
 
-		_ = tuiLog.Close()
-
-		buf.WriteTo(cmd.Writer) //nolint:errcheck // Write any buffered log output to the command writer
+		// Print the log held while the TUI was shown; what the run logs from now on is printed as
+		// it is written, as the user can close the TUI before the run is over.
+		held.release(cmd.Writer)
 
 		if execErr != nil {
 			logger.Error(fmt.Sprintf("TUI execution error: %s", execErr.Error()), "error", execErr.Error())
@@ -664,6 +664,8 @@ func execute(ctx context.Context, cmd *cli.Command, ex execution, p *plan.Plan) 
 				}
 			}
 		}
+
+		_ = tuiLog.Close()
 	default:
 		// Run in standard mode
 		topRunnable.SetProgressReporter(store)
@@ -1073,4 +1075,33 @@ func inCI() bool {
 	default:
 		return true
 	}
+}
+
+// heldWriter holds what is written to it until release, then writes it on, and from then on
+// writes straight through. It is safe for concurrent use.
+type heldWriter struct {
+	mu   sync.Mutex
+	held bytes.Buffer
+	w    io.Writer
+}
+
+// Write implements io.Writer.
+func (h *heldWriter) Write(p []byte) (int, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	if h.w != nil {
+		return h.w.Write(p) //nolint:wrapcheck // A writer passes on its destination's errors.
+	}
+
+	return h.held.Write(p) //nolint:wrapcheck // bytes.Buffer.Write does not fail.
+}
+
+// release writes what was held to w, and makes later writes go straight to w.
+func (h *heldWriter) release(w io.Writer) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	h.w = w
+	_, _ = h.held.WriteTo(w)
 }

@@ -126,11 +126,12 @@ func (pr *projection) result(id, label string, children runbatch.Results) *runba
 
 // runtimeID returns the node ID that the plan node childID ran with, when its parent, the plan node
 // parentID, ran with the node ID parent. Under a foreach item the IDs are made at run time: the
-// item's ID replaces the foreach's at the start (see runbatch's rebase).
+// item's ID replaces the foreach's at the start (see runbatch's rebase). The IDs of the root's
+// children have no prefix, so under a root foreach the item's ID is put in front of them.
 func runtimeID(parentID, parent, childID string) string {
 	if parent == parentID {
 		return childID
 	}
 
-	return parent + strings.TrimPrefix(childID, parentID)
+	return parent + "/" + strings.TrimPrefix(childID, parentID+"/")
 }

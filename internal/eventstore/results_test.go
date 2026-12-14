@@ -142,6 +142,26 @@ func TestResults_Projection(t *testing.T) {
 	assert.True(t, later.StartedAt.IsZero())
 }
 
+func TestResults_RootForeach(t *testing.T) {
+	t.Parallel()
+
+	p, err := plan.Finalize("root foreach", nil, planNode(plan.TypeForEachDirectory, "each",
+		planNode(plan.TypeShell, "lint"),
+	))
+	require.NoError(t, err)
+
+	res := Results(p, []progress.Event{
+		{Kind: progress.KindExpanded, NodeID: plan.RootID, Items: []progress.Item{{NodeID: "./0", Label: "[a]"}}},
+		finished("./0/0", []string{"each (serial)", "[a]", "lint"}, runbatch.OSCommandType, runbatch.ResultStatusSuccess),
+		finished("./0", []string{"each (serial)", "[a]"}, runbatch.SerialBatchType, runbatch.ResultStatusSuccess),
+		finished(plan.RootID, []string{"each (serial)"}, runbatch.SerialBatchType, runbatch.ResultStatusSuccess),
+	})
+	require.Len(t, res, 1)
+	require.Len(t, res[0].Children, 1)
+	require.Len(t, res[0].Children[0].Children, 1, "the item's command is under the item")
+	assert.Equal(t, "lint", res[0].Children[0].Children[0].Label)
+}
+
 func TestResults_NotFinished(t *testing.T) {
 	t.Parallel()
 
@@ -177,6 +197,9 @@ func TestRuntimeID(t *testing.T) {
 		{"fe/0", "fe/2/0", "fe/0/x", "fe/2/0/x"},
 		// A foreach in a foreach: the inner item's ID replaces the inner foreach's.
 		{"fe/0", "fe/2/0/1", "fe/0/y", "fe/2/0/1/y"},
+		// The root's children have no prefix, so the items of a root foreach add theirs in front.
+		{plan.RootID, "./0", "0", "./0/0"},
+		{"0", "./1/0", "0/x", "./1/0/x"},
 	}
 
 	for _, tc := range tests {

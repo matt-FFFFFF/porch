@@ -214,6 +214,33 @@ func TestResults_MatchRunCases(t *testing.T) {
 	}
 }
 
+// TestResults_MatchRootForeach runs a plan whose root is a foreach, which configurations do not
+// make but plans from other tools can: the IDs of the root's children have no prefix.
+func TestResults_MatchRootForeach(t *testing.T) {
+	t.Parallel()
+
+	repo, err := filepath.Abs(filepath.Join("..", ".."))
+	require.NoError(t, err)
+
+	root := &plan.Node{
+		Type: plan.TypeForEachDirectory, Label: "each", Cwd: "./cmd", RunsOn: "success",
+		Spec: &plan.ForEachSpec{Mode: "serial", Depth: 1, CwdStrategy: "item_relative"},
+	}
+	root.AddChild(&plan.Node{
+		Type: plan.TypeShell, Label: "item", Cwd: ".", RunsOn: "success", Template: true,
+		Spec: &plan.ShellSpec{CommandLine: "echo $ITEM"},
+	})
+
+	p, err := plan.Finalize("root foreach", nil, root)
+	require.NoError(t, err)
+
+	got, want := runBoth(t.Context(), t, p, filepath.Join(repo, "cmd"))
+	require.Len(t, want, 1)
+	require.NotEmpty(t, want[0].Children)
+	require.NotEmpty(t, want[0].Children[0].Children, "the items ran their command")
+	assert.Equal(t, comparable(want), comparable(got))
+}
+
 // TestResults_MatchCancelledRun checks the results of a run cancelled while a command runs: the
 // command is cancelled and the commands after it never start.
 func TestResults_MatchCancelledRun(t *testing.T) {

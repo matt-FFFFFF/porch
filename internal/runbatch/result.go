@@ -97,6 +97,12 @@ type Result struct {
 	Duration time.Duration
 }
 
+// NewCwd returns the working directory the command or batch set for the commands after it in its
+// batch, if any; see newCwd.
+func (r *Result) NewCwd() string {
+	return r.newCwd
+}
+
 // markTimes records that the command or batch started at start and has just finished.
 func (r *Result) markTimes(start time.Time) {
 	r.StartedAt = start

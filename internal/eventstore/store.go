@@ -211,10 +211,24 @@ func (s *Store) mask(e progress.Event) progress.Event {
 		e.LabelPath = path
 	}
 
+	e.Label = m(e.Label)
 	e.Cwd = m(e.Cwd)
 	e.Reason = m(e.Reason)
 	e.Diagnostic = m(e.Diagnostic)
 	e.Chunk = m(e.Chunk)
+	e.Stdout = m(e.Stdout)
+	e.Stderr = m(e.Stderr)
+	e.NewCwd = m(e.NewCwd)
+	e.LogFile = m(e.LogFile)
+
+	if len(e.Outputs) > 0 {
+		outputs := make(map[string]string, len(e.Outputs))
+		for k, v := range e.Outputs {
+			outputs[k] = m(v)
+		}
+
+		e.Outputs = outputs
+	}
 
 	if e.Err != nil {
 		if msg := m(e.Err.Error()); msg != e.Err.Error() {

@@ -146,6 +146,36 @@ func TestStore_Masks(t *testing.T) {
 	assert.Zero(t, dropped)
 }
 
+func TestStore_MasksResultFields(t *testing.T) {
+	t.Parallel()
+
+	reg := outputpipe.NewMaskRegistry()
+	reg.Add("hunter2")
+
+	s := New(reg)
+
+	outputs := map[string]string{"token": "hunter2"}
+	s.Report(progress.Event{
+		Kind: progress.KindFinished, NodeID: "deploy", Label: "deploy hunter2", Stdout: "out hunter2", Stderr: "err hunter2",
+		NewCwd: "/tmp/hunter2", LogFile: "/logs/hunter2.log", Outputs: outputs,
+	})
+	s.Report(progress.Event{Kind: progress.KindSkipped, NodeID: "s", Stderr: "hunter2"})
+	s.Close()
+
+	got := s.Events()
+	require.Len(t, got, 2)
+
+	e := got[0]
+	assert.Equal(t, "deploy ***", e.Label)
+	assert.Equal(t, "out ***", e.Stdout)
+	assert.Equal(t, "err ***", e.Stderr)
+	assert.Equal(t, "/tmp/***", e.NewCwd)
+	assert.Equal(t, "/logs/***.log", e.LogFile)
+	assert.Equal(t, map[string]string{"token": "***"}, e.Outputs)
+	assert.Equal(t, "hunter2", outputs["token"], "the reporter's map is not changed")
+	assert.Equal(t, "***", got[1].Stderr)
+}
+
 func TestStore_OutputRing(t *testing.T) {
 	t.Parallel()
 

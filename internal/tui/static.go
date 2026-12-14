@@ -30,9 +30,11 @@ func NewPlanModel(p *plan.Plan, opts ...Option) *Model {
 // text it shows (see WithMask).
 func ShowPlan(ctx context.Context, p *plan.Plan, mask func(string) string) error {
 	prog := tea.NewProgram(NewPlanModel(p, WithMask(mask)),
-		tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx))
+		tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithContext(ctx), tea.WithoutSignalHandler())
 
-	if _, err := prog.Run(); err != nil && !errors.Is(err, tea.ErrProgramKilled) {
+	// Ctrl+C closes the preview as q does; being interrupted or cancelled is no error either.
+	_, err := prog.Run()
+	if err != nil && !errors.Is(err, tea.ErrProgramKilled) && !errors.Is(err, tea.ErrInterrupted) {
 		return fmt.Errorf("showing the plan: %w", err)
 	}
 

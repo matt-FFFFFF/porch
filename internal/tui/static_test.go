@@ -88,12 +88,17 @@ func TestWritePlan(t *testing.T) {
 	assertGolden(t, "plan_print", b.String())
 }
 
-func TestPlanModel_QuitKey(t *testing.T) {
+func TestPlanModel_QuitKeys(t *testing.T) {
 	t.Parallel()
 
-	m := NewPlanModel(staticPlan(t))
+	for _, key := range []tea.KeyMsg{
+		{Type: tea.KeyRunes, Runes: []rune("q")},
+		{Type: tea.KeyCtrlC}, // Nothing runs, so it closes the preview, with no signal.
+	} {
+		m := NewPlanModel(staticPlan(t))
 
-	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("q")})
-	require.NotNil(t, cmd)
-	assert.Equal(t, tea.QuitMsg{}, cmd())
+		_, cmd := m.Update(key)
+		require.NotNil(t, cmd, key.String())
+		assert.Equal(t, tea.QuitMsg{}, cmd(), key.String())
+	}
 }

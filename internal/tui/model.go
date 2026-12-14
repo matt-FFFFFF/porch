@@ -53,6 +53,8 @@ type Model struct {
 	summary summary
 	// clipboard is where y writes the OSC 52 sequence that copies to the clipboard, nil for nowhere.
 	clipboard io.Writer
+	// maskEnv names variables masked beyond the plan's, whose values the summary hides.
+	maskEnv []string
 
 	signals     <-chan os.Signal
 	signalCount int
@@ -189,6 +191,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Cmd, bool) {
 	switch msg.String() {
 	case "ctrl+c":
+		if m.static {
+			// Nothing runs: close the plan preview as q does.
+			m.quitting = true
+
+			return tea.Quit, true
+		}
+
 		// Interrupt porch as the terminal would, so the run stops as it does without the TUI.
 		if p, err := os.FindProcess(os.Getpid()); err == nil {
 			_ = p.Signal(os.Interrupt)

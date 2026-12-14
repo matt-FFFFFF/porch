@@ -106,3 +106,17 @@ func TestEvents_ForEachExpanded(t *testing.T) {
 
 	assert.Equal(t, map[string]bool{"each/0/0": true, "each/1/0": true}, steps)
 }
+
+// TestEvents_ChildKeepsOwnReporter checks that a batch without a reporter leaves a child's own reporter alone.
+func TestEvents_ChildKeepsOwnReporter(t *testing.T) {
+	t.Parallel()
+
+	child := noopFn("child")
+	rep := &recordingReporter{}
+	child.SetProgressReporter(rep)
+
+	b := &SerialBatch{BaseCommand: NewBaseCommand("b", ".", RunOnAlways, nil, nil), Commands: []Runnable{child}}
+	b.Run(context.Background())
+
+	assert.NotEmpty(t, rep.Events(), "the child still reports")
+}

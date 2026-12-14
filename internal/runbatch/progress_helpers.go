@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -47,8 +48,8 @@ func nodeIDOf(r Runnable) string {
 	return id
 }
 
-// prepareChildren gives the children of a batch the batch's reporter, and gives those that were
-// not built from a plan a node ID and label path under the batch's.
+// prepareChildren gives the children of a batch the batch's reporter, if it has one, and gives those
+// that were not built from a plan a node ID and label path under the batch's.
 func prepareChildren(parent Runnable, children []Runnable) {
 	rep := parent.GetProgressReporter()
 	pid, ppath := identity(parent)
@@ -66,7 +67,10 @@ func prepareChildren(parent Runnable, children []Runnable) {
 			}
 		}
 
-		c.SetProgressReporter(rep)
+		// A child given its own reporter keeps it when the batch has none.
+		if rep != nil {
+			c.SetProgressReporter(rep)
+		}
 	}
 }
 
@@ -182,6 +186,11 @@ func reportFinished(ctx context.Context, r Runnable, results Results) {
 		if len(results) == 0 || !results[0].Status.IsFailure() {
 			// A child failed but the first result does not say so, or there is no result.
 			e.Status = ResultStatusError.String()
+		}
+
+		if len(results) > 0 {
+			// The first line of stderr usually says why a command failed; it is already masked.
+			e.Diagnostic, _, _ = strings.Cut(string(results[0].StdErr), "\n")
 		}
 
 		ctxlog.Logger(ctx).Debug("reportFinished: reporting failed command",

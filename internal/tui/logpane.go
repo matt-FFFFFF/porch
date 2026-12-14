@@ -47,7 +47,9 @@ type logLine struct {
 	// case, as searches see it. Both are kept so a redraw need not mask every line again.
 	masked, lower string
 	ready         bool // masked and lower are set.
-	stderr        bool
+	// drawn is masked as the pane draws it, styled for stderr; "" until it is first drawn.
+	drawn  string
+	stderr bool
 }
 
 // newLogLine returns a line of output, cleaned up and masked with mask.
@@ -67,6 +69,7 @@ func (l *logLine) remask(mask func(string) string) bool {
 
 	l.masked = masked
 	l.lower = strings.ToLower(ansi.Strip(masked))
+	l.drawn = ""
 	l.ready = true
 
 	return true
@@ -399,11 +402,14 @@ func (m *Model) renderLog() {
 			return
 		}
 
-		b.WriteString(l.masked)
+		b.WriteString(m.drawLine(l))
 	}
 
-	for i, l := range m.log.lines {
-		write(i, l)
+	for i := range m.log.lines {
+		// Keep how the line is drawn, so the next redraw need not style it again.
+		l := &m.log.lines[i]
+		l.drawn = m.drawLine(*l)
+		write(i, *l)
 	}
 
 	for j, l := range partials {
@@ -414,6 +420,19 @@ func (m *Model) renderLog() {
 
 	if m.follow {
 		m.logView.GotoBottom()
+	}
+}
+
+// drawLine returns a line as the pane draws it: what it wrote to stderr in the stderr style, unless
+// the command coloured the line itself.
+func (m *Model) drawLine(l logLine) string {
+	switch {
+	case l.drawn != "":
+		return l.drawn
+	case l.stderr && !strings.ContainsRune(l.masked, esc):
+		return m.styles.Stderr.Render(l.masked)
+	default:
+		return l.masked
 	}
 }
 

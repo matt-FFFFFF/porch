@@ -5,14 +5,17 @@ package tui
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/matt-FFFFFF/porch/internal/plan"
 	"github.com/matt-FFFFFF/porch/internal/progress"
+	"github.com/muesli/termenv"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -432,4 +435,91 @@ func TestModel_ClickDoesNotFollow(t *testing.T) {
 
 	m.Update(tea.MouseMsg{X: 80, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonWheelDown})
 	assert.True(t, m.follow, "scrolling the wheel to the end follows again")
+}
+
+func TestModel_PastedTextOpensSearch(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		msg       tea.KeyMsg
+		searching bool
+		value     string
+	}{
+		{name: "typed fast", msg: tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/abc")}, searching: true, value: "abc"},
+		{
+			name: "pasted", msg: tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/a b"), Paste: true},
+			searching: true, value: "a b",
+		},
+		{name: "a slash", msg: keyMsg("/"), searching: true},
+		{name: "no slash", msg: tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("abc"), Paste: true}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := longRun(t, 5)
+			m.Update(tt.msg)
+
+			assert.Equal(t, tt.searching, m.searching)
+			assert.Equal(t, tt.value, m.search.Value())
+
+			if tt.searching {
+				assert.Equal(t, paneLog, m.focus)
+			}
+		})
+	}
+}
+
+func TestModel_PasteIntoSearch(t *testing.T) {
+	t.Parallel()
+
+	m := longRun(t, 50)
+
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/line")})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(" 4"), Paste: true})
+	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/x"), Paste: true})
+	assert.Equal(t, "line 4/x", m.search.Value(), "while searching, pasted text goes into the search")
+
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	m.Update(tea.KeyMsg{Type: tea.KeyBackspace})
+	press(m, "enter")
+	assert.Equal(t, "line 4", m.query)
+	assert.Len(t, m.matches, 11) // line 4, and line 40 to line 49.
+}
+
+func TestModel_StderrIsStyled(t *testing.T) {
+	t.Parallel()
+
+	r := lipgloss.NewRenderer(io.Discard)
+	r.SetColorProfile(termenv.ANSI)
+	stderr := r.NewStyle().Foreground(lipgloss.Color("1"))
+
+	m := NewModel(testPlan(t), t0, WithMask(func(s string) string { return strings.ReplaceAll(s, "secret", "***") }))
+	m.styles.Stderr = stderr
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
+
+	send(m,
+		ev(progress.KindStarted, "0", 0),
+		out("0", progress.Stdout, "plain\n"),
+		out("0", progress.Stderr, "oops\n"),
+		out("0", progress.Stderr, "\x1b[32mgreen\x1b[0m\n"),
+		out("0", progress.Stderr, "token=secret\x1b[2K\n"),
+		out("0", progress.Stderr, "partial"),
+	)
+
+	lines := strings.Split(m.logView.View(), "\n")
+	require.GreaterOrEqual(t, len(lines), 5)
+
+	assert.True(t, strings.HasPrefix(lines[0], "plain"), "stdout is not styled: %q", lines[0])
+	assert.True(t, strings.HasPrefix(lines[1], stderr.Render("oops")), "stderr is styled: %q", lines[1])
+	assert.True(t, strings.HasPrefix(lines[2], "\x1b[32mgreen"), "a line coloured by the command keeps it: %q", lines[2])
+	assert.True(t, strings.HasPrefix(lines[3], stderr.Render("token=***")), "cleaned, masked, styled: %q", lines[3])
+	assert.Contains(t, lines[4], stderr.Render("partial"), "an unfinished stderr line is styled too")
+
+	m.query = "oops"
+	m.firstMatch()
+	lines = strings.Split(m.logView.View(), "\n")
+	assert.True(t, strings.HasPrefix(lines[1], m.styles.Match.Render("oops")), "the match is highlighted: %q", lines[1])
 }

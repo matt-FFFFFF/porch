@@ -292,12 +292,10 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 			m.logView.GotoBottom()
 		}
 	case key.Matches(msg, k.Search):
-		m.searching = true
-		m.focus = paneLog
-		m.search.SetValue(m.query)
-		m.search.CursorEnd()
-
-		return m.search.Focus()
+		return m.startSearch(m.query)
+	case msg.Type == tea.KeyRunes && len(msg.Runes) > 1 && msg.Runes[0] == '/':
+		// Text pasted, or typed faster than it is read, arrives as one key: "/abc" searches for abc.
+		return m.startSearch(string(msg.Runes[1:]))
 	case key.Matches(msg, k.NextMatch):
 		m.jumpToMatch(1)
 	case key.Matches(msg, k.PrevMatch):
@@ -309,6 +307,16 @@ func (m *Model) handleKey(msg tea.KeyMsg) tea.Cmd {
 	}
 
 	return nil
+}
+
+// startSearch opens the search input, holding text, and gives the output pane the focus.
+func (m *Model) startSearch(text string) tea.Cmd {
+	m.searching = true
+	m.focus = paneLog
+	m.search.SetValue(text)
+	m.search.CursorEnd()
+
+	return m.search.Focus()
 }
 
 // handleSearchKey handles a key while the user types a search: enter searches, esc cancels.
@@ -470,6 +478,8 @@ type Styles struct {
 	Selected lipgloss.Style
 	// Match is the current search match in the output.
 	Match lipgloss.Style
+	// Stderr is the output a command wrote to stderr.
+	Stderr lipgloss.Style
 }
 
 // NewStyles returns the default styles.
@@ -489,5 +499,6 @@ func NewStyles() *Styles {
 		Focus:      lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("12")),
 		Selected:   lipgloss.NewStyle().Reverse(true),
 		Match:      lipgloss.NewStyle().Reverse(true),
+		Stderr:     lipgloss.NewStyle().Foreground(lipgloss.Color("9")).Faint(true),
 	}
 }

@@ -67,9 +67,12 @@ type SpanReporter struct {
 	rootCtx context.Context //nolint:containedctx // the root span the command spans nest under
 	tracer  trace.Tracer
 
-	mu     sync.Mutex
-	open   map[string][]*openSpan
-	closed bool
+	mu   sync.Mutex
+	open map[string][]*openSpan
+	// readyServices counts the ready services' spans open for each key, so ending a batch only
+	// looks at those rather than every open span.
+	readyServices map[string]int
+	closed        bool
 }
 
 func newSpanReporter(rootCtx context.Context, tracer trace.Tracer) *SpanReporter {
@@ -77,6 +80,8 @@ func newSpanReporter(rootCtx context.Context, tracer trace.Tracer) *SpanReporter
 		rootCtx: rootCtx,
 		tracer:  tracer,
 		open:    make(map[string][]*openSpan),
+
+		readyServices: make(map[string]int),
 	}
 }
 
@@ -146,6 +151,8 @@ func (r *SpanReporter) Close() {
 
 		delete(r.open, key)
 	}
+
+	clear(r.readyServices)
 }
 
 func (r *SpanReporter) startSpan(event progress.Event) {
@@ -168,6 +175,8 @@ func (r *SpanReporter) endSpan(event progress.Event) {
 	if event.RunnableType == runbatch.ServiceCommandType && event.Type == progress.EventCompleted {
 		ready := event
 		entry.ready = &ready
+		r.readyServices[key]++
+
 		entry.span.AddEvent("ready", trace.WithTimestamp(ts))
 		r.open[key] = append(r.open[key], entry)
 
@@ -202,6 +211,9 @@ func (r *SpanReporter) pop(key string, readyFirst bool) *openSpan {
 	}
 
 	entry := spans[i]
+	if entry.ready != nil {
+		r.forgetReady(key)
+	}
 
 	if spans = slices.Delete(spans, i, i+1); len(spans) == 0 {
 		delete(r.open, key)
@@ -215,13 +227,18 @@ func (r *SpanReporter) pop(key string, readyFirst bool) *openSpan {
 // endServicesUnder ends the spans of the ready services inside the batch with the given key,
 // as successful at ts.
 func (r *SpanReporter) endServicesUnder(key string, ts time.Time) {
+	if len(r.readyServices) == 0 {
+		return
+	}
+
 	prefix := key + keySeparator
 
-	for k, spans := range r.open {
+	for k := range r.readyServices {
 		if !strings.HasPrefix(k, prefix) {
 			continue
 		}
 
+		spans := r.open[k]
 		kept := spans[:0]
 
 		for _, entry := range spans {
@@ -233,6 +250,7 @@ func (r *SpanReporter) endServicesUnder(key string, ts time.Time) {
 
 			setOutcome(entry.span, *entry.ready)
 			entry.span.End(trace.WithTimestamp(ts))
+			r.forgetReady(k)
 		}
 
 		if len(kept) == 0 {
@@ -240,6 +258,15 @@ func (r *SpanReporter) endServicesUnder(key string, ts time.Time) {
 		} else {
 			r.open[k] = kept
 		}
+	}
+}
+
+// forgetReady records that one ready service's span for key is no longer open.
+func (r *SpanReporter) forgetReady(key string) {
+	if r.readyServices[key] <= 1 {
+		delete(r.readyServices, key)
+	} else {
+		r.readyServices[key]--
 	}
 }
 

@@ -290,3 +290,26 @@ func (r Results) WriteTextWithOptions(w io.Writer, options *OutputOptions) error
 func (r Results) WriteBinary(w io.Writer) error {
 	return writeResultGob(w, r)
 }
+
+// Mask replaces masked values, using mask, in what the results show of every result in the tree:
+// labels, working directories and error messages. Errors keep their chain for errors.Is. Call it
+// once the run is over: the commands ran in the real directories.
+func (r Results) Mask(mask func(string) string) {
+	for _, res := range r {
+		if res == nil {
+			continue
+		}
+
+		res.Label = mask(res.Label)
+		res.Cwd = mask(res.Cwd)
+		res.newCwd = mask(res.newCwd)
+
+		if res.Error != nil {
+			if msg := mask(res.Error.Error()); msg != res.Error.Error() {
+				res.Error = &maskedError{err: res.Error, msg: msg}
+			}
+		}
+
+		res.Children.Mask(mask)
+	}
+}

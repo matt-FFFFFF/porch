@@ -78,8 +78,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.mutex.Lock()
 		m.completed = true
 		m.results = msg.Results
-		// Update error messages from final results to get specific errors
-		m.updateErrorsFromResults()
 		m.mutex.Unlock()
 
 		return m, nil

@@ -130,16 +130,21 @@ func envNameEqual(a, b string) bool {
 	return a == b
 }
 
-// maskEnv registers the values env sets for the masked variables, and returns a copy of env
-// with every masked value replaced, for logging.
-func (o *RunOptions) maskEnv(env map[string]string) map[string]string {
-	for _, name := range o.MaskEnv {
+// RegisterMaskedEnv adds to reg the values env sets for the variables named in names.
+func RegisterMaskedEnv(reg *outputpipe.MaskRegistry, names []string, env map[string]string) {
+	for _, name := range names {
 		for k, v := range env {
 			if envNameEqual(k, name) {
-				o.Masks.Add(v)
+				reg.Add(v)
 			}
 		}
 	}
+}
+
+// maskEnv registers the values env sets for the masked variables, and returns a copy of env
+// with every masked value replaced, for logging.
+func (o *RunOptions) maskEnv(env map[string]string) map[string]string {
+	RegisterMaskedEnv(o.Masks, o.MaskEnv, env)
 
 	masked := make(map[string]string, len(env))
 	for k, v := range env {

@@ -5,10 +5,10 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -118,6 +118,15 @@ func (cn *CommandNode) UpdateStatus(status CommandStatus) {
 			cn.EndTime = &now
 		}
 	}
+}
+
+// SetLabel safely updates the path and display name, for example once a value in them is masked.
+func (cn *CommandNode) SetLabel(path []string, name string) {
+	cn.mutex.Lock()
+	defer cn.mutex.Unlock()
+
+	cn.Path = slices.Clone(path)
+	cn.Name = name
 }
 
 // UpdateOutput safely updates the last output line.
@@ -455,6 +464,10 @@ func (m *Model) processProgressEvent(event progress.Event) tea.Cmd {
 
 	node := m.getOrCreateNodeID(event.LabelPath, event.NodeID, commandName)
 
+	// Labels are masked when an event is reported, so a value masked after a node was made shows in
+	// it until the next event: refresh the node's and its batches' labels from every event.
+	m.refreshLabels(event)
+
 	switch event.Kind {
 	case progress.KindStarted:
 		node.UpdateStatus(StatusRunning)
@@ -499,6 +512,27 @@ func (m *Model) processProgressEvent(event progress.Event) tea.Cmd {
 	return tea.Tick(teaTickInterval, func(_ time.Time) tea.Msg {
 		return tea.WindowSizeMsg{Width: m.width, Height: m.height}
 	})
+}
+
+// refreshLabels sets the labels of the event's node and of the batches above it from the event's
+// label path, matching each batch by its node ID.
+func (m *Model) refreshLabels(event progress.Event) {
+	path := event.LabelPath
+	if len(path) == 0 || event.NodeID == "" {
+		return
+	}
+
+	m.mutex.RLock()
+	defer m.mutex.RUnlock()
+
+	id := event.NodeID
+	for i := len(path) - 1; i >= 0 && id != ""; i-- {
+		if node, ok := m.nodeMap[nodeKey(nil, id)]; ok {
+			node.SetLabel(path[:i+1], path[i])
+		}
+
+		id = parentNodeID(id)
+	}
 }
 
 // getCommandStats recursively counts command statuses in the tree.
@@ -651,49 +685,4 @@ func formatColumn(text string, width int) string {
 	}
 
 	return text
-}
-
-// updateErrorsFromResults updates command node error messages using the final results
-// after execution is complete. This ensures we get the actual detailed error messages
-// rather than generic "result has children with errors" messages.
-func (m *Model) updateErrorsFromResults() {
-	if m.results == nil {
-		return
-	}
-
-	// Recursively update errors from the results tree
-	m.updateNodeErrorsFromResults([]string{}, m.results)
-}
-
-// updateNodeErrorsFromResults recursively updates node errors from results.
-func (m *Model) updateNodeErrorsFromResults(basePath []string, results runbatch.Results) {
-	for _, result := range results {
-		// Build the command path for this result
-		var commandPath []string
-		if len(basePath) == 0 {
-			// Root level - use just the label
-			commandPath = []string{result.Label}
-		} else {
-			// Nested level - append to base path
-			commandPath = append(basePath, result.Label)
-		}
-
-		// Find the corresponding node. Results carry no node ID, so a result is matched by its label
-		// path, and only when one node has that path; the others got their errors from their events.
-		if nodes := m.pathNodes[pathToString(commandPath)]; len(nodes) == 1 {
-			node := nodes[0]
-			// Update error message if this result has a specific error
-			if result.Error != nil && result.Status.IsFailure() {
-				// Only update if we have a more specific error than the generic one
-				if !errors.Is(result.Error, runbatch.ErrResultChildrenHasError) {
-					node.UpdateError(result.Error.Error())
-				}
-			}
-		}
-
-		// Recursively process children
-		if len(result.Children) > 0 {
-			m.updateNodeErrorsFromResults(commandPath, result.Children)
-		}
-	}
 }

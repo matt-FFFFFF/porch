@@ -53,6 +53,9 @@ type cgroupSupport struct {
 	parent   string // the directory command cgroups are created in; empty when cgroups are not available
 	disabled atomic.Bool
 	seq      atomic.Uint64
+	// parentMu makes removing the parent (write) wait for a command cgroup being created in it
+	// (read), so a run ending can't remove the parent from under another run's new command.
+	parentMu sync.RWMutex
 }
 
 // parentDir returns the directory to create command cgroups in, or "" when there is none.
@@ -135,10 +138,16 @@ func disableTracking(ctx context.Context, err error) {
 }
 
 // finishProcTrees removes porch's own cgroup directory once its command cgroups are gone.
+// It fails, harmlessly, while another run in the process has command cgroups in it.
 func finishProcTrees() {
-	if cgroups.parent != "" {
-		_ = unix.Rmdir(cgroups.parent)
+	if cgroups.parent == "" {
+		return
 	}
+
+	cgroups.parentMu.Lock()
+	defer cgroups.parentMu.Unlock()
+
+	_ = unix.Rmdir(cgroups.parent)
 }
 
 // cgroup is the cgroup of one command.
@@ -157,6 +166,10 @@ func newCgroup(ctx context.Context) *cgroup {
 	logger := ctxlog.Logger(ctx)
 
 	// The parent is removed when a run ends; a later run in the same process creates it again.
+	// Once the command's cgroup exists, the parent can't be removed until it is gone.
+	cgroups.parentMu.RLock()
+	defer cgroups.parentMu.RUnlock()
+
 	if err := mkdirCgroup(parent); err != nil {
 		logger.Debug("could not create a cgroup, tracking the command by process group", "error", err)
 

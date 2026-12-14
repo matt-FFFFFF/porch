@@ -7,16 +7,16 @@ package progress
 // command or batch at path, so the command can pass it on to the processes it starts.
 // Reporters that wrap others, adding to the path, implement it by delegating.
 type TraceContextProvider interface {
-	// TraceContext returns the traceparent and tracestate of the span open for path,
-	// or empty strings when there is none.
-	TraceContext(path []string) (traceparent, tracestate string)
+	// TraceContext returns the traceparent and tracestate of the span open for path, or empty
+	// strings when there is none. nodeIDs identifies the elements of path as Event.NodeIDs does.
+	TraceContext(path []string, nodeIDs []uint64) (traceparent, tracestate string)
 }
 
 // TraceContextFor returns the trace context rep has for path, or empty strings when rep is nil
 // or does not provide one.
-func TraceContextFor(rep Reporter, path []string) (traceparent, tracestate string) {
+func TraceContextFor(rep Reporter, path []string, nodeIDs []uint64) (traceparent, tracestate string) {
 	if p, ok := rep.(TraceContextProvider); ok {
-		return p.TraceContext(path)
+		return p.TraceContext(path, nodeIDs)
 	}
 
 	return "", ""

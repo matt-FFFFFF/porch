@@ -195,16 +195,18 @@ func TestSpanReporterTraceContext(t *testing.T) {
 	tr, exp := newTestTracing(t, nil)
 	rep := tr.Reporter()
 
-	tp, _ := rep.TraceContext([]string{"top", "cmd"})
+	// The command reports, and asks, through the wrappers the batches use, with the path relative to
+	// the batch.
+	child := runbatch.NewChildReporter(progress.NewMultiReporter(progress.NewNullReporter(), rep), []string{"top"})
+	cmdRep := runbatch.NewTransparentReporter(child)
+
+	tp, _ := progress.TraceContextFor(cmdRep, []string{"cmd"}, nil)
 	assert.Empty(t, tp, "no span open yet")
 
 	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventStarted, Timestamp: time.Now()})
-	rep.Report(progress.Event{CommandPath: []string{"top", "cmd"}, Type: progress.EventStarted,
-		Timestamp: time.Now()})
+	cmdRep.Report(progress.Event{CommandPath: []string{"cmd"}, Type: progress.EventStarted, Timestamp: time.Now()})
 
-	// Asked through the wrappers the batches use, with the path relative to the batch.
-	child := runbatch.NewChildReporter(progress.NewMultiReporter(progress.NewNullReporter(), rep), []string{"top"})
-	tp, _ = progress.TraceContextFor(runbatch.NewTransparentReporter(child), []string{"cmd"})
+	tp, _ = progress.TraceContextFor(cmdRep, []string{"cmd"}, nil)
 	require.NotEmpty(t, tp)
 
 	require.NoError(t, tr.Shutdown(context.Background(), "success"))
@@ -243,4 +245,109 @@ func TestOSCommandGetsTraceParent(t *testing.T) {
 	got := strings.TrimSpace(string(res[0].Children[0].StdOut))
 	assert.Equal(t, "00-"+span.SpanContext.TraceID().String()+"-"+span.SpanContext.SpanID().String()+"-01", got)
 	assert.NotEqual(t, outerTraceParent, got, "the inherited TRACEPARENT is replaced")
+}
+
+func TestSpanReporterSiblingsWithSameLabel(t *testing.T) {
+	tr, exp := newTestTracing(t, nil)
+	rep := tr.Reporter()
+	now := time.Now()
+
+	// Two children of a parallel batch with the same label, each with its own child reporter.
+	a := runbatch.NewChildReporter(rep, []string{"top"})
+	b := runbatch.NewChildReporter(rep, []string{"top"})
+
+	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventStarted, Timestamp: now})
+	a.Report(progress.Event{CommandPath: []string{"same"}, Type: progress.EventStarted, Timestamp: now})
+	b.Report(progress.Event{CommandPath: []string{"same"}, Type: progress.EventStarted,
+		Timestamp: now.Add(time.Second)})
+
+	tpA, _ := progress.TraceContextFor(a, []string{"same"}, nil)
+	tpB, _ := progress.TraceContextFor(b, []string{"same"}, nil)
+	assert.NotEqual(t, tpA, tpB)
+
+	// A finishes first, with an error; B succeeds later.
+	a.Report(progress.Event{CommandPath: []string{"same"}, Type: progress.EventFailed,
+		Timestamp: now.Add(2 * time.Second), Data: progress.EventData{Status: "error", ExitCode: 1}})
+	b.Report(progress.Event{CommandPath: []string{"same"}, Type: progress.EventCompleted,
+		Timestamp: now.Add(4 * time.Second), Data: progress.EventData{Status: "success"}})
+	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventFailed,
+		Timestamp: now.Add(5 * time.Second), Data: progress.EventData{Status: "error"}})
+	require.NoError(t, tr.Shutdown(context.Background(), "error"))
+
+	var spanA, spanB tracetest.SpanStub
+
+	for _, s := range exp.GetSpans() {
+		switch {
+		case s.Name == "same" && s.StartTime.Equal(now):
+			spanA = s
+		case s.Name == "same":
+			spanB = s
+		}
+	}
+
+	assert.Equal(t, "error", attrs(spanA)[attrStatus].AsString())
+	assert.Equal(t, 2*time.Second, spanA.EndTime.Sub(spanA.StartTime))
+	assert.Equal(t, "00-"+spanA.SpanContext.TraceID().String()+"-"+spanA.SpanContext.SpanID().String()+"-01", tpA)
+	assert.Equal(t, "success", attrs(spanB)[attrStatus].AsString())
+	assert.Equal(t, 3*time.Second, spanB.EndTime.Sub(spanB.StartTime))
+}
+
+func TestSpanReporterServiceLastsUntilBatchEnds(t *testing.T) {
+	tr, exp := newTestTracing(t, nil)
+	rep := tr.Reporter()
+	now := time.Now()
+	svc := runbatch.NewChildReporter(rep, []string{"top"})
+	ok := runbatch.NewChildReporter(rep, []string{"top"})
+
+	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventStarted, Timestamp: now})
+	svc.Report(progress.Event{CommandPath: []string{"db"}, Type: progress.EventStarted, Timestamp: now,
+		RunnableType: runbatch.ServiceCommandType})
+	svc.Report(progress.Event{CommandPath: []string{"db"}, Type: progress.EventCompleted,
+		Timestamp: now.Add(time.Second), RunnableType: runbatch.ServiceCommandType,
+		Data: progress.EventData{Status: "success"}})
+	ok.Report(progress.Event{CommandPath: []string{"test"}, Type: progress.EventStarted,
+		Timestamp: now.Add(time.Second)})
+	ok.Report(progress.Event{CommandPath: []string{"test"}, Type: progress.EventCompleted,
+		Timestamp: now.Add(2 * time.Second), Data: progress.EventData{Status: "success"}})
+	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventCompleted,
+		Timestamp: now.Add(3 * time.Second), Data: progress.EventData{Status: "success"}})
+	require.NoError(t, tr.Shutdown(context.Background(), "success"))
+
+	spans := spansByName(exp.GetSpans())
+	require.Len(t, spans, 4)
+
+	db := spans["db"]
+	assert.Equal(t, 3*time.Second, db.EndTime.Sub(db.StartTime), "the service span lasts until its batch ends")
+	assert.Equal(t, "success", attrs(db)[attrStatus].AsString())
+	require.Len(t, db.Events, 1)
+	assert.Equal(t, "ready", db.Events[0].Name)
+	assert.Equal(t, now.Add(time.Second), db.Events[0].Time)
+}
+
+func TestSpanReporterServiceFailsAfterReady(t *testing.T) {
+	tr, exp := newTestTracing(t, nil)
+	rep := tr.Reporter()
+	now := time.Now()
+	svc := runbatch.NewChildReporter(rep, []string{"top"})
+
+	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventStarted, Timestamp: now})
+	svc.Report(progress.Event{CommandPath: []string{"db"}, Type: progress.EventStarted, Timestamp: now,
+		RunnableType: runbatch.ServiceCommandType})
+	svc.Report(progress.Event{CommandPath: []string{"db"}, Type: progress.EventCompleted,
+		Timestamp: now.Add(time.Second), RunnableType: runbatch.ServiceCommandType,
+		Data: progress.EventData{Status: "success"}})
+	svc.Report(progress.Event{CommandPath: []string{"db"}, Type: progress.EventFailed,
+		Timestamp: now.Add(2 * time.Second), RunnableType: runbatch.ServiceCommandType,
+		Data: progress.EventData{Status: "error", ExitCode: 1, Error: errors.New("service exited")}})
+	rep.Report(progress.Event{CommandPath: []string{"top"}, Type: progress.EventFailed,
+		Timestamp: now.Add(3 * time.Second), Data: progress.EventData{Status: "error"}})
+	require.NoError(t, tr.Shutdown(context.Background(), "error"))
+
+	got := exp.GetSpans()
+	require.Len(t, got, 3, "no second span for the service")
+
+	db := spansByName(got)["db"]
+	assert.Equal(t, 2*time.Second, db.EndTime.Sub(db.StartTime))
+	assert.Equal(t, "error", attrs(db)[attrStatus].AsString())
+	assert.Equal(t, codes.Error, db.Status.Code)
 }

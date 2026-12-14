@@ -237,8 +237,8 @@ func PropagateReporterToChildren(parent progress.Reporter, batchLabel string, co
 		return
 	}
 
-	childReporter := CreateChildReporterForBatch(parent, batchLabel)
+	// Each child gets its own child reporter, so siblings with the same label have different node IDs.
 	for _, cmd := range commands {
-		cmd.SetProgressReporter(childReporter)
+		cmd.SetProgressReporter(CreateChildReporterForBatch(parent, batchLabel))
 	}
 }

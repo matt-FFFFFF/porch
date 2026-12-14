@@ -25,7 +25,7 @@ func withTraceContext(env []string, rep progress.Reporter, label string) []strin
 		return env
 	}
 
-	traceparent, tracestate := progress.TraceContextFor(rep, []string{label})
+	traceparent, tracestate := progress.TraceContextFor(rep, []string{label}, nil)
 	if traceparent == "" {
 		return env
 	}

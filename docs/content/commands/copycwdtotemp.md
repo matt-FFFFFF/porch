@@ -77,12 +77,11 @@ commands:
       - type: "shell"
         name: "Make"
         command_line: |
-          make build
-          echo "BUILD_DIR=$PWD" >> "$PORCH_ENV"
+          make build && echo "BUILD_DIR=$PWD" >> "$PORCH_ENV"
 
   - type: "shell"
     name: "Collect and Clean Up"
-    command_line: 'cp -R "$BUILD_DIR/dist" ./dist && rm -rf "$BUILD_DIR"'
+    command_line: 'mkdir -p ./dist && cp -R "$BUILD_DIR/dist/." ./dist/ && rm -rf "$BUILD_DIR"'
 ```
 
 See [Passing Data Between Commands](../../basics/data-flow/).

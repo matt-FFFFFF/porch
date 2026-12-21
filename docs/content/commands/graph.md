@@ -1,6 +1,6 @@
 +++
 title = "Graph Command"
-weight = 5
+weight = 6
 +++
 
 The `graph` command runs its commands as a dependency graph. Each command starts as soon as the commands named in its `depends_on` have finished, so independent work overlaps without waiting for unrelated steps.
@@ -21,25 +21,21 @@ With serial and parallel batches, either B waits for X for no reason or C doesn'
 
 ### Required
 
-- **`type: "graph"`**: Identifies this as a graph batch command
-- **`name`**: Descriptive name for the command batch
+- **`type: "graph"`**
+- **`name`**: Name of the batch
 
 ### Optional
 
-- **`working_directory`**: Directory inherited by all child commands
-- **`env`**: Environment variables inherited by all child commands
-- **`runs_on_condition`**: When to run (`success`, `error`, `always`, `exit-codes`)
-- **`runs_on_exit_codes`**: Specific exit codes that trigger execution
-- **`commands`**: List of commands to execute (either this or `command_group`)
-- **`command_group`**: Reference to a named command group (either this or `commands`)
-- **`max_parallel`**: Maximum number of child commands to run at once (`0`, the default, means no limit). Commands waiting for their dependencies don't take a slot
-- **`fail_fast`**: When a child fails, cancel the children still running or waiting (defaults to the `--fail-fast` flag)
-- **`timeout`**: Maximum time for the whole batch, as a Go duration (e.g. `10m`)
+- **`commands`**: The commands to run.
+- **`command_group`**: YAML only. The name of a command group to run, instead of `commands`. Setting both is an error.
+- **`max_parallel`**: Maximum number of commands to run at once. `0`, the default, means no limit. Commands waiting for their dependencies don't take a slot.
+- **`fail_fast`**: When a command fails, cancel the commands still running or waiting. Defaults to the `--fail-fast` flag.
+- The [common attributes](../): `working_directory`, `env`, `runs_on_condition`, `runs_on_exit_codes`, `if`, `timeout`, `id` and `depends_on`. A `timeout` covers the whole batch.
 
 ### On the child commands
 
-- **`id`**: Identifies the command, so its siblings can depend on it. Ids must be unique within the graph, but are local to it: two graphs, the copies a foreach makes, or a command group used twice can all use the same id
-- **`depends_on`**: List of sibling ids that must finish before the command starts
+- **`id`**: Identifies the command, so its siblings can depend on it. Ids must be unique within the graph, but are local to it: two graphs, the copies a foreach makes, or a command group used twice can all use the same id.
+- **`depends_on`**: Ids of sibling commands that must finish before the command starts.
 
 ## Basic Example
 
@@ -75,8 +71,9 @@ commands:
 1. Commands with no `depends_on` start at once, up to `max_parallel` at a time if it is set
 2. When a command finishes, every command whose dependencies are now all done becomes ready
 3. Before a ready command starts, its `runs_on_condition` is checked against the combined result of its dependencies (see below)
-4. The batch waits for every command, and fails if any command failed
-5. Results are listed in the order the commands are defined, not the order they ran
+4. A command sees the outputs and exported environment variables of its dependencies, and of their dependencies, but not of other commands. See [Passing Data Between Commands](../../basics/data-flow/#which-commands-see-a-value)
+5. The batch waits for every command, and fails if any command failed
+6. Results are listed in the order the commands are defined, not the order they ran
 
 ### How dependencies decide whether a command runs
 
@@ -85,7 +82,9 @@ A command's `runs_on_condition` is checked as if its dependencies were the "prev
 - If every dependency succeeded, the command sees success, with the exit code of its first dependency (in `depends_on` order), which `success_exit_codes` may allow to be nonzero. If one of them ended with a `skip_exit_codes` code, the command is skipped, as it would be after that command in a serial batch. A command with no dependencies always sees success with exit code 0.
 - Otherwise it sees the most severe result among its dependencies (error, then timed out, then cancelled, then warning, then skipped), with that dependency's exit code.
 
-So with the default `runs_on_condition: success`, a command is skipped when a dependency fails or is skipped, and the skip passes on to the commands that depend on it. `always` runs regardless, and `error` runs only when a dependency failed. A failure doesn't affect commands that don't depend on it.
+So with the default `runs_on_condition: success`, a command is skipped when a dependency fails or is skipped, and the skip passes on to the commands that depend on it. `always` runs regardless, and `error` runs only when a dependency failed. A failure doesn't affect commands that don't depend on it. A dependency that exited with `78` (skipped only itself) counts as a success.
+
+An `if` expression that calls `success()`, `failure()`, `cancelled()` or `always()` replaces this check, so a command whose dependency was skipped can still run.
 
 ```yaml
 - type: "graph"
@@ -135,17 +134,29 @@ A graph's children can be any command type, including `serial`, `parallel`, `for
 
 To use `depends_on` inside a foreach, serial or parallel command, put a `graph` inside it.
 
-The working directory change made by [`copycwdtotemp`](copycwdtotemp/) is not passed between commands in a graph. To run a graph in a temporary copy, put `copycwdtotemp` and the graph in a serial batch.
+A [`copycwdtotemp`](../copycwdtotemp/) command can't be a direct child of a graph, because the commands of a graph don't run in a fixed order. To run a graph in a temporary copy, put `copycwdtotemp` and the graph in a serial batch:
+
+```yaml
+- type: "serial"
+  name: "Build in a copy"
+  commands:
+    - { type: "copycwdtotemp", name: "Copy" }
+    - type: "graph"
+      name: "Build graph" # runs in the copy
+      commands:
+        - { type: "shell", name: "A", id: "a", command_line: "make a" }
+        - { type: "shell", name: "B", depends_on: ["a"], command_line: "make b" }
+```
 
 ## Top-level Dependencies
 
-You can also use `id` and `depends_on` on the top-level `commands` of a configuration, or on the commands of an HCL `workflow`, without a `graph` command. See [Flow Control](../basics/flow-control/#dependencies-between-commands).
+You can also use `id` and `depends_on` on the top-level `commands` of a configuration, or on the commands of an HCL `workflow`, without a `graph` command. When any of them uses `depends_on`, the top level runs as a graph. See [Flow Control](../../basics/flow-control/#dependencies-between-commands).
 
 ## Related
 
-- [Parallel Command](parallel/) - Run independent commands concurrently
-- [Serial Command](serial/) - Execute commands sequentially
-- [Flow Control](../basics/flow-control/) - Conditional execution
+- [Parallel Command](../parallel/): run independent commands at the same time
+- [Serial Command](../serial/): run commands one after another
+- [Flow Control](../../basics/flow-control/): run conditions and `if` expressions
 
 ## HCL
 

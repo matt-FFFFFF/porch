@@ -3,61 +3,21 @@ title = "Getting Started"
 weight = 1
 +++
 
-This section covers the fundamental concepts you need to understand before building workflows with Porch.
+This section covers the concepts you need to write a porch workflow.
 
-## Why Use Porch?
+## Configurations
 
-Porch was designed to solve several common challenges in command orchestration:
+A configuration is either a YAML file or a directory of `*.porch.hcl` files. Pass it to `porch run`, `porch plan` or `porch validate` with `-f`. Give `-f` several times to run several configurations, one after another.
 
-### Portability
+A YAML configuration has these top-level fields:
 
-Run the same workflows across different environments:
-
-- **Local Development**: Test and debug workflows on your local machine
-- **CI/CD Pipelines**: Execute workflows in continuous integration environments
-- **Production Servers**: Deploy and run workflows consistently across servers
-
-Unlike shell scripts that depend on specific shell implementations or system utilities, Porch provides a consistent execution environment.
-
-### Simplicity
-
-Define complex workflows using simple, readable YAML:
-
-- No need to learn complex scripting languages
-- Clear, declarative syntax
-- Easy to version control and review
-- Self-documenting workflow definitions
-
-### Reliability
-
-Built-in error handling and flow control:
-
-- Graceful shutdown on interruption (SIGINT/SIGTERM)
-- Conditional execution based on exit codes
-- Comprehensive error reporting
-- Skip controls for non-critical failures
-
-### Visibility
-
-Real-time monitoring and detailed results:
-
-- Interactive TUI for live progress tracking
-- Hierarchical tree visualization of command execution
-- Detailed execution metrics and timing
-- Structured output in JSON format
-
-## Core Concepts
-
-### Workflows
-
-A workflow is a collection of commands defined in a YAML file. Each workflow has:
-
-- **Name**: A descriptive name for the workflow
-- **Description**: Optional explanation of what the workflow does
-- **Commands**: List of commands to execute
-- **Command Groups**: Optional reusable command sets
-
-Example:
+| Field            | Description                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------- |
+| `name`           | Name of the workflow, shown as the root of the results                                       |
+| `description`    | Optional description                                                                         |
+| `commands`       | The commands to run                                                                          |
+| `command_groups` | Optional named lists of commands that batches can reference with `command_group`             |
+| `mask`           | Optional names of environment variables whose values are replaced with `***` in all output |
 
 ```yaml
 name: "My Workflow"
@@ -68,35 +28,56 @@ commands:
     command_line: "echo 'Hello, World!'"
 ```
 
-The top level commands in a workflow are executed serially using the current directory as the working directory.
-They follow the same rules as a [`serial`](commands/serial) command (because that's what they are under the hood).
+YAML configurations are read strictly: a field porch does not know, such as a misspelt `comand_line`, is an error.
 
-### Commands
+In HCL, each `workflow` block plays the part of a YAML file. See [HCL Configuration](hcl/).
 
-Commands are the building blocks of workflows. Porch supports several command types:
+## Commands
 
-- **shell**: Execute shell commands
-- **pwsh**: Execute PowerShell scripts
-- **serial**: Run commands sequentially
-- **parallel**: Run commands concurrently
-- **foreachdirectory**: Execute commands in multiple directories
-- **copycwdtotemp**: Copy working directory to a temporary location
+Commands are the building blocks of a workflow. Each one has a `type`:
 
-Each command type has specific attributes and behaviors. See the [Commands](../commands/) section for details.
+| Type               | What it does                                                                   |
+| ------------------ | ------------------------------------------------------------------------------ |
+| `shell`            | Runs a command line through the shell                                          |
+| `pwsh`             | Runs a PowerShell script                                                       |
+| `service`          | Starts a background process, waits until it is ready, stops it when its batch ends |
+| `serial`           | Runs its commands one after another                                            |
+| `parallel`         | Runs its commands at the same time                                             |
+| `graph`            | Starts each of its commands as soon as the commands it depends on have finished |
+| `foreachdirectory` | Runs its commands once for each directory it finds                             |
+| `copycwdtotemp`    | Copies the working directory to a temporary directory, where the rest of its batch runs |
 
-### Execution Flow
+`serial`, `parallel`, `graph` and `foreachdirectory` are batches: they contain other commands, and can be nested to any depth. See [Commands](../commands/) for the attributes of each type, or run `porch config <type>` for an example.
 
-Commands execute in the order defined, with support for:
+Every command accepts these attributes:
 
-- **Sequential Execution**: Commands run one after another (serial)
-- **Parallel Execution**: Commands run simultaneously (parallel)
-- **Nested Batches**: Combine serial and parallel execution for complex flows
-- **Conditional Execution**: Run commands based on previous results
+| Attribute            | Description                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------ |
+| `type`               | The command type                                                                                 |
+| `name`               | Label shown in the results, the TUI and the plan                                                 |
+| `id`                 | Identifier for `depends_on` and for reading the command's outputs                                |
+| `working_directory`  | Directory to run in, relative to the batch's directory. See [Path Inheritance](path-inheritance/) |
+| `env`                | Environment variables, added to those of the batches above it                                    |
+| `runs_on_condition`  | `success` (default), `error`, `always` or `exit-codes`. See [Flow Control](flow-control/)        |
+| `runs_on_exit_codes` | Exit codes for `runs_on_condition: exit-codes`                                                   |
+| `if`                 | Expression that must be true for the command to run                                              |
+| `timeout`            | Maximum run time, as a Go duration such as `30s` or `45m`                                        |
+| `depends_on`         | Ids of the commands that must finish first, for commands in a `graph` or at the top level        |
 
-## Next Steps
+## How a workflow runs
 
-Learn about the key features that make Porch powerful:
+The top-level commands of a configuration run one after another, as a `serial` batch in the directory porch was started in. If any top-level command uses `depends_on`, the top level runs as a graph instead (see [Dependencies Between Commands](flow-control/#dependencies-between-commands)).
 
-- [Path Inheritance](path-inheritance/) - How working directories are resolved
-- [Flow Control](flow-control/) - Skipping commands and handling errors
-- [HCL Configuration](hcl/) - Writing workflows in HCL with variables, locals and dynamic blocks
+In a serial batch, a command that fails stops the commands after it, except those whose `runs_on_condition` or `if` lets them run after a failure. A batch fails when any command in it fails, and the run exits non-zero when anything failed.
+
+porch shows the run in the [TUI](../tui/) when stdout is a terminal and `CI` is not set. Otherwise it logs each command as it starts and finishes, and prints the results as a tree when the run ends. See [Output Control](../output/).
+
+To see what a configuration will do before running it, use `porch plan`. See [Plan and Apply](plan-apply/).
+
+## In this section
+
+- [Path Inheritance](path-inheritance/): how working directories are resolved
+- [Flow Control](flow-control/): conditions, `if` expressions, exit codes, dependencies and timeouts
+- [Passing Data Between Commands](data-flow/): outputs, environment variables and `PATH` entries
+- [HCL Configuration](hcl/): variables, locals, `dynamic` blocks and `for_each`
+- [Plan and Apply](plan-apply/): preview, validate, save and apply a plan

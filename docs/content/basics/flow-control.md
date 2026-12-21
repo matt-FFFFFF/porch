@@ -3,15 +3,15 @@ title = "Flow Control"
 weight = 3
 +++
 
-Porch provides sophisticated flow control mechanisms to handle complex execution scenarios, including conditional execution, error handling, and intentional skipping.
+porch decides whether each command runs from the results of the commands before it, its `if` expression and its dependencies. Exit codes can mark a command as succeeded, skipped or failed, and timeouts stop commands that run too long.
 
 ## Conditional Execution
 
-Every command in Porch can specify when it should run using the `runs_on_condition` attribute. This allows you to create workflows that adapt to the results of previous commands.
+Every command can set `runs_on_condition` to say when it runs, based on the result of the command before it in a serial batch, or of its dependencies in a graph.
 
 ### Run Conditions
 
-There are four run conditions available:
+There are four run conditions:
 
 | Condition    | Description                                             |
 | ------------ | ------------------------------------------------------- |
@@ -70,6 +70,8 @@ commands:
     runs_on_exit_codes: [3, 4, 5] # Run on critical codes
 ```
 
+A command that is skipped does not change the result the next command is checked against. Here, when "Handle Warning" is skipped, "Handle Critical Error" is still checked against the exit code of "Check Database". When "Handle Warning" runs, "Handle Critical Error" is checked against its exit code, 0, and is skipped.
+
 ## If Expressions
 
 A command with an `if` field runs only when the expression is true. Otherwise it is recorded as **skipped**, with the expression as the reason, in the results tree, the JSON results and the progress events. A command skipped this way does not skip the rest of its batch.
@@ -93,7 +95,7 @@ Expressions use the [expr language](https://expr-lang.org/docs/language-definiti
 | `cancelled()`                  | A command in the run was cancelled, or porch was interrupted                            |
 | `always()`                     | Always true                                                                             |
 
-The expression may also be written as `§{{ ... }}`, as in GitHub Actions. An expression that can't be evaluated fails the command, and one with a syntax error is reported when the configuration is loaded.
+The expression may also be written as `${{ ... }}`, as in GitHub Actions. An expression that can't be evaluated fails the command, and one with a syntax error is reported when the configuration is loaded.
 
 ### How `if` and `runs_on_condition` combine
 
@@ -112,7 +114,7 @@ The expression may also be written as `§{{ ... }}`, as in GitHub Actions. An ex
 
 ## Skip Controls
 
-Porch allows commands to intentionally skip remaining tasks in the current batch using **skip exit codes**. This is useful for optional steps or early termination scenarios.
+A command can end its batch early, without failing, by exiting with one of its **skip exit codes**. Use this for optional steps.
 
 ### Skip Exit Codes
 
@@ -141,10 +143,10 @@ commands:
 
 When a command exits with a skip code:
 
-1. The command is marked as intentionally skipped
-2. Remaining commands in the same batch are skipped
-3. The workflow continues with commands at the next level
-4. The overall workflow does not fail
+1. The command counts as successful, and the results show the skip as its reason
+2. The remaining commands in the same batch are skipped
+3. The batch counts as successful, so the commands after the batch run as usual
+4. The run does not fail
 
 ### Practical Skip Example
 
@@ -207,7 +209,7 @@ commands:
 
 ### Exit Code Priorities
 
-When a command exits, Porch evaluates exit codes in this order:
+When a command exits, porch checks its exit code in this order:
 
 1. **Success codes** (`success_exit_codes`): If matched, continue normally
 2. **Skip codes** (`skip_exit_codes`): If matched, skip remaining commands
@@ -215,8 +217,6 @@ When a command exits, Porch evaluates exit codes in this order:
 4. **Default**: Any other exit code is treated as a failure
 
 ## Error Handling
-
-Porch provides comprehensive error handling throughout the workflow:
 
 ### Serial Batch Errors
 
@@ -252,7 +252,7 @@ commands:
 
 ### Parallel Batch Errors
 
-In parallel execution, all commands run simultaneously. Errors are collected and reported after all commands complete:
+In a parallel batch, all commands run at the same time and the batch fails if any of them fails. By default, the others run to the end; set `fail_fast: true` on the batch, or pass `--fail-fast`, to cancel them as soon as one fails:
 
 ```yaml
 name: "Parallel Error Handling"
@@ -289,7 +289,7 @@ Give a command an `id`, and list ids in another command's `depends_on`, to start
 - inside a [`graph` command](../../commands/graph/), and
 - on the top-level `commands` of a configuration, or the commands of an HCL `workflow`.
 
-When no top-level command uses `depends_on`, the top level runs one command after another as before. When any of them does, the top level runs as a graph instead: commands without `depends_on` start at once, and the others start when their dependencies are done.
+When no top-level command uses `depends_on`, the top level runs one command after another. When any of them does, the top level runs as a graph: commands without `depends_on` start at once, and the others start when their dependencies are done.
 
 ```yaml
 name: "Jobs"
@@ -313,12 +313,12 @@ commands:
     commands: [...]
 ```
 
-Two things change when the top level becomes a graph:
+When the top level runs as a graph:
 
 - A failure only skips the commands that depend on it, where in a serial top level it skips every later command with the default `runs_on_condition`. The run still fails, and `--fail-fast` cancels everything else.
 - A command's `runs_on_condition` is checked against its dependencies rather than the command before it. See [How dependencies decide whether a command runs](../../commands/graph/#how-dependencies-decide-whether-a-command-runs).
 
-Porch checks ids and dependencies when it loads the configuration: duplicate ids, unknown ids and cycles are reported before anything runs.
+porch checks ids and dependencies when it loads the configuration: duplicate ids, unknown ids and cycles are reported before anything runs.
 
 ## Timeouts
 
@@ -341,7 +341,7 @@ See [Timeouts and Cancellation](../../advanced/stopping-commands/) for the detai
 
 ## Tolerating Errors
 
-You can make commands "tolerant" of failures by using success exit codes or run conditions:
+To let a workflow carry on past a command that may fail, treat more of its exit codes as success:
 
 ### Method 1: Success Exit Codes
 
@@ -353,7 +353,7 @@ You can make commands "tolerant" of failures by using success exit codes or run 
   # Both 0 and 1 are considered successful
 ```
 
-### Method 2: Always Continue
+### Method 2: In a Batch
 
 ```yaml
 - type: "serial"
@@ -377,67 +377,52 @@ You can make commands "tolerant" of failures by using success exit codes or run 
 
 ## Complete Example
 
-Here's a comprehensive example combining all flow control features:
-
 ```yaml
-name: "CI/CD Pipeline with Flow Control"
+name: "CI Pipeline"
 commands:
-  - type: "serial"
-    name: "CI Pipeline"
+  - type: "shell"
+    name: "Build"
+    command_line: "make build"
+
+  - type: "parallel"
+    name: "Tests"
     commands:
-      # Check if deployment is enabled
+      - type: "shell"
+        name: "Unit Tests"
+        command_line: "make test-unit"
+
+      - type: "shell"
+        name: "Integration Tests"
+        command_line: "make test-integration"
+        timeout: "30m"
+
+  - type: "serial"
+    name: "Deploy"
+    # Runs only if Build and Tests succeeded
+    commands:
       - type: "shell"
         name: "Check Deploy Flag"
         command_line: |
           if [ "$DEPLOY" != "true" ]; then
-            echo "Deployment disabled. Skipping deploy steps." 1>&2
+            echo "Deployment disabled." >&2
             exit 99
           fi
         skip_exit_codes: [99]
+        # Exit 99 skips the rest of Deploy without failing
 
-      # Build the application
-      - type: "shell"
-        name: "Build"
-        command_line: "make build"
-
-      # Run tests (parallel)
-      - type: "parallel"
-        name: "Tests"
-        commands:
-          - type: "shell"
-            name: "Unit Tests"
-            command_line: "make test-unit"
-
-          - type: "shell"
-            name: "Integration Tests"
-            command_line: "make test-integration"
-
-      # Deploy (only if tests passed)
       - type: "shell"
         name: "Deploy to Staging"
         command_line: "deploy.sh staging"
-        runs_on_condition: "success"
 
-      # Rollback on deploy failure
       - type: "shell"
         name: "Rollback"
         command_line: "rollback.sh"
         runs_on_condition: "error"
+        # Runs only if Deploy to Staging failed
 
-      # Always send notification
-      - type: "shell"
-        name: "Send Notification"
-        command_line: "notify.sh"
-        runs_on_condition: "always"
+  - type: "shell"
+    name: "Send Notification"
+    command_line: "notify.sh"
+    if: "always()"
+    # Runs whatever happened earlier in the run
 ```
-
-## Key Takeaways
-
-1. **Conditional execution** allows workflows to adapt to previous command results
-2. **Skip codes** provide graceful early termination without failing the workflow
-3. **Success codes** let you define what "success" means for each command
-4. **Run conditions** (`success`, `error`, `always`, `exit-codes`) control when commands execute
-5. **Serial batches** stop on error unless explicitly handled
-6. **Parallel batches** run all commands and collect errors, unless `fail_fast` is set
-7. **Timeouts** stop a hung command and count as a failure
-8. Combine these features to create robust, flexible workflows

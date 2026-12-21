@@ -2,7 +2,7 @@
 #
 # When any top-level command uses depends_on, the top level runs as a graph:
 # Job 3 and Job 4 start at once, Job 1 waits for Job 3, and Job 2 waits for Job 1 and Job 4.
-# Without depends_on, top-level commands run one after another as before.
+# Without depends_on, top-level commands run one after another.
 name: "Top-level jobs"
 commands:
   - type: "serial"

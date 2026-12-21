@@ -3,32 +3,20 @@ title = "Path Inheritance"
 weight = 2
 +++
 
-One of Porch's most powerful features is its intelligent handling of working directories through **path inheritance**. This allows you to build complex workflows where commands naturally inherit and modify their working directory context.
+Every command runs in a working directory. A command inherits the working directory of the batch it is in, and its own `working_directory` changes it relative to that.
 
-## How It Works
+## Resolution rules
 
-Porch uses a **recursive dynamic programming approach** to resolve working directories. Each command's working directory is determined by combining its own `working_directory` setting with its parent's resolved directory.
+1. The top level of a configuration runs in the directory porch was started in. This holds for YAML and HCL, wherever the configuration file is.
+2. A command without `working_directory` runs in its batch's directory.
+3. A relative `working_directory` is joined to the batch's directory.
+4. An absolute `working_directory` is used as it is.
 
-### Resolution Rules
+The resolved directory then becomes the starting point for the commands inside that command, if it is a batch.
 
-Porch resolves working directories using these rules:
+`porch plan` shows the resolved directory of every command as `cwd`. See [Plan and Apply](../plan-apply/).
 
-1. The top level workflow directory is ".", the current directory where Porch is run.
-2. If the command's `working_directory` is empty, it will use the parent's resolved directory.
-3. If the command's `working_directory` is an absolute path, it will use that path directly.
-4. If the command's `working_directory` is a relative path and has a parent, it will be joined to its parent's resolved directory.
-
-This creates a hierarchical resolution system where child commands automatically inherit their parent's working directory unless they specify otherwise.
-
-## Default Behavior: Relative Paths
-
-By default, Porch uses **relative paths** for working directories. This means:
-
-- Child commands inherit the parent's working directory
-- Relative paths are resolved against the parent's directory
-- The working directory "flows down" through the command hierarchy
-
-### Example: Relative Paths
+## Relative paths
 
 ```yaml
 name: "Build Workflow"
@@ -46,26 +34,18 @@ commands:
         name: "Build Subpackage"
         working_directory: "packages/core"
         command_line: "npm run build"
-        # Runs in ./project/packages/core (joined with parent)
+        # Runs in ./project/packages/core
 
       - type: "shell"
         name: "Run Tests"
-        working_directory: "../.."
+        working_directory: ".."
         command_line: "npm test"
-        # Runs in . (relative to ./project)
+        # Runs in . (one level up from ./project)
 ```
 
-In this example:
+## Absolute paths
 
-- The first command runs in `./project`
-- The second command runs in `./project/packages/core`
-- The third command runs in `.` (going up two levels from `./project`)
-
-## Breaking Inheritance: Absolute Paths
-
-If you specify a command with an **absolute path**, it will not inherit from the parent. The absolute path is used directly.
-
-### Example: Absolute Paths
+An absolute path ignores the batch's directory. The commands after it are not affected:
 
 ```yaml
 name: "Multi-Project Build"
@@ -77,29 +57,25 @@ commands:
       - type: "shell"
         name: "Build Frontend"
         command_line: "npm run build"
-        # Runs in ./frontend (inherited)
+        # Runs in ./frontend
 
       - type: "shell"
         name: "Build Backend"
         working_directory: "/home/user/projects/backend"
         command_line: "go build"
-        # Runs in /home/user/projects/backend (absolute path)
+        # Runs in /home/user/projects/backend
 
       - type: "shell"
         name: "Package Frontend"
         command_line: "tar -czf dist.tar.gz dist/"
-        # Runs in ./frontend (back to inherited path)
+        # Runs in ./frontend
 ```
 
-In this example:
+Absolute paths make a workflow depend on the machine it runs on, so prefer relative paths.
 
-- First command: Uses `./frontend` (inherited)
-- Second command: Uses `/home/user/projects/backend` (absolute, breaks inheritance)
-- Third command: Uses `./frontend` (back to inherited path)
+## foreachdirectory
 
-## Practical Examples
-
-### Monorepo Structure
+A `foreachdirectory` command looks for directories under its own working directory. With `working_directory_strategy: "item_relative"`, the commands for each directory run in that directory. With `"none"`, they run in the `foreachdirectory` command's directory.
 
 ```yaml
 name: "Monorepo Tests"
@@ -115,31 +91,14 @@ commands:
       - type: "shell"
         name: "Run Package Tests"
         command_line: "npm test"
-        # Each iteration runs in ./packages/<package-name>
+        # Runs in ./packages/<package-name>
 ```
 
-### Nested Serial Execution
+See [foreachdirectory](../../commands/foreachdirectory/).
 
-```yaml
-name: "Deployment Pipeline"
-working_directory: "./dist"
-commands:
-  - type: "serial"
-    name: "Prepare"
-    commands:
-      - type: "shell"
-        name: "Clean"
-        command_line: "rm -rf *"
-        # Runs in ./dist
+## copycwdtotemp
 
-      - type: "shell"
-        name: "Copy Assets"
-        working_directory: "../src/assets"
-        command_line: "cp -r . ../../dist/"
-        # Runs in ./src/assets
-```
-
-### Temporary Directory Workflow
+A `copycwdtotemp` command copies its working directory to a new temporary directory. The commands after it in the same batch run in the copy, and relative paths in those commands, and in the batches they contain, are resolved against the copy:
 
 ```yaml
 name: "Isolated Build"
@@ -147,32 +106,18 @@ commands:
   - type: "copycwdtotemp"
     name: "Copy to Temp"
     working_directory: "./src"
-    # Creates temp dir and copies ./src there
-    # Sets absolute path to temp dir
+    # Copies ./src to a new temporary directory
 
   - type: "shell"
     name: "Build in Isolation"
     command_line: "make build"
-    # Runs in the temp directory (absolute path from copycwdtotemp)
+    # Runs in the temporary copy of ./src
 
   - type: "shell"
-    name: "Copy Back Results"
-    working_directory: "/original/path/dist"
-    command_line: "cp ../build/* ."
-    # Runs in absolute path, independent of temp dir
+    name: "Test Subpackage"
+    working_directory: "pkg"
+    command_line: "make test"
+    # Runs in pkg inside the temporary copy
 ```
 
-## Key Takeaways
-
-1. **Relative paths are inherited**: Child commands inherit parent's working directory
-2. **Absolute paths break inheritance**: Use absolute paths when you need to "escape" the hierarchy
-3. **Empty paths inherit**: If you don't specify a working directory, you get the parent's
-4. **Path joining is automatic**: Relative paths are joined with parent's path using `filepath.Join()`
-5. **Resolution is recursive**: The algorithm walks up the command tree to resolve the final path
-
-This design makes it easy to:
-
-- Build hierarchical workflows with natural directory context
-- Override paths when needed with absolute paths
-- Keep workflows portable using relative paths
-- Avoid repetitive path specifications
+A `copycwdtotemp` command must be directly inside a `serial` batch (including the top level) or a `foreachdirectory` command, so that the commands after it run in order. Because the temporary directory is new on every run, `porch plan` shows the working directory of the commands after it as *(known after apply)*. See [copycwdtotemp](../../commands/copycwdtotemp/).

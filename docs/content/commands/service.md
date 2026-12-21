@@ -11,12 +11,12 @@ The `service` command starts a long-running process, such as `dockerd` or a loca
 
 - **`type: "service"`**: Identifies this as a service
 - **`name`**: Descriptive name for the service
-- **`command_line`**: The command that starts the service, run through the shell like a [`shell`](shell/) command. It must keep running in the foreground. Don't add `&` and don't make the service daemonize itself; porch counts a service whose process exits as stopped.
+- **`command_line`**: The command that starts the service, run through the shell like a [`shell`](../shell/) command. It must keep running in the foreground. Don't add `&` and don't make the service daemonize itself; porch counts a service whose process exits as stopped.
 
 ### Optional
 
 - **`ready`**: The readiness check, see below. Without it, the service is ready as soon as its process has started.
-- **`working_directory`**, **`env`**, **`runs_on_condition`**, **`runs_on_exit_codes`**, **`if`**, **`id`**, **`depends_on`**: Work as they do for other commands.
+- The [common attributes](../) `working_directory`, `env`, `runs_on_condition`, `runs_on_exit_codes`, `if`, `id` and `depends_on`, which work as they do for other commands.
 - **`output_file`**: File to write the service's full stdout and stderr to, for its whole life. A relative path is resolved against `--log-dir` if set, otherwise against the directory porch runs in.
 
 A service can't set `timeout`, because it runs until its batch ends. Use `ready.timeout` to limit how long it has to start.
@@ -101,7 +101,7 @@ Porch can't clean up if it is killed itself with SIGKILL.
 
 - Services and their checks don't take a `--max-processes` slot, so a long-running service can't hold up the rest of the run.
 - A service can't pass data to later commands through `$PORCH_OUTPUT`, `$PORCH_ENV` or `$PORCH_PATH`.
-- Services aren't supported on Windows yet, because porch can't stop the processes a service starts there. A service run on Windows fails.
+- Services are not supported on Windows. A service run on Windows fails.
 
 ## HCL
 

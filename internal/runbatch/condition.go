@@ -138,13 +138,13 @@ func checkRun(ctx context.Context, cmd Runnable, prev CommandStatus, checkRunsOn
 	if checkRunsOn && (prog == nil || !prog.UsesStatusFunc()) {
 		switch cmd.ShouldRun(prev) {
 		case ShouldRunActionSkip:
-			r := skippedResult(ctx, cmd, ErrSkipIntentional)
-			reportSkipped(cmd, r, "Command skipped intentionally")
+			r := skippedResult(ctx, cmd, &skipReasonError{err: ErrSkipIntentional, reason: "Command skipped intentionally"})
+			reportSkipped(cmd, r, r.Error.Error())
 
 			return r
 		case ShouldRunActionError:
-			r := skippedResult(ctx, cmd, ErrSkipOnError)
-			reportSkipped(cmd, r, onErrorMsg)
+			r := skippedResult(ctx, cmd, &skipReasonError{err: ErrSkipOnError, reason: onErrorMsg})
+			reportSkipped(cmd, r, r.Error.Error())
 
 			return r
 		}
@@ -225,6 +225,18 @@ func skippedWithoutRunning(r *Result) bool {
 	return r.Status == ResultStatusSkipped &&
 		(errors.Is(r.Error, ErrSelfSkipped) || errors.Is(r.Error, ErrConditionFalse))
 }
+
+// skipReasonError is the error of a command skipped by runs_on_condition. Its message is the reason
+// for the skip, the same as in the skipped progress event, and it wraps ErrSkipIntentional or
+// ErrSkipOnError.
+type skipReasonError struct {
+	err    error
+	reason string
+}
+
+func (e *skipReasonError) Error() string { return e.reason }
+
+func (e *skipReasonError) Unwrap() error { return e.err }
 
 func skippedResult(ctx context.Context, cmd Runnable, err error) *Result {
 	return &Result{

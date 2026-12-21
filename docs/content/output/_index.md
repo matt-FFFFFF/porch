@@ -19,7 +19,7 @@ When a run is over, `porch run` prints a tree of the results: one line per comma
          main.go:15 unused variable
 
   ~ Package
-    ➜ Reason: skip execution due to previous error
+    ➜ Reason: Command skipped due to previous error
   ✓ Optional step (3ms) (exit code: 99)
     ➜ Error: intentionally skip execution
   ⏱ Integration tests (1s) (exit code: -1)

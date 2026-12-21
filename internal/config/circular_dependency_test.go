@@ -174,6 +174,52 @@ commands:
 	})
 }
 
+func TestCircularDependencyPath(t *testing.T) {
+	tests := []struct {
+		name string
+		yaml string
+		path string
+	}{
+		{
+			name: "two groups",
+			yaml: `
+name: "Two groups"
+command_groups:
+  - name: "group_a"
+    commands:
+      - { type: "serial", name: "Reference B", command_group: "group_b" }
+  - name: "group_b"
+    commands:
+      - { type: "serial", name: "Reference A", command_group: "group_a" }
+commands:
+  - { type: "serial", name: "Start", command_group: "group_a" }
+`,
+			path: "circular dependency detected: group_a → group_b → group_a",
+		},
+		{
+			name: "self reference",
+			yaml: `
+name: "Self"
+command_groups:
+  - name: "self"
+    commands:
+      - { type: "serial", name: "Again", command_group: "self" }
+commands:
+  - { type: "serial", name: "Start", command_group: "self" }
+`,
+			path: "circular dependency detected: self → self",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := config.BuildFromYAML(context.Background(), testRegistry, []byte(tt.yaml))
+			require.Error(t, err)
+			assert.True(t, strings.HasSuffix(err.Error(), tt.path), "got %q", err.Error())
+		})
+	}
+}
+
 func TestConfigurationTimeout(t *testing.T) {
 	t.Run("configuration respects context cancellation", func(t *testing.T) {
 		yamlData := `

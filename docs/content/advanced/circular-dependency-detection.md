@@ -33,7 +33,7 @@ commands:
 ```
 
 ```text
-ERROR: failed to build config from file loop.yaml: invalid command group 'group_one': in command 0 of group group_one: in command 0 of group group_two: circular dependency detected: group_one → group_two → group_one → group_one
+ERROR: failed to build config from file loop.yaml: invalid command group 'group_one': in command 0 of group group_one: in command 0 of group group_two: circular dependency detected: group_one → group_two → group_one
 ```
 
 The error names each group and the index of the command in it (counting from 0) that leads to the next, and the path of the cycle.
@@ -53,7 +53,7 @@ command_groups:
 ```
 
 ```text
-ERROR: failed to build config from file self.yaml: invalid command group 'recursive_group': in command 1 of group recursive_group: circular dependency detected: recursive_group → recursive_group → recursive_group
+ERROR: failed to build config from file self.yaml: invalid command group 'recursive_group': in command 1 of group recursive_group: circular dependency detected: recursive_group → recursive_group
 ```
 
 Groups can still reference each other without a cycle, to any depth up to 100 nested references:

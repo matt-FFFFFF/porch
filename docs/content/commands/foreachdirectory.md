@@ -25,8 +25,6 @@ The `foreachdirectory` command finds the directories under its working directory
 - **`fail_fast`**: In `parallel` mode, when a directory fails, cancel the directories still running or waiting. Defaults to the `--fail-fast` flag.
 - The [common attributes](../): `working_directory`, `env`, `runs_on_condition`, `runs_on_exit_codes`, `if`, `timeout`, `id` and `depends_on`. `working_directory` is the directory to search. A `timeout` covers finding the directories and processing all of them.
 
-The JSON schema (`porch config schema`) lists `depth`, `include_hidden` and `working_directory_strategy` as required, so set them if your editor validates against it.
-
 ## Example
 
 ```yaml

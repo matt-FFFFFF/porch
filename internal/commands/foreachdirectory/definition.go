@@ -23,11 +23,11 @@ type Definition struct {
 	// Mode can be "parallel" or "serial"
 	Mode string `yaml:"mode" docdesc:"Execution mode: 'parallel' or 'serial'"`
 	// Depth specifies how deep to traverse directories
-	Depth int `yaml:"depth" docdesc:"Directory traversal depth (0 for unlimited)"`
+	Depth int `yaml:"depth,omitempty" docdesc:"Directory traversal depth (0, the default, for unlimited)"`
 	// IncludeHidden specifies whether to include hidden directories
-	IncludeHidden bool `yaml:"include_hidden" docdesc:"Whether to include hidden directories in traversal"`
-	// WorkingDirectoryStrategy can be "none", "item_relative", or "item_absolute"
-	WorkingDirectoryStrategy string `yaml:"working_directory_strategy" docdesc:"Strategy for setting working directory: 'none', 'item_relative', or 'item_absolute'"` //nolint:lll
+	IncludeHidden bool `yaml:"include_hidden,omitempty" docdesc:"Whether to include hidden directories in traversal (default false)"` //nolint:lll
+	// WorkingDirectoryStrategy can be "none" or "item_relative".
+	WorkingDirectoryStrategy string `yaml:"working_directory_strategy,omitempty" docdesc:"Strategy for setting the working directory of each item: 'none' (default) or 'item_relative'"` //nolint:lll
 	// Commands is a list of commands to run in each directory
 	Commands []any `yaml:"commands,omitempty" docdesc:"List of commands to execute in each directory"`
 	// CommandGroup is a reference to a named command group

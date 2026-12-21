@@ -138,13 +138,13 @@ func checkRun(ctx context.Context, cmd Runnable, prev CommandStatus, checkRunsOn
 	if checkRunsOn && (prog == nil || !prog.UsesStatusFunc()) {
 		switch cmd.ShouldRun(prev) {
 		case ShouldRunActionSkip:
-			r := skippedResult(ctx, cmd, ErrSkipIntentional)
-			reportSkipped(cmd, r, "Command skipped intentionally")
+			r := skippedResult(ctx, cmd, &reasonError{err: ErrSkipIntentional, reason: "Command skipped intentionally"})
+			reportSkipped(cmd, r, r.Error.Error())
 
 			return r
 		case ShouldRunActionError:
-			r := skippedResult(ctx, cmd, ErrSkipOnError)
-			reportSkipped(cmd, r, onErrorMsg)
+			r := skippedResult(ctx, cmd, &reasonError{err: ErrSkipOnError, reason: onErrorMsg})
+			reportSkipped(cmd, r, r.Error.Error())
 
 			return r
 		}
@@ -225,6 +225,18 @@ func skippedWithoutRunning(r *Result) bool {
 	return r.Status == ResultStatusSkipped &&
 		(errors.Is(r.Error, ErrSelfSkipped) || errors.Is(r.Error, ErrConditionFalse))
 }
+
+// reasonError is an error whose message is a reason given to the user, and which wraps a sentinel
+// error. A command skipped by runs_on_condition gets one, so its result gives the same reason as the
+// skipped progress event, and errors.Is still finds ErrSkipIntentional or ErrSkipOnError.
+type reasonError struct {
+	err    error
+	reason string
+}
+
+func (e *reasonError) Error() string { return e.reason }
+
+func (e *reasonError) Unwrap() error { return e.err }
 
 func skippedResult(ctx context.Context, cmd Runnable, err error) *Result {
 	return &Result{

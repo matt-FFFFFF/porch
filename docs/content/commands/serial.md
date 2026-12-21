@@ -1,37 +1,41 @@
 +++
 title = "Serial Command"
-weight = 3
+weight = 4
 +++
 
-The `serial` command executes a list of commands sequentially, where each command waits for the previous one to complete before starting.
+The `serial` command runs its commands one after another, in the order they are listed. Each command starts when the one before it has finished, and whether it runs depends on that command's result.
+
+The top-level `commands` of a configuration run as a serial batch, unless one of them uses `depends_on`.
 
 ## Attributes
 
 ### Required
 
-- **`type: "serial"`**: Identifies this as a serial batch command
-- **`name`**: Descriptive name for the command batch
+- **`type: "serial"`**
+- **`name`**: Name of the batch
 
 ### Optional
 
-- **`working_directory`**: Directory inherited by all child commands
-- **`env`**: Environment variables inherited by all child commands
-- **`runs_on_condition`**: When to run (`success`, `error`, `always`, `exit-codes`)
-- **`runs_on_exit_codes`**: Specific exit codes that trigger execution
-- **`commands`**: List of commands to execute (either this or `command_group`)
-- **`command_group`**: Reference to a named command group (either this or `commands`)
+- **`commands`**: The commands to run.
+- **`command_group`**: YAML only. The name of a command group to run, instead of `commands`. Setting both is an error.
+- The [common attributes](../): `working_directory`, `env`, `runs_on_condition`, `runs_on_exit_codes`, `if`, `timeout`, `id` and `depends_on`. A `timeout` covers the whole batch.
 
-## Basic Example
+The commands in a serial batch can't use `depends_on`. To use dependencies inside a serial batch, put a [`graph`](../graph/) in it.
+
+## Example
 
 ```yaml
 name: "Build Pipeline"
 commands:
   - type: "serial"
     name: "Build Steps"
+    working_directory: "./app"
+    env:
+      NODE_ENV: "production"
     commands:
       - type: "shell"
         name: "Install Dependencies"
-        command_line: "npm install"
+        command_line: "npm ci"
 
       - type: "shell"
         name: "Build"
@@ -39,64 +43,24 @@ commands:
 
       - type: "shell"
         name: "Test"
+        working_directory: "tests" # runs in ./app/tests
         command_line: "npm test"
 ```
 
-## Execution Flow
+The children inherit the batch's working directory and `env`. A relative `working_directory` on a child is resolved against the batch's. See [Path Inheritance](../../basics/path-inheritance/).
 
-In serial execution:
+## How a Serial Batch Runs
 
-1. Commands execute in the order defined
-2. Each command waits for the previous to complete
-3. If a command fails, subsequent commands are skipped (unless they have `runs_on_condition: "error"` or `runs_on_condition: "always"`)
-4. Skip codes propagate through the serial batch
+1. The commands run in order.
+2. Before each command starts, its `runs_on_condition` is checked against the result of the command before it. With the default, `success`, a command is skipped when the one before it failed. A skipped command doesn't change what the next command sees, so one failure skips every later command that uses `success`.
+3. A command whose exit code is in its `skip_exit_codes` skips the later commands that use `success` or `error`. The batch still succeeds.
+4. Each command sees the outputs and environment variables that the commands before it exported. See [Passing Data Between Commands](../../basics/data-flow/).
+5. After a [`copycwdtotemp`](../copycwdtotemp/) command, the rest of the batch runs in the temporary copy.
+6. The batch fails if any of its commands failed.
 
-```yaml
-- type: "serial"
-  name: "Sequential Tasks"
-  commands:
-    - type: "shell"
-      name: "Task 1"
-      command_line: "task1.sh"
-      # Runs first
-
-    - type: "shell"
-      name: "Task 2"
-      command_line: "task2.sh"
-      # Runs after Task 1 completes
-
-    - type: "shell"
-      name: "Task 3"
-      command_line: "task3.sh"
-      # Runs after Task 2 completes
-```
-
-## Environment and Working Directory Inheritance
-
-Child commands inherit environment variables and working directory:
-
-```yaml
-- type: "serial"
-  name: "Build Process"
-  working_directory: "./app"
-  env:
-    BUILD_MODE: "production"
-  commands:
-    - type: "shell"
-      name: "Build"
-      command_line: "make build"
-      # Runs in ./app with BUILD_MODE=production
-
-    - type: "shell"
-      name: "Test"
-      working_directory: "tests"
-      command_line: "make test"
-      # Runs in ./app/tests with BUILD_MODE=production
-```
+When the batch is stopped (a `timeout`, `fail_fast` elsewhere, or Ctrl-C), the commands that haven't started are recorded as not run, including those with `runs_on_condition: always`.
 
 ## Error Handling
-
-Use conditional execution for error handling:
 
 ```yaml
 - type: "serial"
@@ -108,25 +72,22 @@ Use conditional execution for error handling:
 
     - type: "shell"
       name: "Test"
-      command_line: "make test"
-      # Skipped if Build fails
+      command_line: "make test" # skipped if Build fails
 
     - type: "shell"
       name: "Cleanup on Error"
       command_line: "make clean"
-      runs_on_condition: "error"
-      # Only runs if Build or Test fails
+      runs_on_condition: "error" # runs if Test failed, or if Build failed and Test was skipped
 
     - type: "shell"
       name: "Always Notify"
-      command_line: "notify.sh"
+      command_line: "./notify.sh"
       runs_on_condition: "always"
-      # Always runs
 ```
 
-## Nested Batches
+An `if` expression that calls `failure()`, `success()`, `cancelled()` or `always()` replaces `runs_on_condition` and looks at the whole run, not only the previous command. See [Flow Control](../../basics/flow-control/).
 
-Serial batches can contain other batches:
+## Nested Batches
 
 ```yaml
 - type: "serial"
@@ -134,27 +95,22 @@ Serial batches can contain other batches:
   commands:
     - type: "shell"
       name: "Setup"
-      command_line: "setup.sh"
+      command_line: "./setup.sh"
 
     - type: "parallel"
       name: "Quality Checks"
       commands:
-        - type: "shell"
-          name: "Tests"
-          command_line: "make test"
-        - type: "shell"
-          name: "Lint"
-          command_line: "make lint"
+        - { type: "shell", name: "Tests", command_line: "make test" }
+        - { type: "shell", name: "Lint", command_line: "make lint" }
 
     - type: "shell"
       name: "Deploy"
-      command_line: "deploy.sh"
-      runs_on_condition: "success"
+      command_line: "./deploy.sh" # runs only if every check passed
 ```
 
-## Using Command Groups
+## Command Groups
 
-Reference reusable command groups:
+In YAML, a named group of commands can be reused with `command_group`:
 
 ```yaml
 name: "Workflow with Command Groups"
@@ -162,12 +118,8 @@ name: "Workflow with Command Groups"
 command_groups:
   - name: "build-steps"
     commands:
-      - type: "shell"
-        name: "Install"
-        command_line: "npm install"
-      - type: "shell"
-        name: "Build"
-        command_line: "npm run build"
+      - { type: "shell", name: "Install", command_line: "npm ci" }
+      - { type: "shell", name: "Build", command_line: "npm run build" }
 
 commands:
   - type: "serial"
@@ -175,39 +127,31 @@ commands:
     command_group: "build-steps"
 ```
 
-## Best Practices
-
-1. **Group related tasks**: Use serial for tasks that must run in order
-2. **Handle errors**: Add error handlers with `runs_on_condition: "error"`
-3. **Use always for cleanup**: Ensure cleanup runs with `runs_on_condition: "always"`
-4. **Set common env at batch level**: Inherit environment variables to child commands
-5. **Use descriptive names**: Name each step clearly for better visibility
-
-## Related
-
-- [Parallel Command](parallel/) - Execute commands concurrently
-- [Flow Control](../basics/flow-control/) - Conditional execution and error handling
-- [Path Inheritance](../basics/path-inheritance/) - Working directory resolution
-
 ## HCL
 
-In an HCL configuration, use a `command` block inside a `workflow` block. Nested commands are nested `command` blocks. See [HCL Configuration](../../basics/hcl/).
+In an HCL configuration, the commands of a batch are nested `command` blocks. Command groups are not available in HCL. See [HCL Configuration](../../basics/hcl/).
 
 ```hcl
 command {
   type = "serial"
-  name = "example-serial-command"
+  name = "Build Steps"
 
   command {
     type         = "shell"
-    name         = "first-command"
-    command_line = "echo 'First command'"
+    name         = "Install Dependencies"
+    command_line = "npm ci"
   }
 
   command {
     type         = "shell"
-    name         = "second-command"
-    command_line = "echo 'Second command'"
+    name         = "Build"
+    command_line = "npm run build"
   }
 }
 ```
+
+## Related
+
+- [Parallel Command](../parallel/): run commands at the same time
+- [Graph Command](../graph/): run commands as a dependency graph
+- [Flow Control](../../basics/flow-control/): run conditions and error handling

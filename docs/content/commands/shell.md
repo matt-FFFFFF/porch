@@ -3,66 +3,59 @@ title = "Shell Command"
 weight = 1
 +++
 
-The `shell` command executes shell commands with full environment control and configurable exit code handling.
+The `shell` command runs a command line through the shell and records its exit code, stdout and stderr.
+
+On macOS and Linux porch runs `$SHELL -c '<command_line>'`, or `/bin/sh -c` when `SHELL` is not set. On Windows it runs `cmd.exe /C <command_line>`. Use syntax that the shell on the machine running porch understands.
 
 ## Attributes
 
 ### Required
 
-- **`type: "shell"`**: Identifies this as a shell command
-- **`name`**: Descriptive name for the command
-- **`command_line`**: The shell command to execute
+- **`type: "shell"`**
+- **`name`**: Name of the command
+- **`command_line`**: The command line to run
 
 ### Optional
 
-- **`working_directory`**: Directory to execute the command in (inherits from parent if not specified)
-- **`env`**: Environment variables as key-value pairs
-- **`runs_on_condition`**: When to run (`success`, `error`, `always`, `exit-codes`)
-- **`if`**: Expression that must be true for the command to run, see [Flow Control]({{% relref "basics/flow-control" %}})
-- **`runs_on_exit_codes`**: Specific exit codes that trigger execution
-- **`success_exit_codes`**: Exit codes indicating success (defaults to `[0]`)
-- **`skip_exit_codes`**: Exit codes that skip remaining commands
-- **`output_file`**: File to write the command's full stdout and stderr to. A relative path is resolved against `--log-dir` if set, otherwise against the directory porch runs in. See [Output Control](../../output/#log-files)
+- **`success_exit_codes`**: Exit codes that mean success. Defaults to `[0]`. Setting it replaces the default, so include `0` if it should still count as success.
+- **`skip_exit_codes`**: Exit codes that mean "skip the rest of this batch", see [Exit Codes](#exit-codes).
+- **`output_file`**: File to write the command's full stdout and stderr to. A relative path is resolved against `--log-dir` if it is set, otherwise against the directory porch runs in. See [Log Files](../../output/#log-files).
+- The [common attributes](../): `working_directory`, `env`, `runs_on_condition`, `runs_on_exit_codes`, `if`, `timeout`, `id` and `depends_on`.
 
-## Basic Example
+## Example
 
 ```yaml
-name: "Simple Build"
-commands:
-  - type: "shell"
-    name: "Build Application"
-    command_line: "go build -o app ."
-```
-
-## Complete Example
-
-```yaml
-name: "Advanced Shell Command"
+name: "Build"
 commands:
   - type: "shell"
     name: "Build Go Application"
     command_line: "go build -ldflags='-s -w' -o dist/app ."
-    working_directory: "/path/to/project"
+    working_directory: "./src"
+    timeout: "10m"
     env:
       CGO_ENABLED: "0"
       GOOS: "linux"
       GOARCH: "amd64"
-    success_exit_codes: [0]
-    skip_exit_codes: [2]
-    runs_on_condition: "success"
 ```
 
-## Environment Variables
-
-Environment variables are inherited from:
-
-1. The system environment
-2. Parent command's environment
-3. The command's own `env` settings (takes precedence)
+Use a YAML block scalar for a multi-line script:
 
 ```yaml
-env:
-  GLOBAL_VAR: "global"
+- type: "shell"
+  name: "Build and Test"
+  command_line: |
+    set -e
+    npm ci
+    npm run build
+    npm test
+```
+
+## Environment
+
+A command gets porch's own environment, then the variables that earlier commands exported through `PORCH_ENV`, then the `env` of the batches it is in, then its own `env`. Later entries win.
+
+```yaml
+name: "Release"
 commands:
   - type: "serial"
     name: "Build Process"
@@ -74,171 +67,62 @@ commands:
         command_line: "make build"
         env:
           OPTIMIZATION: "O3"
-        # This command sees: GLOBAL_VAR, BUILD_TYPE, and OPTIMIZATION
+        # Sees BUILD_TYPE and OPTIMIZATION, and porch's own environment
 ```
 
-## Exit Code Handling
+A shell command can pass outputs, environment variables and `PATH` entries to later commands by writing to `$PORCH_OUTPUT`, `$PORCH_ENV` and `$PORCH_PATH` (macOS and Linux). See [Passing Data Between Commands](../../basics/data-flow/).
 
-### Success Codes
+## Exit Codes
 
-Define which exit codes indicate success:
+- An exit code in `success_exit_codes` is a success.
+- An exit code in `skip_exit_codes` is a success that skips the rest of the batch: in a serial batch, the commands after it are skipped unless their `runs_on_condition` is `always` (or `exit-codes` with that code). The batch itself succeeds, and the commands after the batch run as usual. In a parallel batch the other commands are not affected.
+- Exit code `78` skips only this command: it is recorded as skipped and the rest of the batch runs as if it had not run. `success_exit_codes` and `skip_exit_codes` take precedence if they list `78`.
+- Any other exit code is a failure.
 
 ```yaml
 - type: "shell"
   name: "Tolerant Lint"
   command_line: "golangci-lint run"
   success_exit_codes: [0, 1]
-  # Exit codes 0 and 1 are both considered successful
-```
 
-### Skip Codes
-
-Exit codes that skip remaining commands in the batch:
-
-```yaml
 - type: "shell"
-  name: "Check for Skip Condition"
+  name: "Check Deploy Key"
   command_line: |
     if [ -z "$DEPLOY_KEY" ]; then
-      echo "DEPLOY_KEY not set. Skipping deployment." 1>&2
+      echo "DEPLOY_KEY not set, skipping deployment" >&2
       exit 99
     fi
   skip_exit_codes: [99]
-```
-
-## Using Redirection
-
-Porch captures stdout and stderr automatically. Use redirection to control output:
-
-```yaml
-# Output to stderr
-- type: "shell"
-  name: "Warning Message"
-  command_line: "echo 'Warning: Low disk space' 1>&2"
-
-# Conditional output to stderr with skip
-- type: "shell"
-  name: "Check Prerequisites"
-  command_line: |
-    if [ -z "$FOO" ]; then
-      echo "FOO is not set. Skipping" 1>&2
-      exit 99
-    fi
-  skip_exit_codes: [99]
-```
-
-By default, stderr is displayed in results if the step fails or returns a skippable exit code.
-
-## Multi-line Commands
-
-Use YAML multi-line strings for complex commands:
-
-```yaml
-- type: "shell"
-  name: "Complex Build Script"
-  command_line: |
-    set -e
-    echo "Starting build..."
-    npm install
-    npm run lint
-    npm run build
-    npm run test
-    echo "Build completed successfully"
-```
-
-## Conditional Execution
-
-Run commands based on previous results:
-
-```yaml
-commands:
-  - type: "shell"
-    name: "Build"
-    command_line: "make build"
-
-  - type: "shell"
-    name: "Deploy on Success"
-    command_line: "./deploy.sh"
-    runs_on_condition: "success"
-
-  - type: "shell"
-    name: "Cleanup on Error"
-    command_line: "make clean"
-    runs_on_condition: "error"
-
-  - type: "shell"
-    name: "Always Send Notification"
-    command_line: "notify.sh"
-    runs_on_condition: "always"
-```
-
-## Common Patterns
-
-### Build with Environment Variables
-
-```yaml
-- type: "shell"
-  name: "Cross-Platform Build"
-  command_line: "go build -o dist/app-$GOOS-$GOARCH"
-  env:
-    CGO_ENABLED: "0"
-    GOOS: "linux"
-    GOARCH: "amd64"
-```
-
-### Script Execution
-
-```yaml
-- type: "shell"
-  name: "Run Deployment Script"
-  command_line: "./scripts/deploy.sh production"
-  working_directory: "/app"
-```
-
-### Pipeline with Skip
-
-```yaml
-- type: "shell"
-  name: "Check Condition"
-  command_line: |
-    if [ "$SKIP_TESTS" == "true" ]; then
-      echo "Tests skipped by user" 1>&2
-      exit 100
-    fi
-  skip_exit_codes: [100]
 
 - type: "shell"
-  name: "Run Tests"
-  command_line: "npm test"
-  # Skipped if previous command exits with 100
+  name: "Deploy"
+  command_line: "./deploy.sh" # skipped if the check exits with 99
 ```
 
-## Best Practices
-
-1. **Use explicit exit codes**: Define `success_exit_codes` for commands with non-standard success codes
-2. **Set working directory**: Use `working_directory` instead of `cd` in commands
-3. **Use environment variables**: Prefer `env` over hardcoded values
-4. **Redirect important messages**: Send warnings and skip messages to stderr
-5. **Use multi-line for complex scripts**: Makes commands more readable
-6. **Handle errors gracefully**: Use `skip_exit_codes` for optional steps
-
-## Related
-
-- [Flow Control](../basics/flow-control/) - Learn about skip codes and conditional execution
-- [Path Inheritance](../basics/path-inheritance/) - Understand how working directories are resolved
-- [Serial Command](serial/) - Execute shell commands sequentially
-- [Parallel Command](parallel/) - Execute shell commands concurrently
+Write the reason for a skip to stderr, so it appears in the results. See [Flow Control](../../basics/flow-control/) for run conditions, `if` expressions and skip codes, and [Output Control](../../output/) for which output porch shows.
 
 ## HCL
 
-In an HCL configuration, use a `command` block inside a `workflow` block. Nested commands are nested `command` blocks. See [HCL Configuration](../../basics/hcl/).
+In an HCL configuration, a shell command is a `command` block inside a `workflow` block. See [HCL Configuration](../../basics/hcl/).
 
 ```hcl
 command {
   type               = "shell"
-  name               = "example-shell-command"
-  command_line       = "echo 'Hello, World!'"
-  skip_exit_codes    = [2]
+  name               = "Build"
+  command_line       = "go build -o dist/app ."
+  working_directory  = "./src"
+  timeout            = "10m"
   success_exit_codes = [0]
+  skip_exit_codes    = [99]
+  env = {
+    CGO_ENABLED = "0"
+  }
 }
 ```
+
+## Related
+
+- [Flow Control](../../basics/flow-control/): run conditions, `if` expressions and skip codes
+- [Passing Data Between Commands](../../basics/data-flow/): `PORCH_OUTPUT`, `PORCH_ENV` and `PORCH_PATH`
+- [Path Inheritance](../../basics/path-inheritance/): how working directories are resolved
+- [PowerShell Command](../pwsh/): run PowerShell scripts

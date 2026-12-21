@@ -47,7 +47,7 @@ var (
 	ErrInvalidForEachMode = errors.New("invalid foreach mode specified, must be 'serial' or 'parallel'")
 	// ErrInvalidCwdStrategy is returned when an invalid cwd strategy is specified.
 	ErrInvalidCwdStrategy = errors.New(
-		"invalid cwd strategy specified, must be 'none', 'item_relative', or 'item_absolute'",
+		"invalid cwd strategy specified, must be 'none' or 'item_relative'",
 	)
 )
 

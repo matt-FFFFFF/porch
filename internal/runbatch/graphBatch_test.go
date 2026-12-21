@@ -190,6 +190,8 @@ func TestGraphBatch_FailedDependency(t *testing.T) {
 	b := resultByLabel(t, res[0].Children, "b")
 	assert.Equal(t, ResultStatusSkipped, b.Status)
 	require.ErrorIs(t, b.Error, ErrSkipOnError)
+	assert.Equal(t, "Command skipped because of the result of its dependencies", b.Error.Error(),
+		"the result gives the same reason as the skipped event")
 
 	c := resultByLabel(t, res[0].Children, "c")
 	assert.Equal(t, ResultStatusSkipped, c.Status, "the skip passes down the chain")

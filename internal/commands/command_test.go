@@ -49,6 +49,12 @@ func TestNewErrCommandCreate(t *testing.T) {
 		assert.Equal(t, `failed to create command "shell-command"`, err.Error())
 	})
 
+	t.Run("includes the details in the message", func(t *testing.T) {
+		err := NewErrCommandCreateWithDetails("copycwdtotemp", "only allowed in a serial batch")
+
+		assert.Equal(t, `failed to create command "copycwdtotemp": only allowed in a serial batch`, err.Error())
+	})
+
 	t.Run("creates ErrCommandCreate with empty name", func(t *testing.T) {
 		err := NewErrCommandCreate("")
 

@@ -236,6 +236,36 @@ func TestResult_GobEncodeDecodeWithChildren(t *testing.T) {
 	assert.Equal(t, expectedGrandchildMsg, actualGrandchildMsg, "Grandchild Error mismatch")
 }
 
+func TestResult_GobDecodeKeepsSentinelErrors(t *testing.T) {
+	for _, sentinel := range []error{ErrResultChildrenHasError, ErrSkipIntentional, ErrSkipOnError} {
+		encoded, err := (&Result{Label: "batch", Error: sentinel}).GobEncode()
+		require.NoError(t, err)
+
+		var decoded Result
+
+		require.NoError(t, decoded.GobDecode(encoded))
+		require.ErrorIs(t, decoded.Error, sentinel)
+	}
+}
+
+func TestResult_GobDecodeKeepsWrappedSentinelErrors(t *testing.T) {
+	skipped := &Result{
+		Label:  "after",
+		Status: ResultStatusSkipped,
+		Error:  &reasonError{err: ErrSkipOnError, reason: "Command skipped due to previous error"},
+	}
+
+	encoded, err := skipped.GobEncode()
+	require.NoError(t, err)
+
+	var decoded Result
+
+	require.NoError(t, decoded.GobDecode(encoded))
+	require.ErrorIs(t, decoded.Error, ErrSkipOnError)
+	assert.Equal(t, "Command skipped due to previous error", decoded.Error.Error())
+	assert.NotErrorIs(t, decoded.Error, ErrSkipIntentional)
+}
+
 func TestResult_GobEncodeError(t *testing.T) {
 	// Test with an error type that can't be encoded
 	// Note: Most standard error types should work, but this tests error handling

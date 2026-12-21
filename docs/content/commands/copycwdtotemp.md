@@ -1,276 +1,133 @@
 +++
 title = "Copy to Temp Command"
-weight = 7
+weight = 8
 +++
 
-The `copycwdtotemp` command copies the current working directory to a temporary location for isolated execution. This is useful for testing, building, or any operations that should not affect the source directory.
+The `copycwdtotemp` command copies its working directory to a new temporary directory. The commands after it in the same batch then run in the copy, so they can change files, build or run destructive tests without touching the original.
 
 ## Attributes
 
 ### Required
 
-- **`type: "copycwdtotemp"`**: Identifies this as a copy to temp command
-- **`name`**: Descriptive name for the command
+- **`type: "copycwdtotemp"`**
+- **`name`**: Name of the command
 
 ### Optional
 
-- **`working_directory`**: Directory to copy (defaults to current working directory)
-- **`env`**: Environment variables
-- **`runs_on_condition`**: When to run (`success`, `error`, `always`, `exit-codes`)
-- **`runs_on_exit_codes`**: Specific exit codes that trigger execution
+- The [common attributes](../): `working_directory`, `env`, `runs_on_condition`, `runs_on_exit_codes`, `if`, `timeout` and `id`. `working_directory` is the directory to copy; it defaults to the batch's working directory.
 
-## Basic Example
+## Where It Can Be Used
 
-```yaml
-name: "Isolated Build"
-commands:
-  - type: "copycwdtotemp"
-    name: "Create Isolated Environment"
-    working_directory: "."
-```
+The commands after a `copycwdtotemp` must run in a known order, so it must be a direct child of:
+
+- a [`serial`](../serial/) batch,
+- a [`foreachdirectory`](../foreachdirectory/) command, where each item gets its own copy, or
+- the top level of a configuration (or of an HCL `workflow`), as long as no top-level command uses `depends_on`.
+
+Anywhere else, such as in a `parallel` or `graph` command, porch reports an error when it loads the configuration. To run a parallel batch or a graph in a copy, put it after the `copycwdtotemp` in a serial batch.
 
 ## How It Works
 
-When `copycwdtotemp` executes:
+1. Porch creates a directory named `porch_` followed by 8 random characters in the system temporary directory (`$TMPDIR` on macOS and Linux, or `/tmp` when it is not set; `%TMP%` or `%TEMP%` on Windows).
+2. It copies everything in the working directory into it, including hidden files and directories. File permissions are kept, and symbolic links are copied as links.
+3. The rest of the batch runs in the copy. A relative `working_directory` on a later command is resolved against the copy; an absolute one is used as it is.
 
-1. Creates a new temporary directory
-2. Copies all contents from the working directory to the temp directory
-3. Sets the working directory to the absolute path of the temp directory
-4. Subsequent commands inherit this temp directory path
+The change of directory stays inside the batch: the commands after the batch run in the original directory. `porch plan` shows the working directory of the commands after a `copycwdtotemp` as known after apply.
 
-The temp directory is automatically cleaned up when the workflow completes.
+Porch does not delete the copy when the run ends.
 
-## Complete Example
+## Example
 
 ```yaml
 name: "Isolated Testing"
-description: "Run tests in isolated temporary directory"
 commands:
   - type: "serial"
-    name: "Isolated Test Workflow"
+    name: "Test in a Copy"
     commands:
       - type: "copycwdtotemp"
-        name: "Copy to Temp Directory"
-        working_directory: "./src"
-        # Copies ./src to /tmp/porch-12345/src
+        name: "Copy Source"
+        working_directory: "./src" # copies ./src
 
       - type: "shell"
-        name: "Modify Files Safely"
-        command_line: "echo 'test content' > test.txt"
-        # Runs in temp directory, doesn't affect source
+        name: "Generate Fixtures"
+        command_line: "./generate-fixtures.sh" # writes into the copy
 
+      - type: "parallel"
+        name: "Tests"
+        commands:
+          - { type: "shell", name: "Unit", command_line: "go test ./..." }
+          - { type: "shell", name: "Race", command_line: "go test -race ./..." }
+
+  - type: "shell"
+    name: "Report"
+    command_line: "pwd" # runs in the original directory
+```
+
+## Getting Files Out of the Copy
+
+To use files built in the copy after the batch, export the copy's path through `PORCH_ENV` (macOS and Linux), and copy the files out:
+
+```yaml
+name: "Build in a Copy"
+commands:
+  - type: "serial"
+    name: "Build"
+    commands:
+      - { type: "copycwdtotemp", name: "Copy" }
       - type: "shell"
-        name: "Run Tests"
-        command_line: "go test ./..."
-        # Tests run in isolated environment
-
-      - type: "shell"
-        name: "Generate Report"
-        command_line: "go test -json ./... > test-results.json"
-        # Results saved in temp directory
-```
-
-## Use Cases
-
-### 1. Isolated Testing
-
-Test without affecting source files:
-
-```yaml
-commands:
-  - type: "copycwdtotemp"
-    name: "Create Test Environment"
+        name: "Make"
+        command_line: |
+          make build && echo "BUILD_DIR=$PWD" >> "$PORCH_ENV"
 
   - type: "shell"
-    name: "Run Destructive Tests"
-    command_line: "npm test -- --coverage"
-    # Coverage files and test artifacts don't pollute source
+    name: "Collect and Clean Up"
+    command_line: 'mkdir -p ./dist && cp -R "$BUILD_DIR/dist/." ./dist/ && rm -rf "$BUILD_DIR"'
 ```
 
-### 2. Clean Builds
+See [Passing Data Between Commands](../../basics/data-flow/).
 
-Build in a clean environment:
+## With ForEach Directory
 
-```yaml
-commands:
-  - type: "copycwdtotemp"
-    name: "Create Build Environment"
-    working_directory: "."
-
-  - type: "shell"
-    name: "Clean Build"
-    command_line: "make clean && make build"
-    # Build artifacts stay in temp directory
-```
-
-### 3. Temporary Modifications
-
-Make temporary changes safely:
-
-```yaml
-commands:
-  - type: "copycwdtotemp"
-    name: "Create Temp Copy"
-
-  - type: "shell"
-    name: "Modify Configuration"
-    command_line: "sed -i 's/debug=true/debug=false/' config.yaml"
-    # Original config.yaml is unchanged
-
-  - type: "shell"
-    name: "Test Production Config"
-    command_line: "npm test"
-```
-
-### 4. Package Generation
-
-Create distribution packages:
-
-```yaml
-commands:
-  - type: "copycwdtotemp"
-    name: "Prepare Package Directory"
-    working_directory: "./dist"
-
-  - type: "shell"
-    name: "Remove Dev Files"
-    command_line: "rm -rf *.map *.test.js"
-
-  - type: "shell"
-    name: "Create Archive"
-    command_line: "tar -czf ../package.tar.gz ."
-```
-
-## Working with Multiple Steps
-
-The temp directory path persists for subsequent commands:
-
-```yaml
-- type: "serial"
-  name: "Multi-Step Temp Workflow"
-  commands:
-    - type: "copycwdtotemp"
-      name: "Step 1: Copy to Temp"
-      # Sets cwd to /tmp/porch-xyz/
-
-    - type: "shell"
-      name: "Step 2: Build"
-      command_line: "make build"
-      # Runs in /tmp/porch-xyz/
-
-    - type: "shell"
-      name: "Step 3: Test"
-      command_line: "make test"
-      # Runs in /tmp/porch-xyz/
-
-    - type: "shell"
-      name: "Step 4: Package"
-      command_line: "tar -czf output.tar.gz ."
-      # Runs in /tmp/porch-xyz/
-```
-
-## Path Inheritance
-
-`copycwdtotemp` sets an **absolute path** to the temp directory, breaking path inheritance:
-
-```yaml
-- type: "serial"
-  name: "Temp and Regular Mix"
-  working_directory: "./project"
-  commands:
-    - type: "shell"
-      name: "Before Temp"
-      command_line: "pwd"
-      # Prints: ./project
-
-    - type: "copycwdtotemp"
-      name: "Copy to Temp"
-      # Sets absolute path: /tmp/porch-abc123/
-
-    - type: "shell"
-      name: "In Temp"
-      command_line: "pwd"
-      # Prints: /tmp/porch-abc123/
-
-    - type: "shell"
-      name: "Back to Project"
-      working_directory: "/original/project/path"
-      command_line: "pwd"
-      # Prints: /original/project/path
-```
-
-## Combining with ForEach Directory
+In a `foreachdirectory`, each item copies its own working directory:
 
 ```yaml
 - type: "foreachdirectory"
   name: "Test Each Module in Isolation"
   working_directory: "./modules"
-  mode: "serial"
+  mode: "parallel"
   depth: 1
-  include_hidden: false
   working_directory_strategy: "item_relative"
   commands:
     - type: "copycwdtotemp"
-      name: "Copy Module to Temp"
-      # Each module gets its own temp directory
+      name: "Copy Module" # copies ./modules/<item>
 
     - type: "shell"
-      name: "Run Module Tests"
-      command_line: "npm test"
-      # Tests run in isolated temp copy
+      name: "Test"
+      command_line: "npm test" # runs in the module's copy
 ```
 
-## Best Practices
+## HCL
 
-1. **Use for isolation**: When you need to modify files without affecting source
-2. **Clean builds**: Ensure builds start from a clean state
-3. **Testing**: Run destructive tests without risk
-4. **Temporary modifications**: Make config changes for testing
-5. **Remember it's temporary**: Files in temp directory are lost after workflow
+```hcl
+command {
+  type = "serial"
+  name = "Test in a Copy"
 
-## Limitations
+  command {
+    type              = "copycwdtotemp"
+    name              = "Copy Source"
+    working_directory = "./src"
+  }
 
-1. **Temporary files are deleted**: Results are lost unless copied out
-2. **Disk space**: Copying large directories uses disk space
-3. **Performance**: Copying takes time for large directories
-4. **Absolute path**: Sets absolute path, breaking relative path inheritance
-
-## Saving Results
-
-To save results from temp directory, copy them back:
-
-```yaml
-- type: "serial"
-  name: "Build and Save"
-  commands:
-    - type: "copycwdtotemp"
-      name: "Copy to Temp"
-      working_directory: "."
-
-    - type: "shell"
-      name: "Build"
-      command_line: "make build"
-
-    - type: "shell"
-      name: "Copy Results Back"
-      working_directory: "/original/path/dist"
-      command_line: "cp /tmp/porch-*/build/* ."
-      # Copy build artifacts back to original location
+  command {
+    type         = "shell"
+    name         = "Test"
+    command_line = "go test ./..."
+  }
+}
 ```
 
 ## Related
 
-- [Path Inheritance](../basics/path-inheritance/) - How working directories work
-- [Serial Command](serial/) - Sequential execution
-- [Shell Command](shell/) - Execute shell commands
-
-## HCL
-
-In an HCL configuration, use a `command` block inside a `workflow` block. Nested commands are nested `command` blocks. See [HCL Configuration](../../basics/hcl/).
-
-```hcl
-command {
-  type = "copycwdtotemp"
-  name = "example-copy-cwd-to-temp"
-}
-```
+- [Path Inheritance](../../basics/path-inheritance/): how working directories are resolved
+- [Serial Command](../serial/): run commands one after another

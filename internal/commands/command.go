@@ -61,6 +61,10 @@ type ErrCommandCreate struct {
 
 // Error implements the error interface for ErrCommandCreate.
 func (e *ErrCommandCreate) Error() string {
+	if e.details != "" {
+		return fmt.Sprintf("failed to create command %q: %s", e.cmdName, e.details)
+	}
+
 	return fmt.Sprintf("failed to create command %q", e.cmdName)
 }
 

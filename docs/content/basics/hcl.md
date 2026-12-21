@@ -65,7 +65,22 @@ A workflow can also set `mask = ["NAME", ...]`, the HCL form of the YAML `mask` 
 
 If a configuration has several workflows, they run one after another in order of their labels (`workflow "<label>"`).
 
-Run `porch config <command> --hcl` to print an HCL example for any command type.
+A workflow can also take `for_each`, to make one workflow for each element of a map or set. Inside it, `each.key` and `each.value` hold the current element. The workflows it makes run in order of their keys:
+
+```hcl
+workflow "deploy" {
+  for_each = toset(["staging", "production"])
+  name     = "Deploy ${each.value}"
+
+  command {
+    type         = "shell"
+    name         = "Deploy"
+    command_line = "./deploy.sh ${each.value}"
+  }
+}
+```
+
+Run `porch config <type> --hcl` to print an HCL example for any command type.
 
 ## Variables and locals
 

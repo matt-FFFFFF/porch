@@ -55,6 +55,8 @@ type gobResult struct {
 	Duration   time.Duration `json:"duration,omitempty"`
 	// Outputs, added after the timing fields.
 	Outputs map[string]string `json:"outputs,omitempty"`
+	// ErrorKind names the sentinel error the error wraps, so decoding keeps errors.Is working.
+	ErrorKind string `json:"error_kind,omitempty"`
 }
 
 // Result represents the outcome of running a command or batch.
@@ -183,6 +185,7 @@ func (r *Result) GobEncode() ([]byte, error) {
 	if r.Error != nil {
 		gr.HasError = true
 		gr.ErrorMsg = r.Error.Error()
+		gr.ErrorKind = errorKind(r.Error)
 	}
 
 	var buf bytes.Buffer
@@ -224,10 +227,49 @@ func (r *Result) GobDecode(data []byte) error {
 
 	// Convert error message back to error
 	if gr.HasError {
-		r.Error = errors.New(gr.ErrorMsg) //nolint:err113
+		r.Error = decodeError(gr.ErrorKind, gr.ErrorMsg)
 	}
 
 	return nil
+}
+
+// sentinelErrors are the errors whose identity a decoded result keeps, so errors.Is works on results
+// read back from the binary format. The kinds are written to the file, so they must not change.
+var sentinelErrors = []struct {
+	kind string
+	err  error
+}{
+	{"children_have_errors", ErrResultChildrenHasError},
+	{"skip_intentional", ErrSkipIntentional},
+	{"skip_on_error", ErrSkipOnError},
+}
+
+// errorKind returns the kind of the sentinel error err wraps, or "" when it wraps none.
+func errorKind(err error) string {
+	for _, s := range sentinelErrors {
+		if errors.Is(err, s.err) {
+			return s.kind
+		}
+	}
+
+	return ""
+}
+
+// decodeError returns the error of a decoded result. When kind names a sentinel error, the error is
+// that sentinel, or wraps it when the message differs. A result saved without a kind gets the
+// sentinel whose message matches, or a new error with the message.
+func decodeError(kind, msg string) error {
+	for _, s := range sentinelErrors {
+		if kind == s.kind || (kind == "" && msg == s.err.Error()) {
+			if msg == s.err.Error() {
+				return s.err
+			}
+
+			return &reasonError{err: s.err, reason: msg}
+		}
+	}
+
+	return errors.New(msg) //nolint:err113
 }
 
 // statusSeverity orders statuses from least to most severe, to find the overall status of several results.

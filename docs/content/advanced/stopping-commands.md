@@ -3,9 +3,11 @@ title = "Timeouts and Cancellation"
 weight = 3
 +++
 
-Porch can stop commands before they finish: when a `timeout` expires, when a `fail_fast` parallel batch has a failing child, or when you press Ctrl-C. This page describes how commands are stopped and how the result is reported.
+Porch can stop commands before they finish: when a `timeout` expires, when a command fails in a batch with `fail_fast` on, or when you press Ctrl-C. This page describes how commands are stopped and how the result is reported.
 
 ## How a Command Is Stopped
+
+On Linux and macOS:
 
 1. Porch sends **SIGTERM** to the command.
 2. It waits for the grace period, set with `--kill-grace-period` (default `10s`).
@@ -49,7 +51,7 @@ The first Ctrl-C (SIGINT, SIGTERM or SIGQUIT) is passed to the running commands 
 
 ### Standard Input
 
-Because each command has its own process group, a command can't read from the terminal porch was started from. When porch's stdin is a terminal, commands get an empty stdin (`/dev/null`) instead. Piped or redirected stdin is passed through as before.
+On Linux and macOS, each command has its own process group, so it can't read from the terminal porch was started from. When porch's stdin is a terminal, commands get an empty stdin (`/dev/null`) instead. When porch's stdin is piped or redirected, commands read from it. On Windows, commands get porch's stdin.
 
 ## Timeouts
 
@@ -72,6 +74,23 @@ When a batch's timeout expires, the commands it is running are stopped, and the 
 
 A command's timeout starts when the command starts. Time spent waiting for a `--max-processes` slot doesn't count towards it, but it does count towards the timeout of any batch the command is in.
 
+## Fail Fast
+
+Set `fail_fast: true` on a `parallel` or `graph` batch, or on a `foreachdirectory` command in `parallel` mode, to stop the rest of it as soon as one of its commands fails: the commands still running are stopped, and those still waiting don't start. They are recorded as cancelled. `porch run --fail-fast` turns it on for every such batch that doesn't set `fail_fast` itself; `fail_fast: false` keeps a batch running to the end either way.
+
+```yaml
+- type: "parallel"
+  name: "Checks"
+  fail_fast: true
+  commands:
+    - type: "shell"
+      name: "Lint"
+      command_line: "make lint"
+    - type: "shell"
+      name: "Unit tests"
+      command_line: "make test"
+```
+
 ## Limiting Concurrency
 
 - `max_parallel` on a `parallel` batch, or on a `foreachdirectory` command in `parallel` mode, limits how many children run at once.
@@ -88,6 +107,8 @@ A command's timeout starts when the command starts. Time spent waiting for a `--
 
 A timed-out command counts as a failure, so `runs_on_condition: "error"` steps after it still run. A cancelled command doesn't count as a failure by itself, because the batch already fails through the child that triggered `fail_fast`.
 
+The icons are those of the [results tree](../../output/#the-results-tree) and the [TUI](../../tui/). In the JSON results and the progress events the statuses are `timed-out` and `cancelled`.
+
 Commands later in a serial batch that is being stopped don't run, even with `runs_on_condition: "always"`. Put cleanup steps after the batch, at the level above it.
 
 ## Command Line Flags
@@ -96,5 +117,5 @@ Commands later in a serial batch that is being stopped don't run, even with `run
 | --------------------- | ---------- | -------------------------------------------------------------------------- |
 | `--command-timeout`   | no timeout | Default timeout for each command that does not set `timeout`             |
 | `--kill-grace-period` | `10s`      | Time between SIGTERM and SIGKILL                                           |
-| `--fail-fast`         | `false`    | Turn on `fail_fast` for every parallel batch that does not set it itself |
+| `--fail-fast`         | `false`    | Turn on `fail_fast` for every `parallel` and `graph` batch, and every `foreachdirectory` in `parallel` mode, that does not set it itself |
 | `--max-processes`     | `0`        | Maximum number of command processes running at once (`0` means no limit) |

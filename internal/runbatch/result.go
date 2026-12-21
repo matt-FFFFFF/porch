@@ -224,10 +224,26 @@ func (r *Result) GobDecode(data []byte) error {
 
 	// Convert error message back to error
 	if gr.HasError {
-		r.Error = errors.New(gr.ErrorMsg) //nolint:err113
+		r.Error = decodeError(gr.ErrorMsg)
 	}
 
 	return nil
+}
+
+// sentinelErrors are the errors whose identity a decoded result keeps, so errors.Is works on results
+// read back from the binary format.
+var sentinelErrors = []error{ErrResultChildrenHasError, ErrSkipIntentional, ErrSkipOnError}
+
+// decodeError returns the error of a decoded result: a sentinel error when the message is one, and a
+// new error with the message otherwise.
+func decodeError(msg string) error {
+	for _, s := range sentinelErrors {
+		if s.Error() == msg {
+			return s
+		}
+	}
+
+	return errors.New(msg) //nolint:err113
 }
 
 // statusSeverity orders statuses from least to most severe, to find the overall status of several results.

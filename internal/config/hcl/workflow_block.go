@@ -174,9 +174,6 @@ type CommandBlock struct {
 	IncludeHidden            bool   `hcl:"include_hidden,optional"`
 	SkipOnNotExist           bool   `hcl:"skip_on_not_exist,optional"`
 
-	// Copy command specific
-	CWD string `hcl:"cwd,optional"`
-
 	// Nested commands (for serial, parallel, foreachdirectory)
 	Commands []*CommandBlock `hcl:"command,block"`
 }
